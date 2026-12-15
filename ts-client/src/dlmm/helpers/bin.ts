@@ -352,6 +352,7 @@ export function swapExactInQuoteAtBin(
     new BN(sParameter.protocolShare),
     fillAmountResult.mmAmountIn,
     fillAmountResult.amountIn,
+    fillAmountResult.outAmount.gt(fillAmountResult.mmAmountOut),
   );
 
   return {

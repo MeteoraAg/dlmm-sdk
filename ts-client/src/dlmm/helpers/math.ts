@@ -14,6 +14,10 @@ export enum Rounding {
   Down,
 }
 
+export function wrappingSubU128(a: BN, b: BN): BN {
+  return a.sub(b).umod(new BN(1).shln(128));
+}
+
 export function mulShr(x: BN, y: BN, offset: number, rounding: Rounding) {
   const denominator = new BN(1).shln(offset);
   return mulDiv(x, y, denominator, rounding);

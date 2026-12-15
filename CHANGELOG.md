@@ -19,6 +19,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+## @meteora-ag/dlmm [1.9.16]
+
+### Added
+
+- Added `LimitOrderBinDataLayout`, the layout of the per-bin entries in a limit order account, and the `wrappingSubU128` math helper.
+
+### Changed
+
+- Updated the IDL to DLMM program 0.13.1. The program IDL does not include `LimitOrderBinData`, so the SDK now defines it. Its shape is unchanged.
+
+### Fixed
+
+- `swapQuote` and `swapQuoteExactOut` split fees as program 0.13.1 does: in a bin where the swap fills no limit order, the protocol takes the limit order part of the fee, and in a bin where nothing is filled, the protocol takes the whole fee.
+- Position fees and rewards use wrapping u128 subtraction, as the program does, so they stay correct after a bin's fee or reward accumulator wraps around.
+
+### Breaking Changes
+
+- `splitFee` takes a new `hasLimitOrderOut` parameter.
+
+## cli [0.5.4]
+
+### Removed
+
+- Removed the `withdraw-protocol-fee` command. The program no longer has the instruction.
+- Removed the `initialize-reward`, `fund-reward` and `update-reward-duration` commands. The program deprecated liquidity mining and rejects these instructions.
+
+### Fixed
+
+- `close-operator-account` sends the rent to the program admin, which the program now requires.
+
+## commons [0.3.4]
+
+### Added
+
+- Added `ADMIN`, the program admin.
+
+### Changed
+
+- `LimitOrderBinData` is defined in commons, since the program IDL does not include it.
+- `SLOT_BUFFER` is 18000, matching the program's 200ms slot assumption. The slot durations derived from it double.
+
+### Fixed
+
+- `quote_exact_in` and `quote_exact_out` split fees as program 0.13.1 does, and partially fill a bin whose full input exceeds `u64` instead of failing.
+- `DynamicPosition` computes pending fees and rewards with wrapping arithmetic, as the program does.
+
 ## @meteora-ag/dlmm [1.9.15]
 
 ### Added

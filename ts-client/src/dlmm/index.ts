@@ -138,6 +138,7 @@ import {
   getPositionCount,
   getQPriceFromId,
   mulShr,
+  wrappingSubU128,
 } from "./helpers/math";
 import {
   IPosition,
@@ -1627,7 +1628,7 @@ export class DLMM {
    * @param creatorKey The public key of the creator of the pair.
    * @param activationPoint The timestamp at which the pair will be activated.
    * @param creatorPoolOnOffControl Whether the creator has control over enable or disable the pool.
-   * @params concreteFunctionType The concrete function type of the pair, limit order or liquidity mining. Default to limit order if not provided.
+   * @params concreteFunctionType The concrete function type of the pair. Default to limit order if not provided. The program rejects liquidity mining for new pairs.
    * @params collectFeeMode The collect fee mode of the pair, input only or only token Y. Default to input only if not provided.
    * @param opt An options object.
    * @returns A transaction that creates the pair.
@@ -1814,7 +1815,7 @@ export class DLMM {
    * @param creatorKey The public key of the creator of the pair.
    * @param activationPoint The timestamp at which the pair will be activated.
    * @param creatorPoolOnOffControl Whether the creator has control over enable or disable the pool.
-   * @params concreteFunctionType The concrete function type of the pair, limit order or liquidity mining. Default to limit order if not provided.
+   * @params concreteFunctionType The concrete function type of the pair. Default to limit order if not provided. The program rejects liquidity mining for new pairs.
    * @params collectFeeMode The collect fee
    * @param opt An options object.
    * @returns A transaction that creates the pair.
@@ -8967,7 +8968,10 @@ export class DLMM {
         ? new BN(0)
         : mulShr(
             posShares[idx].shrn(SCALE_OFFSET),
-            bin.feeAmountXPerTokenStored.sub(feeInfo.feeXPerTokenComplete),
+            wrappingSubU128(
+              bin.feeAmountXPerTokenStored,
+              feeInfo.feeXPerTokenComplete,
+            ),
             SCALE_OFFSET,
             Rounding.Down,
           );
@@ -8976,7 +8980,10 @@ export class DLMM {
         ? new BN(0)
         : mulShr(
             posShares[idx].shrn(SCALE_OFFSET),
-            bin.feeAmountYPerTokenStored.sub(feeInfo.feeYPerTokenComplete),
+            wrappingSubU128(
+              bin.feeAmountYPerTokenStored,
+              feeInfo.feeYPerTokenComplete,
+            ),
             SCALE_OFFSET,
             Rounding.Down,
           );
@@ -9017,7 +9024,8 @@ export class DLMM {
               );
             }
 
-            const delta = rewardPerTokenStored.sub(
+            const delta = wrappingSubU128(
+              rewardPerTokenStored,
               posBinRewardInfo.rewardPerTokenCompletes[j],
             );
 
