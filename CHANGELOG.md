@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Added `LimitOrderBinDataLayout`, the layout of the per-bin entries in a limit order account, and the `wrappingSubU128` math helper.
+- Added `MINIMUM_LIQUIDITY`, the program's minimum liquidity share per position in a bin.
 
 ### Changed
 
@@ -33,10 +34,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `swapQuote` and `swapQuoteExactOut` split fees as program 0.13.1 does: in a bin where the swap fills no limit order, the protocol takes the limit order part of the fee, and in a bin where nothing is filled, the protocol takes the whole fee.
 - Position fees and rewards use wrapping u128 subtraction, as the program does, so they stay correct after a bin's fee or reward accumulator wraps around.
+- `seedLiquidity` leaves out bins whose deposit would be below `MINIMUM_LIQUIDITY`, which program 0.13.1 rejects, and deposits their amount into the last bin with the rest of the leftover, so the whole seed amount is still deposited.
 
 ### Breaking Changes
 
 - `splitFee` takes a new `hasLimitOrderOut` parameter.
+- `getPairPubkeyIfExists` looks for a limit order pair when `concreteFunctionType` is not given, since program 0.13.1 no longer creates liquidity mining pairs. Pass `ConcreteFunctionType.LiquidityMining` to find a liquidity mining pair.
 
 ## cli [0.5.4]
 

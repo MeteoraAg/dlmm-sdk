@@ -46,6 +46,7 @@ import {
   MAX_EXTRA_BIN_ARRAYS,
   MAX_FEE_RATE,
   MAX_RESIZE_LENGTH,
+  MINIMUM_LIQUIDITY,
   POSITION_FEE,
   POSITION_FEE_BN,
   POSITION_MAX_LENGTH,
@@ -280,6 +281,8 @@ export class DLMM {
    * @param binStep The bin step of the LB pair.
    * @param baseFactor The base factor of the LB pair.
    * @param baseFeePowerFactor The base fee power factor of the LB pair. It allow small bin step to have bigger fee rate.
+   * @param concreteFunctionType The concrete function type of the LB pair. Default to limit order if not provided.
+   * @param collectFeeMode The collect fee mode of the LB pair. Default to input only if not provided.
    * @param opt Optional parameters.
    * @returns The public key of the LB pair if it exists, or null.
    */
@@ -336,7 +339,7 @@ export class DLMM {
     presetParametersWithIndex = presetParametersWithIndex.filter((p) => {
       return (
         p.account.concreteFunctionType ==
-          (concreteFunctionType ?? ConcreteFunctionType.LiquidityMining) &&
+          (concreteFunctionType ?? ConcreteFunctionType.LimitOrder) &&
         p.account.collectFeeMode == (collectFeeMode ?? CollectFeeMode.InputOnly)
       );
     });
@@ -6529,6 +6532,8 @@ export class DLMM {
    *    - `shouldSeedPositionOwner` (optional): Whether to send 1 lamport amount of token X to the position owner to prove ownership.
    * @returns {Promise<SeedLiquidityResponse>}
    *
+   * Bins whose deposit would be below the program's minimum liquidity are left out, and their amount is deposited into the last bin.
+   *
    * WARNING (Token-2022 ScaledUiAmount):: `minPrice` and `maxPrice` are treated as
    * unscaled. Passing back a `pricePerTokenScaled` seeds the wrong bin range,
    * which deposits liquidity at prices you did not intend.
@@ -6609,6 +6614,19 @@ export class DLMM {
       decompressMultiplier,
       new BN(2 ** 32 - 1), // u32
     );
+
+    // The program rejects a bin deposit below the minimum liquidity, so it joins the leftover in the last bin
+    for (const [binId, compressed] of compressedBinDepositAmount) {
+      const amount = compressed.mul(decompressMultiplier);
+      if (
+        amount
+          .mul(getQPriceFromId(new BN(binId), new BN(this.lbPair.binStep)))
+          .lt(MINIMUM_LIQUIDITY)
+      ) {
+        finalLoss = finalLoss.add(amount);
+        compressedBinDepositAmount.set(binId, new BN(0));
+      }
+    }
 
     // This amount will be deposited to the last bin without compression
     const positionCount = getPositionCount(minBinId, maxBinId.sub(new BN(1)));
@@ -6850,42 +6868,52 @@ export class DLMM {
         const bins: CompressedBinDepositAmounts = [];
 
         for (let i = lowerBinId.toNumber(); i <= cappedUpperBinId; i++) {
-          bins.push({
-            binId: i,
-            amount: compressedBinDepositAmount.get(i).toNumber(),
-          });
+          const amount = compressedBinDepositAmount.get(i);
+          if (!amount.isZero()) {
+            bins.push({
+              binId: i,
+              amount: amount.toNumber(),
+            });
+          }
         }
 
-        instructions.push(
-          await this.program.methods
-            .addLiquidityOneSidePrecise2(
-              {
-                bins,
-                decompressMultiplier,
-                maxAmount: U64_MAX,
-              },
-              {
-                slices,
-              },
-            )
-            .accountsPartial({
-              position: positionPda,
-              lbPair: this.pubkey,
-              binArrayBitmapExtension: overflowDefaultBinArrayBitmap
-                ? binArrayBitmapExtension
-                : this.program.programId,
-              userToken: seederTokenX,
-              reserve: this.lbPair.reserveX,
-              tokenMint: this.lbPair.tokenXMint,
-              sender: operator,
-              tokenProgram: this.tokenX.owner,
-            })
-            .remainingAccounts([
-              ...transferHookAccountMetas,
-              ...binArrayAccountMetas,
-            ])
-            .instruction(),
-        );
+        if (bins.length > 0) {
+          instructions.push(
+            await this.program.methods
+              .addLiquidityOneSidePrecise2(
+                {
+                  bins,
+                  decompressMultiplier,
+                  maxAmount: U64_MAX,
+                },
+                {
+                  slices,
+                },
+              )
+              .accountsPartial({
+                position: positionPda,
+                lbPair: this.pubkey,
+                binArrayBitmapExtension: overflowDefaultBinArrayBitmap
+                  ? binArrayBitmapExtension
+                  : this.program.programId,
+                userToken: seederTokenX,
+                reserve: this.lbPair.reserveX,
+                tokenMint: this.lbPair.tokenXMint,
+                sender: operator,
+                tokenProgram: this.tokenX.owner,
+              })
+              .remainingAccounts([
+                ...transferHookAccountMetas,
+                ...getBinArrayAccountMetasCoverage(
+                  new BN(bins[0].binId),
+                  new BN(bins[bins.length - 1].binId),
+                  this.pubkey,
+                  this.program.programId,
+                ),
+              ])
+              .instruction(),
+          );
+        }
 
         // Last position
         if (i + 1 >= positionCount.toNumber() && !finalLoss.isZero()) {
@@ -6943,12 +6971,14 @@ export class DLMM {
           );
         }
 
-        addLiquidityIxs.push([
-          ComputeBudgetProgram.setComputeUnitLimit({
-            units: DEFAULT_ADD_LIQUIDITY_CU,
-          }),
-          ...instructions,
-        ]);
+        if (instructions.length > 0) {
+          addLiquidityIxs.push([
+            ComputeBudgetProgram.setComputeUnitLimit({
+              units: DEFAULT_ADD_LIQUIDITY_CU,
+            }),
+            ...instructions,
+          ]);
+        }
       }
     }
 
