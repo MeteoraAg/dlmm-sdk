@@ -102,9 +102,6 @@ ignore = [
     { id = "RUSTSEC-2026-0251", reason = "sized-chunks is unmaintained, no fix. Dev only, pulled in by solana-program-test > solana-runtime > im for the commons tests" },
     { id = "RUSTSEC-2026-0009", reason = "time RFC 2822 stack exhaustion, the fix in 0.3.47 needs Rust 1.88 and the workspace builds with 1.85 (rust-toolchain.toml). Pulled in by x509-parser for the QUIC client's certificates (solana-streamer and solana-tls-utils 2.2), which parses ASN.1 times, never RFC 2822" },
     { id = "RUSTSEC-2026-0381", reason = "webpki-roots 0.24, 0.25 and 0.26 bundle distrusted emSign roots, only fixed in 1.0. Pulled in by solana-rpc-client 2.2's reqwest 0.11, solana-pubsub-client 2.2's tungstenite 0.20 (nothing here opens a websocket), and market_making's ureq 2, which it declares but doesn't call" },
-    { id = "RUSTSEC-2026-0391", reason = "zstd context reuse, fixed in 0.13.4, released on 2026-11-01: bump it once it's a week old. solana-account-decoder 2.2 decodes base64+zstd account data with a new stream::read::Decoder each time, never with_context" },
-    { id = "RUSTSEC-2026-0398", reason = "zstd-safe Seekable::decompress, fixed in 7.4.0, released on 2026-11-01: bump it once it's a week old. Only with the seekable feature, which nothing enables" },
-    { id = "RUSTSEC-2026-0403", reason = "zstd-safe legacy frame decompression, fixed in 7.4.0, released on 2026-11-01: bump it once it's a week old. Only stream::write::Decoder exposes it; solana-account-decoder 2.2 decodes account data with stream::read::Decoder, which isn't affected" },
 ]
 # If this is true, then cargo deny will use the git executable to fetch advisory database.
 # If this is false, then it uses a built-in git library.
