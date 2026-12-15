@@ -291,7 +291,7 @@ describe("SDK test", () => {
             baseFeePowerFactor: basePowerFactor.toNumber(),
             activationType: ActivationType.Slot,
             padding0: 0,
-            concreteFunctionType: ConcreteFunctionType.LiquidityMining,
+            concreteFunctionType: ConcreteFunctionType.LimitOrder,
             collectFeeMode: 0,
           })
           .accountsPartial({

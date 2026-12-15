@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Updated the IDL to DLMM program 0.13.1. The program IDL does not include `LimitOrderBinData`, so the SDK now defines it. Its shape is unchanged.
+- `LBCLMM_PROGRAM_IDS.localhost` is now `LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo`, the program ID of local builds since program 0.13.0.
 
 ### Fixed
 

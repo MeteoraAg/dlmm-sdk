@@ -42,22 +42,15 @@ import {
   POSITION_MAX_LENGTH,
 } from "../dlmm/constants";
 import {
-  binIdToBinArrayIndex,
-  deriveBinArray,
   deriveCustomizablePermissionlessLbPair,
   deriveEventAuthority,
   deriveLbPairWithPresetParamWithIndexKey,
-  deriveOperator,
   derivePresetParameterWithIndex,
-  deriveRewardVault,
   deriveTokenBadge,
   toAmountsBothSideByStrategy,
   wrapSOLInstruction,
 } from "../dlmm/helpers";
-import {
-  calculateTransferFeeExcludedAmount,
-  getExtraAccountMetasForTransferHook,
-} from "../dlmm/helpers/token_2022";
+import { calculateTransferFeeExcludedAmount } from "../dlmm/helpers/token_2022";
 import {
   ActivationType,
   BinAndAmount,
@@ -91,14 +84,11 @@ const operatorKeypair = Keypair.generate();
 
 const btcDecimal = 9;
 const solDecimal = 9;
-const metDecimal = 6;
 
 const BTCKeypair = Keypair.generate();
-const METKeypair = Keypair.generate();
 
 const BTC2022 = BTCKeypair.publicKey;
 const SOL = NATIVE_MINT;
-const MET2022 = METKeypair.publicKey;
 
 const transferFeeBps = 500; // 5%
 const maxFee = BigInt(100_000) * BigInt(10 ** btcDecimal);
@@ -271,88 +261,6 @@ describe("SDK token2022 test", () => {
       },
       TOKEN_2022_PROGRAM_ID,
     );
-
-    const createMetTx = new Transaction()
-      .add(
-        SystemProgram.createAccount({
-          fromPubkey: adminKeypair.publicKey,
-          newAccountPubkey: METKeypair.publicKey,
-          space: mintLen,
-          lamports: minLamports,
-          programId: TOKEN_2022_PROGRAM_ID,
-        }),
-      )
-      .add(
-        createInitializeTransferFeeConfigInstruction(
-          MET2022,
-          adminKeypair.publicKey,
-          adminKeypair.publicKey,
-          transferFeeBps,
-          maxFee,
-          TOKEN_2022_PROGRAM_ID,
-        ),
-      )
-      .add(
-        createInitializeTransferHookInstruction(
-          MET2022,
-          adminKeypair.publicKey,
-          TRANSFER_HOOK_COUNTER_PROGRAM_ID,
-          TOKEN_2022_PROGRAM_ID,
-        ),
-      )
-      .add(
-        createInitializeMintInstruction(
-          MET2022,
-          metDecimal,
-          adminKeypair.publicKey,
-          null,
-          TOKEN_2022_PROGRAM_ID,
-        ),
-      );
-
-    await sendAndConfirmTransaction(
-      connection,
-      createMetTx,
-      [adminKeypair, METKeypair],
-      { commitment: "confirmed" },
-    );
-
-    await createExtraAccountMetaListAndCounter(
-      connection,
-      adminKeypair,
-      transferHookCounterProgram,
-      MET2022,
-    );
-
-    const userMetAccount = await getOrCreateAssociatedTokenAccount(
-      connection,
-      adminKeypair,
-      MET2022,
-      adminKeypair.publicKey,
-      true,
-      "confirmed",
-      {
-        commitment: "confirmed",
-      },
-      TOKEN_2022_PROGRAM_ID,
-      ASSOCIATED_TOKEN_PROGRAM_ID,
-    );
-
-    const userMetAta = userMetAccount.address;
-
-    await mintTo(
-      connection,
-      adminKeypair,
-      MET2022,
-      userMetAta,
-      adminKeypair,
-      BigInt(1_000_000_000) * BigInt(10 ** metDecimal),
-      [],
-      {
-        commitment: "confirmed",
-      },
-      TOKEN_2022_PROGRAM_ID,
-    );
   });
 
   // DLMM related setup
@@ -372,7 +280,6 @@ describe("SDK token2022 test", () => {
       [
         OperatorPermission.InitializePresetParameter,
         OperatorPermission.InitializeTokenBadge,
-        OperatorPermission.InitializeReward,
       ],
       program.programId,
     );
@@ -382,7 +289,7 @@ describe("SDK token2022 test", () => {
         index: idx,
         binStep: 10,
         baseFactor: 10_000,
-        concreteFunctionType: ConcreteFunctionType.LiquidityMining,
+        concreteFunctionType: ConcreteFunctionType.LimitOrder,
         filterPeriod: 30,
         decayPeriod: 600,
         reductionFactor: 5000,
@@ -425,27 +332,6 @@ describe("SDK token2022 test", () => {
     await sendTransactionAndConfirm(
       connection,
       [initBtcTokenBadgeIx],
-      operatorKeypair,
-      [operatorKeypair],
-    );
-
-    const [metTokenBadge] = deriveTokenBadge(MET2022, program.programId);
-
-    const initMetTokenBadgeIx = await program.methods
-      .initializeTokenBadge()
-      .accountsPartial({
-        tokenBadge: metTokenBadge,
-        signer: operatorKeypair.publicKey,
-        systemProgram: SystemProgram.programId,
-        tokenMint: MET2022,
-        operator: operatorPda,
-        payer: operatorKeypair.publicKey,
-      })
-      .instruction();
-
-    await sendTransactionAndConfirm(
-      connection,
-      [initMetTokenBadgeIx],
       operatorKeypair,
       [operatorKeypair],
     );
@@ -582,122 +468,6 @@ describe("SDK token2022 test", () => {
   });
 
   describe("Empty position management", () => {
-    beforeAll(async () => {
-      const rewardIndex = new BN(0);
-      const rewardDuration = new BN(300);
-      const fundingReward = new BN(
-        (BigInt(1_000_000) * BigInt(10 ** metDecimal)).toString(),
-      );
-
-      const funder = adminKeypair.publicKey;
-
-      const [rewardVault] = deriveRewardVault(
-        pairKey,
-        rewardIndex,
-        program.programId,
-      );
-
-      const metAccount = await connection.getAccountInfo(MET2022);
-
-      const [tokenBadge] = deriveTokenBadge(MET2022, program.programId);
-
-      const operatorPda = deriveOperator(
-        operatorKeypair.publicKey,
-        program.programId,
-      );
-
-      const initRewardIx = await program.methods
-        .initializeReward(rewardIndex, rewardDuration, funder)
-        .accountsPartial({
-          lbPair: pairKey,
-          rewardMint: MET2022,
-          rewardVault,
-          signer: operatorKeypair.publicKey,
-          tokenBadge,
-          tokenProgram: metAccount.owner,
-          systemProgram: SystemProgram.programId,
-          operator: operatorPda,
-          payer: operatorKeypair.publicKey,
-        })
-        .instruction();
-
-      await sendTransactionAndConfirm(
-        connection,
-        [initRewardIx],
-        operatorKeypair,
-        [operatorKeypair],
-      );
-
-      const dlmm = await DLMM.create(connection, pairKey, opt);
-      const activeBinArrayIndex = binIdToBinArrayIndex(
-        new BN(dlmm.lbPair.activeId),
-      );
-      const activeBinArrayKey = deriveBinArray(
-        dlmm.pubkey,
-        activeBinArrayIndex,
-        dlmm.program.programId,
-      )[0];
-
-      const initActiveBinArrayIxs = await dlmm.initializeBinArrays(
-        [activeBinArrayIndex],
-        funder,
-      );
-
-      const { blockhash, lastValidBlockHeight } =
-        await connection.getLatestBlockhash("confirmed");
-
-      const tx = new Transaction({
-        blockhash,
-        lastValidBlockHeight,
-      }).add(...initActiveBinArrayIxs);
-
-      await sendAndConfirmTransaction(connection, tx, [adminKeypair]);
-
-      const metTransferHookAccountMetas =
-        await getExtraAccountMetasForTransferHook(
-          connection,
-          MET2022,
-          metAccount,
-        );
-
-      const metAtaKey = getAssociatedTokenAddressSync(
-        MET2022,
-        funder,
-        true,
-        metAccount.owner,
-      );
-
-      const fundRewardIx = await program.methods
-        .fundReward(rewardIndex, fundingReward, true, {
-          slices: [
-            {
-              accountsType: {
-                transferHookReward: {},
-              },
-              length: metTransferHookAccountMetas.length,
-            },
-          ],
-        })
-        .accountsPartial({
-          lbPair: pairKey,
-          rewardMint: MET2022,
-          rewardVault,
-          funder,
-          binArray: activeBinArrayKey,
-          funderTokenAccount: metAtaKey,
-          tokenProgram: metAccount.owner,
-        })
-        .remainingAccounts(metTransferHookAccountMetas)
-        .instruction();
-
-      await sendTransactionAndConfirm(
-        connection,
-        [fundRewardIx],
-        adminKeypair,
-        [adminKeypair],
-      );
-    });
-
     it("createEmptyPosition", async () => {
       const dlmm = await DLMM.create(connection, pairKey, opt);
 
@@ -1596,7 +1366,7 @@ describe("SDK token2022 test", () => {
     });
 
     describe("Claim fees and rewards", () => {
-      let userXAta: PublicKey, userYAta: PublicKey, userRewardAta: PublicKey;
+      let userXAta: PublicKey, userYAta: PublicKey;
 
       beforeEach(async () => {
         const dlmm = await DLMM.create(connection, pairKey, opt);
@@ -1614,13 +1384,6 @@ describe("SDK token2022 test", () => {
           adminKeypair.publicKey,
           true,
           dlmm.tokenY.owner,
-        );
-
-        userRewardAta = getAssociatedTokenAddressSync(
-          dlmm.rewards[0].publicKey,
-          adminKeypair.publicKey,
-          true,
-          dlmm.rewards[0].owner,
         );
       });
 
@@ -1731,132 +1494,6 @@ describe("SDK token2022 test", () => {
         });
       });
 
-      describe("Claim rewards", () => {
-        beforeEach(async () => {
-          // Generate some fees
-          await new Promise((res) => setTimeout(res, 1000));
-        });
-
-        it("Claim reward", async () => {
-          for (const positionKey of [
-            nonExtendedPositionKeypair0.publicKey,
-            nonExtendedPositionKeypair1.publicKey,
-          ]) {
-            const dlmm = await DLMM.create(connection, pairKey, opt);
-            const position = await dlmm.getPosition(positionKey);
-
-            const beforeUserRewardAccount =
-              await connection.getAccountInfo(userRewardAta);
-
-            const claimTxs = await dlmm.claimLMReward({
-              owner: adminKeypair.publicKey,
-              position,
-            });
-
-            await Promise.all(
-              claimTxs.map((tx) =>
-                sendAndConfirmTransaction(connection, tx, [adminKeypair]),
-              ),
-            );
-
-            const afterUserRewardAccount =
-              await connection.getAccountInfo(userRewardAta);
-
-            const beforeUserReward = unpackAccount(
-              userRewardAta,
-              beforeUserRewardAccount,
-              beforeUserRewardAccount.owner,
-            );
-
-            const afterUserReward = unpackAccount(
-              userRewardAta,
-              afterUserRewardAccount,
-              afterUserRewardAccount.owner,
-            );
-
-            const claimedReward = new BN(
-              (afterUserReward.amount - beforeUserReward.amount).toString(),
-            );
-
-            expect(
-              claimedReward.gte(
-                position.positionData.rewardOneExcludeTransferFee,
-              ),
-            ).toBeTruthy();
-          }
-        });
-
-        it("Claim all rewards", async () => {
-          const dlmm = await DLMM.create(connection, pairKey, opt);
-
-          const beforeUserRewardAccount =
-            await connection.getAccountInfo(userRewardAta);
-
-          const [beforeP0, beforeP1] = await Promise.all([
-            dlmm.getPosition(nonExtendedPositionKeypair0.publicKey),
-            dlmm.getPosition(nonExtendedPositionKeypair1.publicKey),
-          ]);
-
-          const totalClaimableReward0 =
-            beforeP0.positionData.rewardOneExcludeTransferFee.add(
-              beforeP1.positionData.rewardOneExcludeTransferFee,
-            );
-
-          const claimTxs = await dlmm.claimAllLMRewards({
-            owner: adminKeypair.publicKey,
-            positions: [beforeP0, beforeP1],
-          });
-
-          expect(claimTxs.length).toBeGreaterThanOrEqual(1);
-
-          await Promise.all(
-            claimTxs.map((tx) =>
-              sendAndConfirmTransaction(connection, tx, [adminKeypair]),
-            ),
-          );
-
-          const afterUserRewardAccount =
-            await connection.getAccountInfo(userRewardAta);
-
-          const beforeUserReward = unpackAccount(
-            userRewardAta,
-            beforeUserRewardAccount,
-            beforeUserRewardAccount.owner,
-          );
-
-          const afterUserReward = unpackAccount(
-            userRewardAta,
-            afterUserRewardAccount,
-            afterUserRewardAccount.owner,
-          );
-
-          const claimedAmount = new BN(
-            (
-              BigInt(afterUserReward.amount) - BigInt(beforeUserReward.amount)
-            ).toString(),
-          );
-
-          expect(claimedAmount.gte(totalClaimableReward0)).toBeTruthy();
-
-          await dlmm.refetchStates();
-          const [afterP0, afterP1] = await Promise.all([
-            dlmm.getPosition(nonExtendedPositionKeypair0.publicKey),
-            dlmm.getPosition(nonExtendedPositionKeypair1.publicKey),
-          ]);
-
-          expect(
-            afterP0.positionData.rewardOneExcludeTransferFee.lt(
-              beforeP0.positionData.rewardOneExcludeTransferFee,
-            ),
-          ).toBeTruthy();
-          expect(
-            afterP1.positionData.rewardOneExcludeTransferFee.lt(
-              beforeP1.positionData.rewardOneExcludeTransferFee,
-            ),
-          ).toBeTruthy();
-        });
-      });
-
       describe("Claim fees and rewards together", () => {
         beforeEach(async () => {
           // Generate some fees
@@ -1871,15 +1508,8 @@ describe("SDK token2022 test", () => {
             const dlmm = await DLMM.create(connection, pairKey, opt);
             const beforePositionState = await dlmm.getPosition(positionKey);
 
-            const [
-              beforeUserRewardAccount,
-              beforeUserXAccount,
-              beforeUserYAccount,
-            ] = await connection.getMultipleAccountsInfo([
-              userRewardAta,
-              userXAta,
-              userYAta,
-            ]);
+            const [beforeUserXAccount, beforeUserYAccount] =
+              await connection.getMultipleAccountsInfo([userXAta, userYAta]);
 
             const claimTxs = await dlmm.claimAllRewardsByPosition({
               position: beforePositionState,
@@ -1900,37 +1530,8 @@ describe("SDK token2022 test", () => {
             expect(afterPositionState.positionData.feeX.isZero()).toBeTruthy();
             expect(afterPositionState.positionData.feeY.isZero()).toBeTruthy();
 
-            const [
-              afterUserRewardAccount,
-              afterUserXAccount,
-              afterUserYAccount,
-            ] = await connection.getMultipleAccountsInfo([
-              userRewardAta,
-              userXAta,
-              userYAta,
-            ]);
-
-            const beforeUserReward = unpackAccount(
-              userRewardAta,
-              beforeUserRewardAccount,
-              beforeUserRewardAccount.owner,
-            );
-
-            const afterUserReward = unpackAccount(
-              userRewardAta,
-              afterUserRewardAccount,
-              afterUserRewardAccount.owner,
-            );
-
-            const actualClaimedReward = new BN(
-              (afterUserReward.amount - beforeUserReward.amount).toString(),
-            );
-
-            expect(
-              actualClaimedReward.gte(
-                beforePositionState.positionData.rewardOneExcludeTransferFee,
-              ),
-            ).toBeTruthy();
+            const [afterUserXAccount, afterUserYAccount] =
+              await connection.getMultipleAccountsInfo([userXAta, userYAta]);
 
             const beforeUserX = unpackAccount(
               userXAta,
@@ -1982,15 +1583,8 @@ describe("SDK token2022 test", () => {
             dlmm.getPosition(nonExtendedPositionKeypair1.publicKey),
           ]);
 
-          const [
-            beforeUserRewardAccount,
-            beforeUserXAccount,
-            beforeUserYAccount,
-          ] = await connection.getMultipleAccountsInfo([
-            userRewardAta,
-            userXAta,
-            userYAta,
-          ]);
+          const [beforeUserXAccount, beforeUserYAccount] =
+            await connection.getMultipleAccountsInfo([userXAta, userYAta]);
 
           const totalClaimableFeeX =
             beforeP0.positionData.feeXExcludeTransferFee.add(
@@ -2000,11 +1594,6 @@ describe("SDK token2022 test", () => {
           const totalClaimableFeeY =
             beforeP0.positionData.feeYExcludeTransferFee.add(
               beforeP1.positionData.feeYExcludeTransferFee,
-            );
-
-          const totalClaimableReward =
-            beforeP0.positionData.rewardOneExcludeTransferFee.add(
-              beforeP1.positionData.rewardOneExcludeTransferFee,
             );
 
           const claimTxs = await dlmm.claimAllRewards({
@@ -2020,12 +1609,8 @@ describe("SDK token2022 test", () => {
             }),
           );
 
-          const [afterUserRewardAccount, afterUserXAccount, afterUserYAccount] =
-            await connection.getMultipleAccountsInfo([
-              userRewardAta,
-              userXAta,
-              userYAta,
-            ]);
+          const [afterUserXAccount, afterUserYAccount] =
+            await connection.getMultipleAccountsInfo([userXAta, userYAta]);
 
           const [afterP0, afterP1] = await Promise.all([
             dlmm.getPosition(nonExtendedPositionKeypair0.publicKey),
@@ -2037,24 +1622,6 @@ describe("SDK token2022 test", () => {
 
           expect(afterP1.positionData.feeX.isZero()).toBeTruthy();
           expect(afterP1.positionData.feeY.isZero()).toBeTruthy();
-
-          const beforeUserReward = unpackAccount(
-            userRewardAta,
-            beforeUserRewardAccount,
-            beforeUserRewardAccount.owner,
-          );
-
-          const afterUserReward = unpackAccount(
-            userRewardAta,
-            afterUserRewardAccount,
-            afterUserRewardAccount.owner,
-          );
-
-          const actualClaimedReward = new BN(
-            (afterUserReward.amount - beforeUserReward.amount).toString(),
-          );
-
-          expect(actualClaimedReward.gte(totalClaimableReward)).toBeTruthy();
 
           const beforeUserX = unpackAccount(
             userXAta,
@@ -2098,8 +1665,6 @@ describe("SDK token2022 test", () => {
     describe("Remove liquidity", () => {
       beforeAll(async () => {
         await generateSwapFees();
-        // Generate some reward
-        await new Promise((res) => setTimeout(res, 1000));
       });
 
       it("Remove liquidity without claim and close successfully", async () => {

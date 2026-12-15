@@ -261,7 +261,7 @@ describe("Rebalance with strategy", () => {
           maxVolatilityAccumulator: 350000,
           baseFeePowerFactor: 0,
           collectFeeMode: 0,
-          concreteFunctionType: ConcreteFunctionType.LiquidityMining,
+          concreteFunctionType: ConcreteFunctionType.LimitOrder,
         })
         .accountsPartial({
           signer: operatorKeypair.publicKey,

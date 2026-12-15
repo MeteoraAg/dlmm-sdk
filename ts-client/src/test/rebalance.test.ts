@@ -195,7 +195,7 @@ describe("Rebalance", () => {
           index: index.toNumber(),
           binStep: DEFAULT_BIN_STEP.toNumber(),
           baseFactor: DEFAULT_BASE_FACTOR_2.toNumber(),
-          concreteFunctionType: ConcreteFunctionType.LiquidityMining,
+          concreteFunctionType: ConcreteFunctionType.LimitOrder,
           filterPeriod: 30,
           decayPeriod: 600,
           reductionFactor: 5000,
