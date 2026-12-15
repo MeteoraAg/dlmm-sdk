@@ -1,4 +1,4 @@
-use std::{collections::HashMap, ops::Index};
+use std::{collections::HashMap, ops::Index, sync::Arc};
 
 use crate::*;
 use anchor_lang::{prelude::Clock, AccountDeserialize};
@@ -73,6 +73,23 @@ pub fn get_number_of_position_required_to_cover_range(
     }
 
     Ok(position_required)
+}
+
+fn find_optimum_decompress_multiplier(
+    bins_amount: &HashMap<i32, u64>,
+    decimals: u8,
+) -> Result<u64> {
+    let mut multiplier = 10u64.pow(decimals.into());
+
+    while multiplier != 0 {
+        if bins_amount.values().all(|amount| *amount >= multiplier) {
+            return Ok(multiplier);
+        }
+
+        multiplier /= 10;
+    }
+
+    Err(anyhow!("Couldn't find optimum multiplier"))
 }
 
 struct CompressionResult {
@@ -170,8 +187,10 @@ pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> +
         ..
     } = params;
 
-    let position_base_kp = read_keypair_file(base_position_path.clone())
-        .expect("position base keypair file not found");
+    let position_base_kp = Arc::new(
+        read_keypair_file(base_position_path.clone())
+            .expect("position base keypair file not found"),
+    );
 
     assert!(
         position_base_kp.pubkey() == base_pubkey,
@@ -256,12 +275,28 @@ pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> +
         .map(|(bin_id, amount_x)| (*bin_id, *amount_x))
         .collect();
 
-    let decompress_multiplier = 10u64.pow(token_mint_base.decimals.into());
+    let decompress_multiplier =
+        find_optimum_decompress_multiplier(&bins_amount_map, token_mint_base.decimals)?;
 
     let CompressionResult {
-        compressed_bin_amount,
-        compression_loss,
+        mut compressed_bin_amount,
+        mut compression_loss,
     } = compress_bin_amount(bins_amount_map, decompress_multiplier)?;
+
+    // The program rejects a bin deposit below the minimum liquidity, so it joins the leftover in the last bin
+    for (bin_id, compressed) in compressed_bin_amount.iter_mut() {
+        let amount = u64::from(*compressed)
+            .checked_mul(decompress_multiplier)
+            .context("overflow")?;
+        let liquidity = u128::from(amount)
+            .checked_mul(get_price_from_id(*bin_id, bin_step)?)
+            .context("overflow")?;
+
+        if liquidity < dlmm::constants::MINIMUM_LIQUIDITY {
+            compression_loss = compression_loss.checked_add(amount).context("overflow")?;
+            *compressed = 0;
+        }
+    }
 
     let width = DEFAULT_BIN_PER_POSITION as i32;
 
@@ -411,9 +446,6 @@ pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> +
         let (position, _bump) =
             derive_position_pda(lb_pair, position_base_kp.pubkey(), lower_bin_id, width);
 
-        let bin_array_account_metas =
-            BinArray::get_bin_array_account_metas_coverage(lower_bin_id, upper_bin_id, lb_pair)?;
-
         let bin_array_indexes =
             BinArray::get_bin_array_indexes_coverage(lower_bin_id, upper_bin_id)?;
 
@@ -495,7 +527,8 @@ pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> +
                 instructions.push(cu_price_ix);
             }
 
-            position_and_bin_array_setup_ixs.push(instructions.clone());
+            position_and_bin_array_setup_ixs
+                .push((instructions.clone(), position_account.is_none()));
         }
 
         instructions.clear();
@@ -511,61 +544,70 @@ pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> +
             let mut bins = vec![];
 
             for bin_id in lower_bin_id..=upper_bin_id {
-                bins.push(CompressedBinDepositAmount {
-                    bin_id,
-                    amount: *compressed_bin_amount
-                        .get(&bin_id)
-                        .context("Missing bin amount to deposit")?,
-                });
-            }
+                let amount = *compressed_bin_amount
+                    .get(&bin_id)
+                    .context("Missing bin amount to deposit")?;
 
-            let ix_data = dlmm::client::args::AddLiquidityOneSidePrecise2 {
-                liquidity_parameter: AddLiquiditySingleSidePreciseParameter2 {
-                    bins,
-                    decompress_multiplier,
-                    max_amount: u64::MAX,
-                },
-                remaining_accounts_info: RemainingAccountsInfo {
-                    slices: vec![RemainingAccountsSlice {
-                        accounts_type: AccountsType::TransferHookX,
-                        length: transfer_hook_x_account.len() as u8,
-                    }],
-                },
-            }
-            .data();
-
-            let accounts = dlmm::client::accounts::AddLiquidityOneSidePrecise2 {
-                position,
-                lb_pair,
-                bin_array_bitmap_extension: Some(bitmap_extension),
-                user_token: seeder_token_x,
-                reserve: lb_pair_state.reserve_x,
-                token_mint: lb_pair_state.token_x_mint,
-                sender: program.payer(),
-                token_program: token_mint_base_owner,
-                event_authority,
-                program: dlmm::ID,
-            }
-            .to_account_metas(None);
-
-            let mut accounts = accounts.to_vec();
-            accounts.extend_from_slice(&transfer_hook_x_account);
-            accounts.extend_from_slice(&bin_array_account_metas);
-
-            let add_liquidity_ix = Instruction {
-                program_id: dlmm::ID,
-                accounts,
-                data: ix_data,
-            };
-
-            if instructions.is_empty() {
-                if let Some(cu_price_ix) = compute_unit_price.clone() {
-                    instructions.push(cu_price_ix);
+                if amount != 0 {
+                    bins.push(CompressedBinDepositAmount { bin_id, amount });
                 }
-                instructions.push(ComputeBudgetInstruction::set_compute_unit_limit(800_000));
             }
 
-            instructions.push(add_liquidity_ix);
+            if let (Some(first_bin), Some(last_bin)) = (bins.first(), bins.last()) {
+                let bin_array_account_metas = BinArray::get_bin_array_account_metas_coverage(
+                    first_bin.bin_id,
+                    last_bin.bin_id,
+                    lb_pair,
+                )?;
+
+                let ix_data = dlmm::client::args::AddLiquidityOneSidePrecise2 {
+                    liquidity_parameter: AddLiquiditySingleSidePreciseParameter2 {
+                        bins,
+                        decompress_multiplier,
+                        max_amount: u64::MAX,
+                    },
+                    remaining_accounts_info: RemainingAccountsInfo {
+                        slices: vec![RemainingAccountsSlice {
+                            accounts_type: AccountsType::TransferHookX,
+                            length: transfer_hook_x_account.len() as u8,
+                        }],
+                    },
+                }
+                .data();
+
+                let accounts = dlmm::client::accounts::AddLiquidityOneSidePrecise2 {
+                    position,
+                    lb_pair,
+                    bin_array_bitmap_extension: Some(bitmap_extension),
+                    user_token: seeder_token_x,
+                    reserve: lb_pair_state.reserve_x,
+                    token_mint: lb_pair_state.token_x_mint,
+                    sender: program.payer(),
+                    token_program: token_mint_base_owner,
+                    event_authority,
+                    program: dlmm::ID,
+                }
+                .to_account_metas(None);
+
+                let mut accounts = accounts.to_vec();
+                accounts.extend_from_slice(&transfer_hook_x_account);
+                accounts.extend_from_slice(&bin_array_account_metas);
+
+                let add_liquidity_ix = Instruction {
+                    program_id: dlmm::ID,
+                    accounts,
+                    data: ix_data,
+                };
+
+                if instructions.is_empty() {
+                    if let Some(cu_price_ix) = compute_unit_price.clone() {
+                        instructions.push(cu_price_ix);
+                    }
+                    instructions.push(ComputeBudgetInstruction::set_compute_unit_limit(800_000));
+                }
+
+                instructions.push(add_liquidity_ix);
+            }
 
             // Last position
             if i + 1 == position_number && compression_loss > 0 {
@@ -674,8 +716,12 @@ pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> +
     if !position_and_bin_array_setup_ixs.is_empty() {
         let mut futures = vec![];
 
-        for ixs in position_and_bin_array_setup_ixs {
+        for (ixs, initializes_position) in position_and_bin_array_setup_ixs {
             let mut builder = program.request();
+
+            if initializes_position {
+                builder = builder.signer(position_base_kp.clone());
+            }
 
             for ix in ixs {
                 builder = builder.instruction(ix);

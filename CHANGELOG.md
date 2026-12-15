@@ -52,6 +52,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `close-operator-account` sends the rent to the program admin, which the program now requires.
+- `seed-liquidity-by-operator` picks the decompress multiplier as the TypeScript SDK does, so bins holding less than one whole token are no longer rejected.
+- `seed-liquidity-by-operator` leaves out bins whose deposit would be below the program's minimum liquidity, as `seedLiquidity` does, and deposits their amount into the last bin.
+- `seed-liquidity-by-operator` signs with the base keypair when it creates positions, so a base keypair other than the wallet works.
 
 ## commons [0.3.4]
 
