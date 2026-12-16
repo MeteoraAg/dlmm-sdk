@@ -36,14 +36,14 @@ export const MAX_FEE_RATE = new BN(100_000_000);
 // Bin array version 3 is release_0.11.0 which support limit order.
 export const BIN_ARRAY_DEFAULT_VERSION = 3;
 
-// https://solscan.io/tx/214YL6DULEBs6cURSXfb2DJT1shcv6Us2yXtU5bz1wpfc1EJxREiUBvHC8zCP5koFUcEg53RY5UwNMBv1p1mhjiS
-export const BIN_ARRAY_FEE = 0.05214112;
-// https://solscan.io/tx/5JYQFRB4R6SrF1DXBXKnkRf1qooCrMRpnSAv6D6MzMK98ih8gRtwToh3WRtNcDkvDw8pqtDvGZ9tyZrdXXZLJgd9
-export const POSITION_FEE = 0.04189984;
-export const TOKEN_ACCOUNT_FEE = 0.00148844;
-// https://solscan.io/tx/62bkPjKdoByqa5J65z8RQSTZ9tvyXi6x5GLEfkCuQbJgviCAMWqmsyXn5sbuRmkKZy2zkBzitSRUvKsxFxBbJdn4
-export const POOL_FEE = 0.00524256;
-export const BIN_ARRAY_BITMAP_FEE = 0.00861568;
+// https://solscan.io/tx/3HR74CrGnJbmrHbRPDePS7Tgg9WDkfCRKc8RdR4aRK8DDJwht12YgXHgZNiH7Qm81rxkKT8fbvKFFGjimaSf2doa
+export const BIN_ARRAY_FEE = 0.0264298;
+export const POSITION_FEE = 0.0212386;
+export const TOKEN_ACCOUNT_FEE = 0.000754475;
+// https://solscan.io/tx/32htyUBJBzNrVjdo8NweBmtoPBahxnYM4RsnwVC34PidAVFJ2uwxxkFNDiun2T4wSJZxFAH7ikHBqFShmveCJkrj
+export const POOL_FEE = 0.0026574;
+// https://solscan.io/tx/4a6XF7kHBdanrrVqTSEkWWh71TUPscnYfFxZNMGzkCsMkNnugkVBZiJmKSFFH56dRmHPhd66AmdrP3jewz1RracE
+export const BIN_ARRAY_BITMAP_FEE = 0.0043878;
 
 export const BIN_ARRAY_FEE_BN = new BN(
   new Decimal(BIN_ARRAY_FEE).mul(LAMPORTS_PER_SOL).toString(),
