@@ -1214,6 +1214,29 @@ describe("Edge test", () => {
       });
     });
 
+    it("throws for a bin below the minimum liquidity when asked to", async () => {
+      const currentSlot = await connection.getSlot();
+
+      await expect(
+        pair.seedLiquidity(
+          positionOwner.publicKey,
+          seedAmount,
+          curvature,
+          minPrice,
+          maxPrice,
+          baseKeypair.publicKey,
+          feePayerKeypair.publicKey,
+          feeOwner.publicKey,
+          admin.publicKey,
+          lockDuration.add(new BN(currentSlot)),
+          true,
+          true,
+        ),
+      ).rejects.toThrow(
+        /^Deposit of bin -?\d+ is below the minimum liquidity$/,
+      );
+    });
+
     it("seed liquidity", async () => {
       const currentSlot = await connection.getSlot();
 

@@ -6530,9 +6530,10 @@ export class DLMM {
    *    - `operator`: Operator key
    *    - `lockReleasePoint`: Timelock. Point (slot/timestamp) the position can withdraw the liquidity,
    *    - `shouldSeedPositionOwner` (optional): Whether to send 1 lamport amount of token X to the position owner to prove ownership.
+   *    - `throwOnBinBelowMinimumLiquidity` (optional): Whether to throw when a bin's deposit would be below the program's minimum liquidity, instead of depositing its amount into the last bin.
    * @returns {Promise<SeedLiquidityResponse>}
    *
-   * Bins whose deposit would be below the program's minimum liquidity are left out, and their amount is deposited into the last bin.
+   * By default, bins whose deposit would be below the program's minimum liquidity are left out, and their amount is deposited into the last bin. The function throws if the amount left for the last bin is itself below the minimum.
    *
    * WARNING (Token-2022 ScaledUiAmount):: `minPrice` and `maxPrice` are treated as
    * unscaled. Passing back a `pricePerTokenScaled` seeds the wrong bin range,
@@ -6550,6 +6551,7 @@ export class DLMM {
     operator: PublicKey,
     lockReleasePoint: BN,
     shouldSeedPositionOwner: boolean = false,
+    throwOnBinBelowMinimumLiquidity: boolean = false,
   ): Promise<SeedLiquidityResponse> {
     let tokenOwnerProveAssociatedTokenAccountLamports = new BN(0);
     let totalPositionCount = new BN(0);
@@ -6615,7 +6617,7 @@ export class DLMM {
       new BN(2 ** 32 - 1), // u32
     );
 
-    // The program rejects a bin deposit below the minimum liquidity, so it joins the leftover in the last bin
+    // The program rejects a bin deposit below the minimum liquidity. Unless told to throw, it joins the leftover in the last bin
     for (const [binId, compressed] of compressedBinDepositAmount) {
       const amount = compressed.mul(decompressMultiplier);
       if (
@@ -6623,9 +6625,31 @@ export class DLMM {
           .mul(getQPriceFromId(new BN(binId), new BN(this.lbPair.binStep)))
           .lt(MINIMUM_LIQUIDITY)
       ) {
+        if (throwOnBinBelowMinimumLiquidity) {
+          throw new Error(
+            `Deposit of bin ${binId} is below the minimum liquidity`,
+          );
+        }
         finalLoss = finalLoss.add(amount);
         compressedBinDepositAmount.set(binId, new BN(0));
       }
+    }
+
+    const lastBinId = maxBinId.sub(new BN(1));
+    const lastBinAmount = compressedBinDepositAmount
+      .get(lastBinId.toNumber())
+      .mul(decompressMultiplier)
+      .add(finalLoss);
+
+    if (
+      !finalLoss.isZero() &&
+      lastBinAmount
+        .mul(getQPriceFromId(lastBinId, new BN(this.lbPair.binStep)))
+        .lt(MINIMUM_LIQUIDITY)
+    ) {
+      throw new Error(
+        "The amount left for the last bin is below the minimum liquidity",
+      );
     }
 
     // This amount will be deposited to the last bin without compression

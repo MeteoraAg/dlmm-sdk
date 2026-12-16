@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Added the `wrappingSubU128` math helper.
 - Added `MINIMUM_LIQUIDITY`, the program's minimum liquidity share per position in a bin.
+- `seedLiquidity` takes an optional `throwOnBinBelowMinimumLiquidity` parameter. When it is `true`, the function throws for a bin whose deposit would be below `MINIMUM_LIQUIDITY`, instead of moving its amount to the last bin.
 
 ### Changed
 
@@ -35,7 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `swapQuote` and `swapQuoteExactOut` split fees as program 0.13.1 does: in a bin where the swap fills no limit order, the protocol takes the limit order part of the fee, and in a bin where nothing is filled, the protocol takes the whole fee.
 - Position fees and rewards use wrapping u128 subtraction, as the program does, so they stay correct after a bin's fee or reward accumulator wraps around.
-- `seedLiquidity` leaves out bins whose deposit would be below `MINIMUM_LIQUIDITY`, which program 0.13.1 rejects, and deposits their amount into the last bin with the rest of the leftover, so the whole seed amount is still deposited.
+- `seedLiquidity` leaves out bins whose deposit would be below `MINIMUM_LIQUIDITY`, which program 0.13.1 rejects, and deposits their amount into the last bin with the rest of the leftover, so the whole seed amount is still deposited. It throws if the amount left for the last bin is itself below `MINIMUM_LIQUIDITY`.
 
 ### Breaking Changes
 
@@ -43,6 +44,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `getPairPubkeyIfExists` looks for a limit order pair when `concreteFunctionType` is not given, since program 0.13.1 no longer creates liquidity mining pairs. Pass `ConcreteFunctionType.LiquidityMining` to find a liquidity mining pair.
 
 ## cli [0.5.4]
+
+### Added
+
+- Added the `--fail-on-bin-below-minimum-liquidity` flag to `seed-liquidity-by-operator`. With it, the command fails for a bin whose deposit would be below the program's minimum liquidity, instead of moving its amount to the last bin.
 
 ### Removed
 
@@ -53,7 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `close-operator-account` sends the rent to the program admin, which the program now requires.
 - `seed-liquidity-by-operator` picks the decompress multiplier as the TypeScript SDK does, so bins holding less than one whole token are no longer rejected.
-- `seed-liquidity-by-operator` leaves out bins whose deposit would be below the program's minimum liquidity, as `seedLiquidity` does, and deposits their amount into the last bin.
+- `seed-liquidity-by-operator` leaves out bins whose deposit would be below the program's minimum liquidity, as `seedLiquidity` does, and deposits their amount into the last bin. The command fails before sending anything if the amount left for the last bin is itself below the minimum.
 - `seed-liquidity-by-operator` signs with the base keypair when it creates positions, so a base keypair other than the wallet works.
 
 ## commons [0.3.4]

@@ -92,6 +92,12 @@ fn find_optimum_decompress_multiplier(
     Err(anyhow!("Couldn't find optimum multiplier"))
 }
 
+fn get_bin_liquidity(amount: u64, bin_id: i32, bin_step: u16) -> Result<u128> {
+    u128::from(amount)
+        .checked_mul(get_price_from_id(bin_id, bin_step)?)
+        .context("overflow")
+}
+
 struct CompressionResult {
     compressed_bin_amount: HashMap<i32, u32>,
     compression_loss: u64,
@@ -165,6 +171,9 @@ pub struct SeedLiquidityByOperatorParameters {
     /// Max retries
     #[clap(long)]
     pub max_retries: u16,
+    /// Fail if a bin's deposit is below the program's minimum liquidity, instead of depositing it into the last bin
+    #[clap(long)]
+    pub fail_on_bin_below_minimum_liquidity: bool,
 }
 
 pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> + Clone>(
@@ -184,6 +193,7 @@ pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> +
         position_owner,
         fee_owner,
         lock_release_point,
+        fail_on_bin_below_minimum_liquidity,
         ..
     } = params;
 
@@ -283,20 +293,40 @@ pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> +
         mut compression_loss,
     } = compress_bin_amount(bins_amount_map, decompress_multiplier)?;
 
-    // The program rejects a bin deposit below the minimum liquidity, so it joins the leftover in the last bin
+    // The program rejects a bin deposit below the minimum liquidity. Unless told to fail, it joins the leftover in the last bin
     for (bin_id, compressed) in compressed_bin_amount.iter_mut() {
         let amount = u64::from(*compressed)
             .checked_mul(decompress_multiplier)
             .context("overflow")?;
-        let liquidity = u128::from(amount)
-            .checked_mul(get_price_from_id(*bin_id, bin_step)?)
-            .context("overflow")?;
 
-        if liquidity < dlmm::constants::MINIMUM_LIQUIDITY {
+        if get_bin_liquidity(amount, *bin_id, bin_step)? < dlmm::constants::MINIMUM_LIQUIDITY {
+            assert!(
+                !fail_on_bin_below_minimum_liquidity,
+                "Deposit of bin {} is below the minimum liquidity",
+                bin_id
+            );
             compression_loss = compression_loss.checked_add(amount).context("overflow")?;
             *compressed = 0;
         }
     }
+
+    let last_bin_id = max_bin_id - 1;
+    let last_bin_amount = u64::from(
+        *compressed_bin_amount
+            .get(&last_bin_id)
+            .context("Missing bin amount to deposit")?,
+    )
+    .checked_mul(decompress_multiplier)
+    .context("overflow")?
+    .checked_add(compression_loss)
+    .context("overflow")?;
+
+    assert!(
+        compression_loss == 0
+            || get_bin_liquidity(last_bin_amount, last_bin_id, bin_step)?
+                >= dlmm::constants::MINIMUM_LIQUIDITY,
+        "The amount left for the last bin is below the minimum liquidity"
+    );
 
     let width = DEFAULT_BIN_PER_POSITION as i32;
 
