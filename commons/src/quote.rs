@@ -31,6 +31,7 @@ struct ExactInFillResult {
     amount_left: u64,
     out_amount: u64,
     mm_amount_in: u64,
+    has_limit_order_out: bool,
 }
 
 /// Calculate how much of `amount` can be filled against `max_amount_out` of liquidity at `price`.
@@ -47,8 +48,10 @@ fn calculate_exact_in_fill_amount(
             out_amount: 0,
         });
     }
-    let max_amount_in = Bin::get_amount_in(max_amount_out, bin.price, swap_for_y, Rounding::Up)?;
-    if amount >= max_amount_in {
+    let max_amount_in: u128 =
+        Bin::get_amount_in(max_amount_out, bin.price, swap_for_y, Rounding::Up)?;
+    if u128::from(amount) >= max_amount_in {
+        let max_amount_in: u64 = max_amount_in.try_into().context("MathOverflow")?;
         Ok(FillResult {
             amount_in: max_amount_in,
             amount_left: amount.checked_sub(max_amount_in).context("MathOverflow")?,
@@ -84,6 +87,7 @@ fn get_exact_in_fill_amount_result(
             amount_left: mm_fill.amount_left,
             out_amount: mm_fill.out_amount,
             mm_amount_in: mm_fill.amount_in,
+            has_limit_order_out: false,
         });
     }
 
@@ -133,6 +137,7 @@ fn get_exact_in_fill_amount_result(
             .context("MathOverflow")?,
         out_amount: total_amount_out,
         mm_amount_in: mm_fill.amount_in,
+        has_limit_order_out: total_amount_out > mm_fill.out_amount,
     })
 }
 
@@ -142,9 +147,11 @@ fn split_fee(
     protocol_share: u16,
     mm_amount_in: u64,
     total_amount_in: u64,
+    has_limit_order_out: bool,
 ) -> Result<(u64, u64)> {
-    if total_amount_in == 0 || trading_fee == 0 {
-        return Ok((0, 0));
+    // Nothing was filled, so the protocol takes the whole fee.
+    if total_amount_in == 0 {
+        return Ok((0, trading_fee));
     }
 
     // mm_fee = ceil(trading_fee * mm_amount_in / total_amount_in)
@@ -164,14 +171,18 @@ fn split_fee(
 
     let total_lo_fee = trading_fee.checked_sub(mm_fee).context("MathOverflow")?;
 
-    // LO fee: portion that goes to order placer
-    let lo_fee: u64 = u128::from(total_lo_fee)
-        .checked_mul(LIMIT_ORDER_FEE_SHARE.into())
-        .context("MathOverflow")?
-        .checked_div(BASIS_POINT_MAX as u128)
-        .context("MathOverflow")?
-        .try_into()
-        .context("MathOverflow")?;
+    // LO fee: portion that goes to order placer. Without a filled limit order the protocol takes it all.
+    let lo_fee: u64 = if has_limit_order_out {
+        u128::from(total_lo_fee)
+            .checked_mul(LIMIT_ORDER_FEE_SHARE.into())
+            .context("MathOverflow")?
+            .checked_div(BASIS_POINT_MAX as u128)
+            .context("MathOverflow")?
+            .try_into()
+            .context("MathOverflow")?
+    } else {
+        0
+    };
 
     let lo_protocol_fee = total_lo_fee.checked_sub(lo_fee).context("MathOverflow")?;
 
@@ -252,6 +263,7 @@ fn swap_exact_in_quote_at_bin(
         lb_pair.parameters.protocol_share,
         fill_result.mm_amount_in,
         fill_result.amount_in,
+        fill_result.has_limit_order_out,
     )?;
 
     Ok(BinQuoteResult {

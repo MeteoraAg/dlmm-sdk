@@ -19,7 +19,7 @@ pub async fn execute_close_operator_account<C: Deref<Target = impl Signer> + Clo
     let accounts = dlmm::client::accounts::CloseOperatorAccount {
         operator,
         signer: program.payer(),
-        rent_receiver: program.payer(),
+        rent_receiver: ADMIN,
     }
     .to_account_metas(None);
 

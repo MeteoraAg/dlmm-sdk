@@ -46,6 +46,7 @@ import {
   MAX_EXTRA_BIN_ARRAYS,
   MAX_FEE_RATE,
   MAX_RESIZE_LENGTH,
+  MINIMUM_LIQUIDITY,
   POSITION_FEE,
   POSITION_FEE_BN,
   POSITION_MAX_LENGTH,
@@ -138,6 +139,7 @@ import {
   getPositionCount,
   getQPriceFromId,
   mulShr,
+  wrappingSubU128,
 } from "./helpers/math";
 import {
   IPosition,
@@ -279,6 +281,8 @@ export class DLMM {
    * @param binStep The bin step of the LB pair.
    * @param baseFactor The base factor of the LB pair.
    * @param baseFeePowerFactor The base fee power factor of the LB pair. It allow small bin step to have bigger fee rate.
+   * @param concreteFunctionType The concrete function type of the LB pair. Default to limit order if not provided.
+   * @param collectFeeMode The collect fee mode of the LB pair. Default to input only if not provided.
    * @param opt Optional parameters.
    * @returns The public key of the LB pair if it exists, or null.
    */
@@ -335,7 +339,7 @@ export class DLMM {
     presetParametersWithIndex = presetParametersWithIndex.filter((p) => {
       return (
         p.account.concreteFunctionType ==
-          (concreteFunctionType ?? ConcreteFunctionType.LiquidityMining) &&
+          (concreteFunctionType ?? ConcreteFunctionType.LimitOrder) &&
         p.account.collectFeeMode == (collectFeeMode ?? CollectFeeMode.InputOnly)
       );
     });
@@ -1627,7 +1631,7 @@ export class DLMM {
    * @param creatorKey The public key of the creator of the pair.
    * @param activationPoint The timestamp at which the pair will be activated.
    * @param creatorPoolOnOffControl Whether the creator has control over enable or disable the pool.
-   * @params concreteFunctionType The concrete function type of the pair, limit order or liquidity mining. Default to limit order if not provided.
+   * @params concreteFunctionType The concrete function type of the pair. Default to limit order if not provided. The program rejects liquidity mining for new pairs.
    * @params collectFeeMode The collect fee mode of the pair, input only or only token Y. Default to input only if not provided.
    * @param opt An options object.
    * @returns A transaction that creates the pair.
@@ -1814,7 +1818,7 @@ export class DLMM {
    * @param creatorKey The public key of the creator of the pair.
    * @param activationPoint The timestamp at which the pair will be activated.
    * @param creatorPoolOnOffControl Whether the creator has control over enable or disable the pool.
-   * @params concreteFunctionType The concrete function type of the pair, limit order or liquidity mining. Default to limit order if not provided.
+   * @params concreteFunctionType The concrete function type of the pair. Default to limit order if not provided. The program rejects liquidity mining for new pairs.
    * @params collectFeeMode The collect fee
    * @param opt An options object.
    * @returns A transaction that creates the pair.
@@ -6526,7 +6530,10 @@ export class DLMM {
    *    - `operator`: Operator key
    *    - `lockReleasePoint`: Timelock. Point (slot/timestamp) the position can withdraw the liquidity,
    *    - `shouldSeedPositionOwner` (optional): Whether to send 1 lamport amount of token X to the position owner to prove ownership.
+   *    - `throwOnBinBelowMinimumLiquidity` (optional): Whether to throw when a bin's deposit would be below the program's minimum liquidity, instead of depositing its amount into the last bin.
    * @returns {Promise<SeedLiquidityResponse>}
+   *
+   * By default, bins whose deposit would be below the program's minimum liquidity are left out, and their amount is deposited into the last bin. The function throws if the amount left for the last bin is itself below the minimum.
    *
    * WARNING (Token-2022 ScaledUiAmount):: `minPrice` and `maxPrice` are treated as
    * unscaled. Passing back a `pricePerTokenScaled` seeds the wrong bin range,
@@ -6544,6 +6551,7 @@ export class DLMM {
     operator: PublicKey,
     lockReleasePoint: BN,
     shouldSeedPositionOwner: boolean = false,
+    throwOnBinBelowMinimumLiquidity: boolean = false,
   ): Promise<SeedLiquidityResponse> {
     let tokenOwnerProveAssociatedTokenAccountLamports = new BN(0);
     let totalPositionCount = new BN(0);
@@ -6608,6 +6616,41 @@ export class DLMM {
       decompressMultiplier,
       new BN(2 ** 32 - 1), // u32
     );
+
+    // The program rejects a bin deposit below the minimum liquidity. Unless told to throw, it joins the leftover in the last bin
+    for (const [binId, compressed] of compressedBinDepositAmount) {
+      const amount = compressed.mul(decompressMultiplier);
+      if (
+        amount
+          .mul(getQPriceFromId(new BN(binId), new BN(this.lbPair.binStep)))
+          .lt(MINIMUM_LIQUIDITY)
+      ) {
+        if (throwOnBinBelowMinimumLiquidity) {
+          throw new Error(
+            `Deposit of bin ${binId} is below the minimum liquidity`,
+          );
+        }
+        finalLoss = finalLoss.add(amount);
+        compressedBinDepositAmount.set(binId, new BN(0));
+      }
+    }
+
+    const lastBinId = maxBinId.sub(new BN(1));
+    const lastBinAmount = compressedBinDepositAmount
+      .get(lastBinId.toNumber())
+      .mul(decompressMultiplier)
+      .add(finalLoss);
+
+    if (
+      !finalLoss.isZero() &&
+      lastBinAmount
+        .mul(getQPriceFromId(lastBinId, new BN(this.lbPair.binStep)))
+        .lt(MINIMUM_LIQUIDITY)
+    ) {
+      throw new Error(
+        "The amount left for the last bin is below the minimum liquidity",
+      );
+    }
 
     // This amount will be deposited to the last bin without compression
     const positionCount = getPositionCount(minBinId, maxBinId.sub(new BN(1)));
@@ -6849,42 +6892,52 @@ export class DLMM {
         const bins: CompressedBinDepositAmounts = [];
 
         for (let i = lowerBinId.toNumber(); i <= cappedUpperBinId; i++) {
-          bins.push({
-            binId: i,
-            amount: compressedBinDepositAmount.get(i).toNumber(),
-          });
+          const amount = compressedBinDepositAmount.get(i);
+          if (!amount.isZero()) {
+            bins.push({
+              binId: i,
+              amount: amount.toNumber(),
+            });
+          }
         }
 
-        instructions.push(
-          await this.program.methods
-            .addLiquidityOneSidePrecise2(
-              {
-                bins,
-                decompressMultiplier,
-                maxAmount: U64_MAX,
-              },
-              {
-                slices,
-              },
-            )
-            .accountsPartial({
-              position: positionPda,
-              lbPair: this.pubkey,
-              binArrayBitmapExtension: overflowDefaultBinArrayBitmap
-                ? binArrayBitmapExtension
-                : this.program.programId,
-              userToken: seederTokenX,
-              reserve: this.lbPair.reserveX,
-              tokenMint: this.lbPair.tokenXMint,
-              sender: operator,
-              tokenProgram: this.tokenX.owner,
-            })
-            .remainingAccounts([
-              ...transferHookAccountMetas,
-              ...binArrayAccountMetas,
-            ])
-            .instruction(),
-        );
+        if (bins.length > 0) {
+          instructions.push(
+            await this.program.methods
+              .addLiquidityOneSidePrecise2(
+                {
+                  bins,
+                  decompressMultiplier,
+                  maxAmount: U64_MAX,
+                },
+                {
+                  slices,
+                },
+              )
+              .accountsPartial({
+                position: positionPda,
+                lbPair: this.pubkey,
+                binArrayBitmapExtension: overflowDefaultBinArrayBitmap
+                  ? binArrayBitmapExtension
+                  : this.program.programId,
+                userToken: seederTokenX,
+                reserve: this.lbPair.reserveX,
+                tokenMint: this.lbPair.tokenXMint,
+                sender: operator,
+                tokenProgram: this.tokenX.owner,
+              })
+              .remainingAccounts([
+                ...transferHookAccountMetas,
+                ...getBinArrayAccountMetasCoverage(
+                  new BN(bins[0].binId),
+                  new BN(bins[bins.length - 1].binId),
+                  this.pubkey,
+                  this.program.programId,
+                ),
+              ])
+              .instruction(),
+          );
+        }
 
         // Last position
         if (i + 1 >= positionCount.toNumber() && !finalLoss.isZero()) {
@@ -6942,12 +6995,14 @@ export class DLMM {
           );
         }
 
-        addLiquidityIxs.push([
-          ComputeBudgetProgram.setComputeUnitLimit({
-            units: DEFAULT_ADD_LIQUIDITY_CU,
-          }),
-          ...instructions,
-        ]);
+        if (instructions.length > 0) {
+          addLiquidityIxs.push([
+            ComputeBudgetProgram.setComputeUnitLimit({
+              units: DEFAULT_ADD_LIQUIDITY_CU,
+            }),
+            ...instructions,
+          ]);
+        }
       }
     }
 
@@ -8967,7 +9022,10 @@ export class DLMM {
         ? new BN(0)
         : mulShr(
             posShares[idx].shrn(SCALE_OFFSET),
-            bin.feeAmountXPerTokenStored.sub(feeInfo.feeXPerTokenComplete),
+            wrappingSubU128(
+              bin.feeAmountXPerTokenStored,
+              feeInfo.feeXPerTokenComplete,
+            ),
             SCALE_OFFSET,
             Rounding.Down,
           );
@@ -8976,7 +9034,10 @@ export class DLMM {
         ? new BN(0)
         : mulShr(
             posShares[idx].shrn(SCALE_OFFSET),
-            bin.feeAmountYPerTokenStored.sub(feeInfo.feeYPerTokenComplete),
+            wrappingSubU128(
+              bin.feeAmountYPerTokenStored,
+              feeInfo.feeYPerTokenComplete,
+            ),
             SCALE_OFFSET,
             Rounding.Down,
           );
@@ -9017,7 +9078,8 @@ export class DLMM {
               );
             }
 
-            const delta = rewardPerTokenStored.sub(
+            const delta = wrappingSubU128(
+              rewardPerTokenStored,
               posBinRewardInfo.rewardPerTokenCompletes[j],
             );
 

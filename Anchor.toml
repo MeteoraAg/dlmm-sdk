@@ -14,7 +14,7 @@ address = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
 program = "./artifacts/token_2022.so"
 
 [[test.genesis]]
-address = "LbVRzDTvBDEcrthxfZ4RL6yiq3uZw8bS6MwtdY6UhFQ"
+address = "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo"
 program = "./artifacts/lb_clmm.so"
 
 [[test.genesis]]
@@ -22,12 +22,12 @@ address = "abcSyangMHdGzUGKhBhKoQzSFdJKUdkPGf5cbXVHpEw"
 program = "./artifacts/transfer_hook_counter.so"
 
 [[test.validator.account]]
-address = "AUkDuR2mFr68MkknY4xE8nv1ALZGJpgJy6pHUye4rCWA"
-filename = "./artifacts/AUkDuR2mFr68MkknY4xE8nv1ALZGJpgJy6pHUye4rCWA.json"
+address = "DNKX6xbdNRtvuNhdmGwGzwrBh9jkpS248Pfmhh1Qz9x9"
+filename = "./artifacts/DNKX6xbdNRtvuNhdmGwGzwrBh9jkpS248Pfmhh1Qz9x9.json"
 
 [[test.validator.account]]
-address = "JB65k1MPAyhqy4Y4sGH2JJnk2wua2pMA5bddznJnmFdE"
-filename = "./artifacts/JB65k1MPAyhqy4Y4sGH2JJnk2wua2pMA5bddznJnmFdE.json"
+address = "BYQtcDyv2BoFuf5ghsYDGPA8iX5F4WquK7zCzUsDwJ63"
+filename = "./artifacts/BYQtcDyv2BoFuf5ghsYDGPA8iX5F4WquK7zCzUsDwJ63.json"
 
 [scripts]
 test = "yarn run ts-mocha --sort --type-check --bail -p ./tsconfig.json -t 1000000 tests/*.ts"

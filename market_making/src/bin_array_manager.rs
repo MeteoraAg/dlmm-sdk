@@ -86,9 +86,7 @@ impl BinArrayManager<'_> {
 
         let new_fee_x: u64 = safe_mul_shr_cast(
             liquidity_share_in_bin_downscaled,
-            fee_x_per_token_stored
-                .checked_sub(fee_infos.fee_x_per_token_complete)
-                .context("math is overflow")?,
+            fee_x_per_token_stored.wrapping_sub(fee_infos.fee_x_per_token_complete),
             SCALE_OFFSET,
             Rounding::Down,
         )?;
@@ -101,9 +99,7 @@ impl BinArrayManager<'_> {
 
         let new_fee_y: u64 = safe_mul_shr_cast(
             liquidity_share_in_bin_downscaled,
-            fee_y_per_token_stored
-                .checked_sub(fee_infos.fee_y_per_token_complete)
-                .context("math is overflow")?,
+            fee_y_per_token_stored.wrapping_sub(fee_infos.fee_y_per_token_complete),
             SCALE_OFFSET,
             Rounding::Down,
         )?;

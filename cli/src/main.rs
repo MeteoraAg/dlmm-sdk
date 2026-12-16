@@ -126,9 +126,6 @@ async fn main() -> Result<()> {
             execute_claim_reward(params, &program, transaction_config, compute_unit_price_ix)
                 .await?;
         }
-        DLMMCommand::UpdateRewardDuration(params) => {
-            execute_update_reward_duration(params, &program, transaction_config).await?;
-        }
         DLMMCommand::UpdateRewardFunder(params) => {
             execute_update_reward_funder(params, &program, transaction_config).await?;
         }
@@ -248,16 +245,6 @@ async fn main() -> Result<()> {
             }
             AdminCommand::InitializePresetParameter(params) => {
                 execute_initialize_preset_parameter(params, &program, transaction_config).await?;
-            }
-            AdminCommand::WithdrawProtocolFee(params) => {
-                execute_withdraw_protocol_fee(params, &program, transaction_config).await?;
-            }
-            AdminCommand::FundReward(params) => {
-                execute_fund_reward(params, &program, transaction_config, compute_unit_price_ix)
-                    .await?;
-            }
-            AdminCommand::InitializeReward(params) => {
-                execute_initialize_reward(params, &program, transaction_config).await?;
             }
             AdminCommand::SetPreActivationSwapAddress(params) => {
                 execute_set_pre_activation_swap_address(params, &program, transaction_config)

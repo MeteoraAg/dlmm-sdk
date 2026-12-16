@@ -5,7 +5,7 @@ import Decimal from "decimal.js";
 
 export const LBCLMM_PROGRAM_IDS = {
   devnet: "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo",
-  localhost: "LbVRzDTvBDEcrthxfZ4RL6yiq3uZw8bS6MwtdY6UhFQ",
+  localhost: "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo",
   "mainnet-beta": "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo",
 };
 
@@ -120,6 +120,10 @@ export const MAX_BIN_PER_LIMIT_ORDER = new BN(
 
 export const LIMIT_ORDER_FEE_SHARE = new BN(
   CONSTANTS.find(([_, v]) => v.name == "LIMIT_ORDER_FEE_SHARE")?.[1].value ?? 0,
+);
+
+export const MINIMUM_LIQUIDITY = new BN(
+  CONSTANTS.find(([_, v]) => v.name == "MINIMUM_LIQUIDITY")?.[1].value ?? 0,
 );
 
 export enum FunctionType {

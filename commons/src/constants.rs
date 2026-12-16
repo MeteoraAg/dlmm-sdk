@@ -1,3 +1,6 @@
+use solana_sdk::pubkey;
+use solana_sdk::pubkey::Pubkey;
+
 pub const BASIS_POINT_MAX: i32 = 10000;
 
 /// Maximum number of bin a bin array able to contains.
@@ -51,7 +54,9 @@ pub const MAX_FEE_UPDATE_WINDOW: i64 = 0;
 
 pub const MAX_REWARD_BIN_SPLIT: usize = 15;
 
-pub const SLOT_BUFFER: u64 = 9000;
+pub const ADMIN: Pubkey = pubkey!("3YyYuJDv6nxq94DLioHnh6dizBDy5vjhnbipUTNU4z6r");
+
+pub const SLOT_BUFFER: u64 = 18000;
 
 pub const TIME_BUFFER: u64 = 3600;
 

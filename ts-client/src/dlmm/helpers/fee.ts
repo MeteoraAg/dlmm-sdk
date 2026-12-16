@@ -120,11 +120,12 @@ export function splitFee(
   protocolShare: BN,
   mmAmountIn: BN,
   totalAmountIn: BN,
+  hasLimitOrderOut: boolean,
 ) {
   if (totalAmountIn.isZero()) {
     return {
       fee: new BN(0),
-      protocolFee: new BN(0),
+      protocolFee: tradingFee,
     };
   }
 
@@ -135,9 +136,10 @@ export function splitFee(
 
   const totalLoFee = tradingFee.sub(mmFee);
 
-  const loFee = totalLoFee
-    .mul(LIMIT_ORDER_FEE_SHARE)
-    .div(new BN(BASIS_POINT_MAX));
+  // Without limit order output, makers earn nothing and the protocol takes the whole limit order part.
+  const loFee = hasLimitOrderOut
+    ? totalLoFee.mul(LIMIT_ORDER_FEE_SHARE).div(new BN(BASIS_POINT_MAX))
+    : new BN(0);
 
   const loProtocolFee = totalLoFee.sub(loFee);
   const mmProtocolFee = mmFee.mul(protocolShare).div(new BN(BASIS_POINT_MAX));

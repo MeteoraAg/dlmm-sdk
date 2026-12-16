@@ -1,4 +1,5 @@
 use crate::*;
+use num_traits::FromPrimitive;
 
 pub trait BinExtension {
     fn get_or_store_bin_price(&mut self, id: i32, bin_step: u16) -> Result<u128>;
@@ -22,12 +23,12 @@ pub trait BinExtension {
         swap_for_y: bool,
         rounding: Rounding,
     ) -> Result<u64>;
-    fn get_amount_in(
+    fn get_amount_in<T: FromPrimitive>(
         amount_out: u64,
         price: u128,
         swap_for_y: bool,
         rounding: Rounding,
-    ) -> Result<u64>;
+    ) -> Result<T>;
 
     /// Returns (open_order_amount, processed_order_remaining_amount) for the matching limit order
     /// side based on swap direction. Returns (0, 0) if limit orders don't match the swap direction.
@@ -74,12 +75,12 @@ impl BinExtension for Bin {
         }
     }
 
-    fn get_amount_in(
+    fn get_amount_in<T: FromPrimitive>(
         amount_out: u64,
         price: u128,
         swap_for_y: bool,
         rounding: Rounding,
-    ) -> Result<u64> {
+    ) -> Result<T> {
         if swap_for_y {
             safe_shl_div_cast(amount_out.into(), price, SCALE_OFFSET, rounding)
         } else {
