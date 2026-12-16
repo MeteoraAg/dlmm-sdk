@@ -20,16 +20,7 @@ import {
   TransactionInstruction,
 } from "@solana/web3.js";
 import Decimal from "decimal.js";
-import {
-  u64,
-  i64,
-  u32,
-  i32,
-  u8,
-  array,
-  struct,
-  rustEnum,
-} from "@coral-xyz/borsh";
+import { u64, i64, struct, rustEnum } from "@coral-xyz/borsh";
 import { Mint } from "@solana/spl-token";
 import { AllAccountsMap } from "@coral-xyz/anchor/dist/cjs/program/namespace/types";
 import { RebalancePosition, SimulateRebalanceResp } from "../helpers/rebalance";
@@ -124,24 +115,7 @@ export type CompressedBinDepositAmounts = CompressedBinDepositAmount[];
 export type ResizeSideEnum = IdlTypes<LbClmm>["resizeSide"];
 export type ExtendedPositionBinData = IdlTypes<LbClmm>["positionBinData"];
 
-export interface LimitOrderBinData {
-  amount: BN;
-  age: number;
-  padding0: number[];
-  binId: number;
-  isAsk: number;
-  padding1: number[];
-}
-
-export const LimitOrderBinDataLayout = struct([
-  u64("amount"),
-  u32("age"),
-  array(u8(), 4, "padding0"),
-  i32("binId"),
-  u8("isAsk"),
-  array(u8(), 11, "padding1"),
-]);
-
+export type LimitOrderBinData = IdlTypes<LbClmm>["limitOrderBinData"];
 export type PlaceLimitOrderParams = IdlTypes<LbClmm>["placeLimitOrderParams"];
 
 export interface ParsedLimitOrderWithPubkey {

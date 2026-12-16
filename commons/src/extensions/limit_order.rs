@@ -2,21 +2,10 @@ use std::collections::{HashMap, HashSet};
 
 use crate::*;
 use dlmm::accounts::LimitOrder;
+use dlmm::types::LimitOrderBinData;
 use solana_sdk::pubkey::Pubkey;
 
 use super::bin_array::BinArrayExtension;
-
-/// Per-bin entry that follows the `LimitOrder` header in a limit order account.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct LimitOrderBinData {
-    pub amount: u64,
-    pub age: u32,
-    pub _padding_0: [u8; 4],
-    pub bin_id: i32,
-    pub is_ask: u8,
-    pub _padding_1: [u8; 11],
-}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum LimitOrderStatus {

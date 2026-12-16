@@ -23,12 +23,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Added `LimitOrderBinDataLayout`, the layout of the per-bin entries in a limit order account, and the `wrappingSubU128` math helper.
+- Added the `wrappingSubU128` math helper.
 - Added `MINIMUM_LIQUIDITY`, the program's minimum liquidity share per position in a bin.
 
 ### Changed
 
-- Updated the IDL to DLMM program 0.13.1. The program IDL does not include `LimitOrderBinData`, so the SDK now defines it. Its shape is unchanged.
+- Updated the IDL to DLMM program 0.13.1. The SDK's IDL keeps the `LimitOrderBinData` type, which the program's 0.13.1 IDL leaves out.
 - `LBCLMM_PROGRAM_IDS.localhost` is now `LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo`, the program ID of local builds since program 0.13.0.
 
 ### Fixed
@@ -64,7 +64,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `LimitOrderBinData` is defined in commons, since the program IDL does not include it.
 - `SLOT_BUFFER` is 18000, matching the program's 200ms slot assumption. The slot durations derived from it double.
 
 ### Fixed

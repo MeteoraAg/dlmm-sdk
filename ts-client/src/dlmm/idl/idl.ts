@@ -6758,6 +6758,46 @@ export type LbClmm = {
       };
     },
     {
+      name: "limitOrderBinData";
+      serialization: "bytemuck";
+      repr: {
+        kind: "c";
+      };
+      type: {
+        kind: "struct";
+        fields: [
+          {
+            name: "amount";
+            type: "u64";
+          },
+          {
+            name: "age";
+            type: "u32";
+          },
+          {
+            name: "padding0";
+            type: {
+              array: ["u8", 4];
+            };
+          },
+          {
+            name: "binId";
+            type: "i32";
+          },
+          {
+            name: "isAsk";
+            type: "u8";
+          },
+          {
+            name: "padding1";
+            type: {
+              array: ["u8", 11];
+            };
+          },
+        ];
+      };
+    },
+    {
       name: "liquidityOneSideParameter";
       type: {
         kind: "struct";

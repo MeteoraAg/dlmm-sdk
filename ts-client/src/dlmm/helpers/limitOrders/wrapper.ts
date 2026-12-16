@@ -498,6 +498,7 @@ export function wrapLimitOrder(
 
     const limitOrderBinData = decodeLimitOrderBinData(
       state,
+      program,
       account.data.subarray(8 + LIMIT_ORDER_MIN_SIZE),
     ).map((binData) => new LimitOrderBinDataWrapper(binData));
 
