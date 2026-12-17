@@ -6,9 +6,7 @@ on:
       - main
 
 env:
-  SOLANA_CLI_VERSION: 2.1.0
   NODE_VERSION: 22.23.4
-  ANCHOR_CLI_VERSION: 0.31.0
 
 jobs:
   sdk_changed_files:
@@ -37,26 +35,21 @@ jobs:
     if: needs.sdk_changed_files.outputs.sdk == 'true'
     env:
       RPC: ${{ 'https://api.mainnet-beta.solana.com' }}
+    defaults:
+      run:
+        working-directory: ts-client
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: ./.github/actions/setup-solana
-      - uses: ./.github/actions/setup-dep
-      - uses: ./.github/actions/setup-anchor
-      # Install rust + toolchain
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master (2026-10-16)
-        with:
-          toolchain: stable
-          components: clippy
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
         with:
           package_json_file: ts-client/package.json
-      # Cache node_modules
-      - uses: actions/cache@v4
-        id: cache-node-modules
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          path: ./ts-client/node_modules
-          key: ${{ runner.os }}-${{ hashFiles('./ts-client/pnpm-lock.yaml') }}
-      - run: anchor localnet -- --features localnet & sleep 2
-        shell: bash
-      - run: cd ts-client && pnpm install && pnpm run test
-        shell: bash
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: ts-client/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Generated client matches the IDL
+        run: pnpm generate && git add --intent-to-add src/generated && git diff --exit-code --stat -- src/generated
+      - run: pnpm run check-types
+      - run: pnpm run test
