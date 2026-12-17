@@ -51,5 +51,6 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Generated client matches the IDL
         run: pnpm generate && git add --intent-to-add src/generated && git diff --exit-code --stat -- src/generated
-      - run: pnpm run check-types
       - run: pnpm run test
+      # after the build: the ESM tests import ../../dist
+      - run: pnpm run check-types
