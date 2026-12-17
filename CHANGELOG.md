@@ -69,10 +69,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `toAmountBidSide`, `toAmountAskSide` and `toAmountBothSide` use the program's integer math, and `toAmountBothSide` takes the transfer fee off the totals as the program does. `toAmountsBothSideByStrategy` takes `singleSidedX`, which picks the side of the active bin as in the program.
 - `calculateSpotDistribution` adds the whole remainder, so a one-sided distribution adds up to 10,000 bps.
 - `quoteCreatePosition` and `quoteExtendPosition` quote the rent the program charges. `BIN_ARRAY_BITMAP_FEE` is the rent of the whole extension account, and `calculatePositionSize` includes the account discriminator.
+- `quoteExtendPosition` counts the bin arrays of the bins the extension adds on the upper side. It counted only those of the current range before.
 - `addLiquidityByWeight2` leaves the caller's `xYAmountDistribution` intact. It emptied it before.
 - `getBins` reads a cached upper bin array when the range is inside one bin array.
 - `getBinIdFromPrice` returns the bin's id for a price that is a bin's price. Rounding could return the next bin before.
 - `getMaxPriceInBinArrays` returns the price of the highest bin with token X to buy, ask-side limit orders included, and `null` when there is none. It returned "NaN" when no bin held token X, and divided the bin price by 2^64 - 1, before.
+- `swapQuote`, `swapQuoteExactOut`, `getDynamicFee` and `getEmissionRate` use the cluster clock read with the pair state, as the program does. They used the machine's clock before, which gave a different variable fee when the two clocks differed. `refetchStates` reads a newer clock.
 
 ### Breaking Changes
 
