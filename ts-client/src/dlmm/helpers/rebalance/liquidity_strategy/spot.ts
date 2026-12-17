@@ -143,10 +143,11 @@ export class SpotStrategyParameterBuilder
     //
     // sum(amounts) = x0 * (p(m1)+..+p(m2)) + delta_x * (m1 * p(m1) + ... + m2 * p(m2))
     // set delta_x = 0
-    // Total quote = x0 * (max_delta_id + 1) = total_amount_y
-    // x0 = total_amount_y / (max_delta_id + 1)
+    // Total quote = x0 * ask_bin_count = total_amount_y
+    // x0 = total_amount_y / ask_bin_count
 
-    const x0 = amountY / BigInt(maxDeltaId + 1);
+    const askStartDeltaId = Math.max(minDeltaId, favorXInActiveBin ? 0 : 1);
+    const x0 = amountY / BigInt(maxDeltaId - askStartDeltaId + 1);
 
     const totalAmountX = toAmountIntoBins(
       activeId,

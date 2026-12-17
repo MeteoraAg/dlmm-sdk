@@ -420,6 +420,11 @@ describe("Bug fixes", () => {
 
     it("placeLimitOrder with relativeBin covers every bin array the active bin can move to", async () => {
       const { user, dlmm } = await createPair();
+      await sendTransaction(
+        svm,
+        await dlmm.initializeBinArrays([1n], user),
+        user,
+      );
       advanceTimeBy(svm, 2);
       await goToABin(dlmm, 69, user);
       await dlmm.refetchStates();
@@ -441,6 +446,85 @@ describe("Bug fixes", () => {
 
       const orders = await dlmm.getLimitOrderByUserAndLbPair(user.address);
       expect(orders.length).toBe(1);
+    });
+
+    it("placeLimitOrder with relativeBin neither creates nor passes a missing window-only bin array", async () => {
+      const { user, dlmm } = await createPair();
+      advanceTimeBy(svm, 2);
+      await goToABin(dlmm, 69, user);
+      await dlmm.refetchStates();
+
+      const limitOrder = await generateKeyPairSigner();
+      const { instructions } = await dlmm.placeLimitOrder({
+        owner: user.address,
+        sender: user,
+        payer: user,
+        limitOrder,
+        params: {
+          isAskSide: true,
+          relativeBin: { activeId: 69, maxActiveBinSlippage: 3 },
+          bins: [{ id: 0, amount: 1_000_000n }],
+        },
+      });
+      const [upperBinArray] = await deriveBinArray(
+        dlmm.pubkey,
+        1n,
+        programAddress,
+      );
+      const addresses = instructions.flatMap((ix) =>
+        (ix.accounts ?? []).map((account) => account.address),
+      );
+      expect(addresses).not.toContain(upperBinArray);
+
+      await sendTransaction(svm, instructions, user);
+      expect((await fetchEncodedAccount(rpc, upperBinArray)).exists).toBe(
+        false,
+      );
+    });
+
+    it("addLiquidityByStrategyChunkable neither creates nor passes missing window-only bin arrays", async () => {
+      const { user, dlmm } = await createPair();
+      const positionPubKey = await generateKeyPairSigner();
+      const initTx = await dlmm.createEmptyPosition({
+        positionPubKey,
+        minBinId: 0,
+        maxBinId: 10,
+        user,
+      });
+      await sendTransaction(svm, initTx.instructions, user);
+      const txs = await dlmm.addLiquidityByStrategyChunkable({
+        positionPubKey: positionPubKey.address,
+        totalXAmount: BigInt(10e9),
+        totalYAmount: 0n,
+        strategy: {
+          minBinId: 0,
+          maxBinId: 10,
+          strategyType: StrategyType.Spot,
+        },
+        user,
+        slippage: 5,
+      });
+      const windowOnly = await Promise.all(
+        [-1n, 1n].map(
+          async (index) =>
+            (await deriveBinArray(dlmm.pubkey, index, programAddress))[0],
+        ),
+      );
+      const addresses = txs.flatMap((tx) =>
+        tx.instructions.flatMap((ix) =>
+          (ix.accounts ?? []).map((account) => account.address),
+        ),
+      );
+      for (const address of windowOnly) {
+        expect(addresses).not.toContain(address);
+      }
+
+      for (const tx of txs) {
+        await sendTransaction(svm, tx.instructions, user);
+      }
+      for (const address of windowOnly) {
+        expect((await fetchEncodedAccount(rpc, address)).exists).toBe(false);
+      }
     });
 
     it("reads a limit order cancelled after its processed cohort was replaced", async () => {

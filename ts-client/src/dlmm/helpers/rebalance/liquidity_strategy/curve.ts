@@ -127,8 +127,9 @@ function findBaseX0(
     const pm = getQPriceFromId(-binId, binStep);
     b = b + pm;
 
-    const cDelta = (BigInt(m) * pm) / BigInt(m2);
-    c = c + cDelta;
+    if (m2 !== 0) {
+      c = c + (BigInt(m) * pm) / BigInt(m2);
+    }
   }
 
   return (amountX << BigInt(SCALE_OFFSET)) / (b - c);
@@ -149,7 +150,7 @@ function findX0AndDeltaX(
   }
 
   let baseX0 = findBaseX0(amountX, minDeltaId, maxDeltaId, binStep, activeId);
-  const deltaX = -baseX0 / BigInt(maxDeltaId);
+  const deltaX = maxDeltaId === 0 ? 0n : -baseX0 / BigInt(maxDeltaId);
 
   while (true) {
     const amountInBins = getAmountInBinsAskSide(
@@ -219,7 +220,7 @@ export class CurveStrategyParameterBuilder
     // x0 = total_amount_y * 2 / (max_delta_id + 1)
 
     const x0 = (amountY * 2n) / BigInt(maxDeltaId + 1);
-    const deltaX = -x0 / BigInt(maxDeltaId);
+    const deltaX = maxDeltaId === 0 ? 0n : -x0 / BigInt(maxDeltaId);
 
     const totalAmountX = toAmountIntoBins(
       activeId,

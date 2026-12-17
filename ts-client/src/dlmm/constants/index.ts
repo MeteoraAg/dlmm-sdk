@@ -50,7 +50,7 @@ export const POSITION_FEE = 0.04189984;
 export const TOKEN_ACCOUNT_FEE = 0.00148844;
 // https://solscan.io/tx/62bkPjKdoByqa5J65z8RQSTZ9tvyXi6x5GLEfkCuQbJgviCAMWqmsyXn5sbuRmkKZy2zkBzitSRUvKsxFxBbJdn4
 export const POOL_FEE = 0.00524256;
-export const BIN_ARRAY_BITMAP_FEE = 0.00861568;
+export const BIN_ARRAY_BITMAP_FEE = 0.00865632;
 
 export const BIN_ARRAY_FEE_BN = BigInt(
   new Decimal(BIN_ARRAY_FEE).mul(LAMPORTS_PER_SOL).toFixed(),

@@ -228,6 +228,26 @@ export async function chunkedGetMultipleAccountInfos(
   return accountInfos;
 }
 
+export async function fetchBinArrayExistence(
+  rpc: DlmmRpc,
+  lbPair: Address,
+  programAddress: Address,
+  binArrayIndexes: bigint[],
+): Promise<{ index: bigint; address: Address; exists: boolean }[]> {
+  const addresses = await Promise.all(
+    binArrayIndexes.map(
+      async (index) => (await deriveBinArray(lbPair, index, programAddress))[0],
+    ),
+  );
+  const accounts = await chunkedGetMultipleAccountInfos(rpc, addresses);
+
+  return binArrayIndexes.map((index, i) => ({
+    index,
+    address: addresses[i],
+    exists: accounts[i].exists,
+  }));
+}
+
 /**
  * Fetches program accounts in a chunked manner to handle large result sets.
  *
@@ -590,6 +610,20 @@ export async function chunkDepositWithRebalanceEndpoint(
 
   const binArrayOrBitmapInitTracking = new Set<String>();
 
+  const windowBinArrays = new Map(
+    (
+      await fetchBinArrayExistence(
+        dlmm.rpc,
+        dlmm.pubkey,
+        dlmm.programAddress,
+        getBinArrayIndexesCoverage(
+          positionMinBinId - maxActiveBinSlippage,
+          positionMaxBinId + maxActiveBinSlippage,
+        ),
+      )
+    ).map((binArray) => [binArray.index, binArray]),
+  );
+
   for (let i = 0; i < chunkedBinRange.length; i++) {
     const chunkMinBinId = chunkedBinRange[i].lowerBinId;
     const chunkMaxBinId = chunkedBinRange[i].upperBinId;
@@ -622,31 +656,42 @@ export async function chunkDepositWithRebalanceEndpoint(
       binArrayOrBitmapInitTracking.add(bitmapPubkey);
     }
 
-    const binArrayPubkeys = await Promise.all(
-      binArrayIndexes.map(
-        async (index) =>
-          (await deriveBinArray(dlmm.pubkey, index, dlmm.programAddress))[0],
-      ),
-    );
+    const requiredBinArrayIndexes = new Set(binArrayIndexes);
+    const passedBinArrays = getBinArrayIndexesCoverage(
+      chunkMinBinId - maxActiveBinSlippage,
+      chunkMaxBinId + maxActiveBinSlippage,
+    )
+      .map((index) => windowBinArrays.get(index)!)
+      .filter(
+        ({ index, exists }) => exists || requiredBinArrayIndexes.has(index),
+      );
 
-    for (const [idx, binArrayPubkey] of binArrayPubkeys.entries()) {
+    for (const { index, address, exists } of passedBinArrays) {
+      if (exists) continue;
+
       const initBinArrayIx = getInitializeBinArrayInstruction(
         {
-          binArray: binArrayPubkey,
+          binArray: address,
           funder: payer,
           lbPair: dlmm.pubkey,
-          index: binArrayIndexes[idx],
+          index,
         },
         { programAddress: dlmm.programAddress },
       );
 
       if (isParallel) {
         initBinArrayIxs.push(initBinArrayIx);
-      } else if (!binArrayOrBitmapInitTracking.has(binArrayPubkey)) {
-        binArrayOrBitmapInitTracking.add(binArrayPubkey);
+      } else if (!binArrayOrBitmapInitTracking.has(address)) {
+        binArrayOrBitmapInitTracking.add(address);
         initBinArrayIxs.push(initBinArrayIx);
       }
     }
+
+    const passBitmap =
+      overflowDefaultBinArrayBitmap ||
+      passedBinArrays.some(({ index }) =>
+        isOverflowDefaultBinArrayBitmap(index),
+      );
 
     const minDeltaId = chunkMinBinId - dlmm.lbPair.activeId;
     const maxDeltaId = chunkMaxBinId - dlmm.lbPair.activeId;
@@ -736,7 +781,7 @@ export async function chunkDepositWithRebalanceEndpoint(
 
     const rebalanceIx = getRebalanceLiquidityInstruction(
       {
-        binArrayBitmapExtension: initBitmapIxs.length > 0 ? bitmapPubkey : null,
+        binArrayBitmapExtension: passBitmap ? bitmapPubkey : null,
         lbPair: dlmm.pubkey,
         position,
         owner,
@@ -777,8 +822,8 @@ export async function chunkDepositWithRebalanceEndpoint(
       accounts: [
         ...rebalanceIx.accounts,
         ...transferHookAccounts,
-        ...binArrayPubkeys.map((baPubkey) => ({
-          address: baPubkey,
+        ...passedBinArrays.map(({ address }) => ({
+          address,
           role: AccountRole.WRITABLE,
         })),
         derivePlaceHolderAccountMeta(dlmm.programAddress),
@@ -795,7 +840,11 @@ export async function chunkDepositWithRebalanceEndpoint(
     }
 
     if (dlmm.tokenX.publicKey === NATIVE_MINT && !skipSolWrappingOperation) {
-      const wrapSOLIx = wrapSOLInstruction(owner, userTokenX, totalXAmount);
+      const wrapSOLIx = wrapSOLInstruction(
+        owner,
+        userTokenX,
+        maxDepositXAmount === U64_MAX ? totalXAmount : maxDepositXAmount,
+      );
 
       if (!isParallel) {
         addLiquidityIxs.push(createUserTokenXIx);
@@ -804,7 +853,11 @@ export async function chunkDepositWithRebalanceEndpoint(
     }
 
     if (dlmm.tokenY.publicKey === NATIVE_MINT && !skipSolWrappingOperation) {
-      const wrapSOLIx = wrapSOLInstruction(owner, userTokenY, totalYAmount);
+      const wrapSOLIx = wrapSOLInstruction(
+        owner,
+        userTokenY,
+        maxDepositYAmount === U64_MAX ? totalYAmount : maxDepositYAmount,
+      );
 
       if (!isParallel) {
         addLiquidityIxs.push(createUserTokenYIx);

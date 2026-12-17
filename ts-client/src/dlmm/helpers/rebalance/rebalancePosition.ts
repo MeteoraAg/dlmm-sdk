@@ -1134,6 +1134,7 @@ export async function getRebalanceBinArrayIndexesAndBitmapCoverage(
   adds: RebalanceAddLiquidityParam[],
   removes: RebalanceRemoveLiquidityParam[],
   activeId: number,
+  maxActiveBinSlippage: number,
   pairAddress: Address,
   programAddress: Address,
 ): Promise<{
@@ -1169,8 +1170,8 @@ export async function getRebalanceBinArrayIndexesAndBitmapCoverage(
   });
 
   adds.forEach((value) => {
-    const minBinId = activeId + value.minDeltaId;
-    const maxBinId = activeId + value.maxDeltaId;
+    const minBinId = activeId - maxActiveBinSlippage + value.minDeltaId;
+    const maxBinId = activeId + maxActiveBinSlippage + value.maxDeltaId;
 
     let binArrayIndex = binIdToBinArrayIndex(minBinId);
     const upperBinId = maxBinId;

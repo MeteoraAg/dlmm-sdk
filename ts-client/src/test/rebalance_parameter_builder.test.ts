@@ -9,7 +9,8 @@ import {
   suggestBalancedYParametersFromX,
   toAmountIntoBins,
 } from "../dlmm/helpers/rebalance";
-import { StrategyType } from "../dlmm/types";
+import { BalancedStrategyBuilder } from "../dlmm/helpers/rebalance/strategy/balanced";
+import { PositionData, StrategyType } from "../dlmm/types";
 import { assertionWithTolerance } from "./helper";
 
 function assertBinDepositResult(
@@ -103,7 +104,87 @@ describe("Rebalance liquidity parameter builder", () => {
   const activeId = 1000;
   const binStep = 10;
 
+  describe("Balanced strategy builder", () => {
+    for (const width of [70, 71]) {
+      for (const favorXIfImbalance of [false, true]) {
+        it(`deposits into exactly the width of a ${width} bin position, favorXIfImbalance ${favorXIfImbalance}`, () => {
+          const { deposits } = new BalancedStrategyBuilder(
+            activeId,
+            binStep,
+            {
+              lowerBinId: 0,
+              upperBinId: width - 1,
+              totalXAmount: "0",
+              totalYAmount: "0",
+              feeX: 0n,
+              feeY: 0n,
+            } as unknown as PositionData,
+            1_000_000n,
+            1_000_000n,
+            0,
+            0,
+            StrategyType.Spot,
+            favorXIfImbalance
+          ).buildRebalanceStrategyParameters();
+
+          const { minDeltaId, maxDeltaId } = deposits[0];
+          expect(maxDeltaId - minDeltaId + 1).toBe(width);
+        });
+      }
+    }
+
+    it("claims the fee only when the fee owner is the default address or the owner", () => {
+      const build = (feeOwner: string, owner: string) =>
+        new BalancedStrategyBuilder(
+          activeId,
+          binStep,
+          {
+            lowerBinId: 0,
+            upperBinId: 69,
+            totalXAmount: "0",
+            totalYAmount: "0",
+            feeX: 0n,
+            feeY: 0n,
+            feeOwner,
+            owner,
+          } as unknown as PositionData,
+          0n,
+          0n,
+          0,
+          0,
+          StrategyType.Spot
+        ).buildRebalanceStrategyParameters().shouldClaimFee;
+
+      const defaultAddress = "11111111111111111111111111111111";
+      const owner = "So11111111111111111111111111111111111111112";
+      const other = "SysvarC1ock11111111111111111111111111111111";
+      expect(build(defaultAddress, owner)).toBe(true);
+      expect(build(owner, owner)).toBe(true);
+      expect(build(other, owner)).toBe(false);
+    });
+  });
+
   describe("Spot", () => {
+    it("balanced ask side parameters divide by the number of ask bins", () => {
+      const builder = getLiquidityStrategyParameterBuilder(StrategyType.Spot);
+      for (const [favorXInActiveBin, minDeltaId] of [
+        [false, 1],
+        [true, 0],
+      ] as const) {
+        const { base, amountX } = builder.suggestBalancedXParametersFromY(
+          activeId,
+          binStep,
+          favorXInActiveBin,
+          minDeltaId,
+          10,
+          1_000_000n
+        );
+        const askBinCount = BigInt(10 - minDeltaId + 1);
+        expect(base).toBe(1_000_000n / askBinCount);
+        expect(amountX).toBeGreaterThan(0n);
+      }
+    });
+
     const builder = getLiquidityStrategyParameterBuilder(StrategyType.Spot);
 
     it("Bid side", () => {
@@ -498,6 +579,29 @@ describe("Rebalance liquidity parameter builder", () => {
   });
 
   describe("Curve", () => {
+    it("builds a single ask bin at the active bin when X is favored", () => {
+      const builder = getLiquidityStrategyParameterBuilder(StrategyType.Curve);
+      const { base, delta } = builder.findXParameters(
+        1_000_000n,
+        0,
+        0,
+        binStep,
+        activeId
+      );
+      expect(base).toBeGreaterThan(0n);
+      expect(delta).toBe(0n);
+
+      const balanced = builder.suggestBalancedXParametersFromY(
+        activeId,
+        binStep,
+        true,
+        0,
+        0,
+        1_000_000n
+      );
+      expect(balanced.delta).toBe(0n);
+    });
+
     const builder = getLiquidityStrategyParameterBuilder(StrategyType.Curve);
 
     it("Bid side", () => {

@@ -4,6 +4,7 @@ import {
   RebalanceDepositWithdrawParameters,
   RebalanceStrategyBuilder,
 } from ".";
+import { DEFAULT_ADDRESS } from "../../../constants";
 import { PositionData, StrategyType } from "../../../types";
 import {
   buildLiquidityStrategyParameters,
@@ -57,11 +58,9 @@ export class BalancedStrategyBuilder implements RebalanceStrategyBuilder {
 
     if (rem == 0) {
       if (this.favorXIfImbalance) {
-        binPerAsk += 1;
         binPerBid -= 1;
       } else {
         binPerAsk -= 1;
-        binPerBid += 1;
       }
     }
 
@@ -96,7 +95,9 @@ export class BalancedStrategyBuilder implements RebalanceStrategyBuilder {
     };
 
     return {
-      shouldClaimFee: true,
+      shouldClaimFee:
+        this.positionData.feeOwner === DEFAULT_ADDRESS ||
+        this.positionData.feeOwner === this.positionData.owner,
       shouldClaimReward: true,
       deposits: [depositParam],
       withdraws: [withdrawParam],

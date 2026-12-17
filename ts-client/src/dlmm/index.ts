@@ -128,12 +128,14 @@ import {
   chunkDepositWithRebalanceEndpoint,
   chunkedGetMultipleAccountInfos,
   chunkedGetProgramAccounts,
+  fetchBinArrayExistence,
   chunks,
   computeFeeFromAmount,
   deriveBinArray,
   deriveBinArrayBitmapExtension,
   deriveCustomizablePermissionlessLbPair,
   deriveEventAuthority,
+  derivePlaceHolderAccountMeta,
   deriveLbPair,
   deriveLbPair2,
   deriveLbPairWithPresetParamWithIndexKey,
@@ -7694,7 +7696,9 @@ export class DLMM {
       rpc: this.rpc,
       positionAddress,
       positionData,
-      shouldClaimFee: true,
+      shouldClaimFee:
+        positionData.feeOwner === DEFAULT_ADDRESS ||
+        positionData.feeOwner === positionData.owner,
       shouldClaimReward: true,
       pairAddress: this.pubkey,
     });
@@ -7762,6 +7766,7 @@ export class DLMM {
         deposits,
         withdraws,
         activeId,
+        0,
         this.pubkey,
         this.programAddress,
       );
@@ -7784,7 +7789,7 @@ export class DLMM {
 
     const accounts = await chunkedGetMultipleAccountInfos(
       this.rpc,
-      binArrayPublicKeys,
+      accountPublicKeys,
     );
 
     const binArrayAccounts = accounts.splice(0, binArrayPublicKeys.length);
@@ -7806,7 +7811,7 @@ export class DLMM {
 
     if (binArrayBitmap !== null) {
       const bitmapAccount = accounts.pop();
-      if (!bitmapAccount) {
+      if (!bitmapAccount?.exists) {
         bitmapExtensionCost = BIN_ARRAY_BITMAP_FEE;
       }
     }
@@ -7972,42 +7977,48 @@ export class DLMM {
         depositParams,
         withdrawParams,
         activeId,
+        0,
         this.pubkey,
         this.programAddress,
       );
 
-    const binArrayPublicKeys = await Promise.all(
-      binArrayIndexes.map(async (index) => {
-        const [binArrayPubkey] = await deriveBinArray(
-          this.pubkey,
-          index,
-          this.programAddress,
-        );
-        return binArrayPubkey;
-      }),
+    const {
+      binArrayBitmap: windowBinArrayBitmap,
+      binArrayIndexes: windowIndexes,
+    } = await getRebalanceBinArrayIndexesAndBitmapCoverage(
+      depositParams,
+      withdrawParams,
+      activeId,
+      maxActiveBinSlippage,
+      this.pubkey,
+      this.programAddress,
     );
 
-    const binArrayAccounts = await chunkedGetMultipleAccountInfos(
+    const requiredBinArrayIndexes = new Set(binArrayIndexes);
+    const windowBinArrays = await fetchBinArrayExistence(
       this.rpc,
-      binArrayPublicKeys,
+      this.pubkey,
+      this.programAddress,
+      windowIndexes,
     );
+    const passedBinArrays = windowBinArrays.filter(
+      ({ index, exists }) => exists || requiredBinArrayIndexes.has(index),
+    );
+    const binArrayPublicKeys = passedBinArrays.map(({ address }) => address);
 
-    for (let i = 0; i < binArrayAccounts.length; i++) {
-      const binArrayAccount = binArrayAccounts[i];
-      if (!binArrayAccount.exists) {
-        const binArrayPubkey = binArrayPublicKeys[i];
-        const binArrayIndex = binArrayIndexes[i];
-        const initBinArrayIx = getInitializeBinArrayInstruction(
-          {
-            binArray: binArrayPubkey,
-            funder: owner,
-            lbPair: this.pubkey,
-            index: binArrayIndex,
-          },
-          { programAddress: this.programAddress },
+    for (const { index, address, exists } of passedBinArrays) {
+      if (!exists) {
+        initBinArrayInstructions.push(
+          getInitializeBinArrayInstruction(
+            {
+              binArray: address,
+              funder: owner,
+              lbPair: this.pubkey,
+              index,
+            },
+            { programAddress: this.programAddress },
+          ),
         );
-
-        initBinArrayInstructions.push(initBinArrayIx);
       }
     }
 
@@ -8027,6 +8038,12 @@ export class DLMM {
         preInstructions.push(initBitmapExtensionIx);
       }
     }
+
+    const passedBinArrayBitmap = passedBinArrays.some(({ index }) =>
+      isOverflowDefaultBinArrayBitmap(index),
+    )
+      ? windowBinArrayBitmap
+      : null;
 
     const [
       { ataPubKey: userTokenX, ix: createUserTokenXIx },
@@ -8053,22 +8070,38 @@ export class DLMM {
     slippage = capSlippagePercentage(slippage);
 
     const maxDepositXAmount = getSlippageMaxAmount(
-      simulationResult.actualAmountXDeposited,
+      calculateTransferFeeIncludedAmount(
+        simulationResult.actualAmountXDeposited,
+        this.tokenX.mint,
+        this.clock.epoch,
+      ).amount,
       slippage,
     );
 
     const maxDepositYAmount = getSlippageMaxAmount(
-      simulationResult.actualAmountYDeposited,
+      calculateTransferFeeIncludedAmount(
+        simulationResult.actualAmountYDeposited,
+        this.tokenY.mint,
+        this.clock.epoch,
+      ).amount,
       slippage,
     );
 
     const minWithdrawXAmount = getSlippageMinAmount(
-      simulationResult.actualAmountXWithdrawn,
+      calculateTransferFeeExcludedAmount(
+        simulationResult.actualAmountXWithdrawn,
+        this.tokenX.mint,
+        this.clock.epoch,
+      ).amount,
       slippage,
     );
 
     const minWithdrawYAmount = getSlippageMinAmount(
-      simulationResult.actualAmountYWithdrawn,
+      calculateTransferFeeExcludedAmount(
+        simulationResult.actualAmountYWithdrawn,
+        this.tokenY.mint,
+        this.clock.epoch,
+      ).amount,
       slippage,
     );
 
@@ -8083,7 +8116,9 @@ export class DLMM {
       const wrapSOLIx = wrapSOLInstruction(
         owner,
         userTokenX,
-        simulationResult.actualAmountXDeposited,
+        maxDepositXAmount === U64_MAX
+          ? simulationResult.actualAmountXDeposited
+          : maxDepositXAmount,
       );
       preInstructions.push(...wrapSOLIx);
     }
@@ -8096,7 +8131,9 @@ export class DLMM {
       const wrapSOLIx = wrapSOLInstruction(
         owner,
         userTokenY,
-        simulationResult.actualAmountYDeposited,
+        maxDepositYAmount === U64_MAX
+          ? simulationResult.actualAmountYDeposited
+          : maxDepositYAmount,
       );
       preInstructions.push(...wrapSOLIx);
     }
@@ -8114,7 +8151,7 @@ export class DLMM {
     const rebalanceLiquidityIx = getRebalanceLiquidityInstruction(
       {
         lbPair: this.pubkey,
-        binArrayBitmapExtension: binArrayBitmap,
+        binArrayBitmapExtension: passedBinArrayBitmap,
         position: address,
         owner,
         userTokenX,
@@ -8161,6 +8198,12 @@ export class DLMM {
             role: AccountRole.WRITABLE,
           };
         }),
+        ...(harvestRewardRemainingAccountMetas.length > 0
+          ? [
+              derivePlaceHolderAccountMeta(this.programAddress),
+              ...harvestRewardRemainingAccountMetas,
+            ]
+          : []),
       ],
     };
 
@@ -8293,28 +8336,64 @@ export class DLMM {
       return binIds;
     });
 
-    const { binArrayIndexes, binArrayAccountMetas, binArrayBitmapExtension } =
-      await getBinArrayInfoForNonContiguousBinIds(
-        resolvedBinIds,
-        this.programAddress,
-        this.pubkey,
-      );
-
-    const createBinArrayIxs = await this.createBinArraysIfNeeded(
-      binArrayIndexes,
-      payer,
+    const required = await getBinArrayInfoForNonContiguousBinIds(
+      relativeBin == null
+        ? resolvedBinIds
+        : params.bins.map((bin) => bin.id + relativeBin.activeId),
+      this.programAddress,
+      this.pubkey,
+    );
+    const slippageWindow = await getBinArrayInfoForNonContiguousBinIds(
+      resolvedBinIds,
+      this.programAddress,
+      this.pubkey,
     );
 
-    const preInstructions = [...createBinArrayIxs];
+    const requiredBinArrayIndexes = new Set(required.binArrayIndexes);
+    const passedBinArrays = (
+      await fetchBinArrayExistence(
+        this.rpc,
+        this.pubkey,
+        this.programAddress,
+        slippageWindow.binArrayIndexes,
+      )
+    ).filter(
+      ({ index, exists }) => exists || requiredBinArrayIndexes.has(index),
+    );
+    const binArrayAccountMetas: AccountMeta[] = passedBinArrays.map(
+      ({ address }) => ({ address, role: AccountRole.WRITABLE }),
+    );
+    const binArrayBitmapExtension = passedBinArrays.some(({ index }) =>
+      isOverflowDefaultBinArrayBitmap(index),
+    )
+      ? slippageWindow.binArrayBitmapExtension
+      : null;
+
+    const preInstructions: Instruction[] = passedBinArrays
+      .filter(({ exists }) => !exists)
+      .map(({ index, address }) =>
+        getInitializeBinArrayInstruction(
+          {
+            binArray: address,
+            funder: payer,
+            lbPair: this.pubkey,
+            index,
+          },
+          { programAddress: this.programAddress },
+        ),
+      );
     const postInstructions: Instruction[] = [];
 
     const [eventAuthority] = await deriveEventAuthority(this.programAddress);
 
-    if (binArrayBitmapExtension !== null && !this.binArrayBitmapExtension) {
+    if (
+      required.binArrayBitmapExtension !== null &&
+      !this.binArrayBitmapExtension
+    ) {
       const initializeBitmapExtensionIx =
         getInitializeBinArrayBitmapExtensionInstruction(
           {
-            binArrayBitmapExtension: binArrayBitmapExtension,
+            binArrayBitmapExtension: required.binArrayBitmapExtension,
             funder: payer,
             lbPair: this.pubkey,
           },
@@ -8869,7 +8948,10 @@ export class DLMM {
           if (pairRewardInfo.mint !== DEFAULT_ADDRESS) {
             let rewardPerTokenStored = bin.rewardPerTokenStored[j];
 
-            if (bin.binId == lbPair.activeId && bin.supply !== 0n) {
+            if (
+              bin.binId == lbPair.activeId &&
+              bin.supply >> BigInt(SCALE_OFFSET) > 0n
+            ) {
               const currentTime = BigInt(
                 Math.min(
                   Number(clock.unixTimestamp),
@@ -8881,7 +8963,7 @@ export class DLMM {
               const liquiditySupply = bin.supply >> BigInt(SCALE_OFFSET);
 
               const rewardPerTokenStoredDelta =
-                (pairRewardInfo.rewardRate * delta) / 15n / liquiditySupply;
+                (pairRewardInfo.rewardRate * delta) / liquiditySupply;
 
               rewardPerTokenStored =
                 rewardPerTokenStored + rewardPerTokenStoredDelta;

@@ -7,16 +7,28 @@ import {
 } from "@solana/kit";
 import { assertAccountExists } from "@solana/kit";
 import { SYSTEM_PROGRAM_ADDRESS } from "@solana-program/system";
+import {
+  findAssociatedTokenPda,
+  TOKEN_2022_PROGRAM_ADDRESS,
+  TOKEN_PROGRAM_ADDRESS,
+} from "@solana-program/token-2022";
 import type { LiteSVM } from "litesvm";
 import {
   BASIS_POINT_MAX,
+  BIN_ARRAY_BITMAP_FEE,
+  BIN_ARRAY_BITMAP_FEE_BN,
+  BIN_ARRAY_FEE_BN,
   ConcreteFunctionType,
   LBCLMM_PROGRAM_IDS,
+  NATIVE_MINT,
 } from "../dlmm/constants";
 import IDL from "../dlmm/idl/idl.json";
 import {
+  deriveBinArray,
+  deriveBinArrayBitmapExtension,
   deriveLbPairWithPresetParamWithIndexKey,
   derivePresetParameterWithIndex,
+  deriveTokenBadge,
 } from "../dlmm/helpers";
 import {
   buildLiquidityStrategyParameters,
@@ -26,7 +38,13 @@ import { DLMM } from "../dlmm/index";
 import { LbPosition, StrategyType } from "../dlmm/types";
 import {
   fetchMaybePresetParameter2,
+  getInitializeBinArrayBitmapExtensionInstruction,
   getInitializePresetParameterInstruction,
+  getInitializeTokenBadgeInstruction,
+  getLbPairDecoder,
+  getLbPairEncoder,
+  getPositionV2Decoder,
+  getPositionV2Encoder,
 } from "../generated";
 import {
   assertEqRebalanceSimulationWithActualResult,
@@ -35,8 +53,12 @@ import {
   swap,
 } from "./helper";
 import {
+  advanceTimeBy,
+  createAndFundWallet,
   createMint,
   createSvmRpc,
+  createToken2022Mint,
+  getBalance,
   getOrCreateAssociatedTokenAccount,
   initializeSVM,
   LAMPORTS_PER_SOL,
@@ -1012,6 +1034,519 @@ describe("Rebalance", () => {
         });
 
       await dlmm.refetchStates();
+    }
+  });
+
+  async function createPositionWithSpot(
+    dlmm: DLMM,
+    lowerBinId: number,
+    upperBinId: number,
+    amount: bigint,
+  ) {
+    const positionKeypair = await generateKeyPairSigner();
+    const initPositionTx = await dlmm.createEmptyPosition({
+      positionPubKey: positionKeypair,
+      user: adminKeypair,
+      minBinId: lowerBinId,
+      maxBinId: upperBinId,
+    });
+    await sendTransaction(svm, initPositionTx.instructions, adminKeypair);
+
+    const addLiquidityTx = await dlmm.addLiquidityByStrategy({
+      positionPubKey: positionKeypair.address,
+      totalXAmount: amount,
+      totalYAmount: amount,
+      strategy: {
+        strategyType: StrategyType.Spot,
+        minBinId: lowerBinId,
+        maxBinId: upperBinId,
+      },
+      user: adminKeypair,
+      slippage: 100,
+    });
+    await sendTransaction(svm, addLiquidityTx.instructions, adminKeypair);
+    return positionKeypair.address;
+  }
+
+  async function createPool(mintX: Address, mintY: Address, activeId: number) {
+    const rawTx = await DLMM.createLbPair2(
+      rpc,
+      adminKeypair,
+      mintX,
+      mintY,
+      presetParamPda2,
+      activeId,
+      { cluster: "localhost" },
+    );
+    await sendTransaction(svm, rawTx.instructions, adminKeypair);
+    const [pair] = await deriveLbPairWithPresetParamWithIndexKey(
+      presetParamPda2,
+      mintX,
+      mintY,
+      programId,
+    );
+    return DLMM.create(rpc, pair, { cluster: "localhost" });
+  }
+
+  it("Quote the rebalance rent without charging accounts that already exist", async () => {
+    const dlmm = await DLMM.create(rpc, lbPairPubkey, {
+      cluster: "localhost",
+    });
+    const activeId = dlmm.lbPair.activeId;
+    const position = await createPositionWithSpot(
+      dlmm,
+      activeId - 10,
+      activeId + 10,
+      1_000_000n,
+    );
+    const { positionData } = await dlmm.getPosition(position);
+    const { x0, y0, deltaX, deltaY } = buildLiquidityStrategyParameters(
+      10_000_000n,
+      10_000_000n,
+      130,
+      150,
+      dlmm.lbPair.binStep,
+      false,
+      activeId,
+      getLiquidityStrategyParameterBuilder(StrategyType.Spot),
+    );
+    const deposit = {
+      x0,
+      y0,
+      deltaX,
+      deltaY,
+      minDeltaId: 130,
+      maxDeltaId: 150,
+      favorXInActiveBin: false,
+    };
+
+    const quote = await dlmm.simulateRebalancePosition(
+      position,
+      positionData,
+      true,
+      true,
+      [deposit],
+      [],
+    );
+    expect(quote.binArrayCount).toBe(2);
+    expect(quote.binArrayExistence.size).toBe(0);
+
+    const { initBinArrayInstructions } = await dlmm.rebalancePosition(
+      quote,
+      0,
+      adminKeypair,
+    );
+    await sendTransaction(
+      svm,
+      initBinArrayInstructions.slice(0, 1),
+      adminKeypair,
+    );
+
+    const requote = await dlmm.simulateRebalancePosition(
+      position,
+      positionData,
+      true,
+      true,
+      [deposit],
+      [],
+    );
+    expect(requote.binArrayCount).toBe(1);
+    expect(requote.binArrayExistence.size).toBe(1);
+
+    const [bitmap] = await deriveBinArrayBitmapExtension(
+      lbPairPubkey,
+      programId,
+    );
+    const farDeposit = {
+      ...deposit,
+      minDeltaId: 40000,
+      maxDeltaId: 40000,
+      x0: 1n,
+      y0: 0n,
+      deltaX: 0n,
+      deltaY: 0n,
+    };
+    const quoteBitmap = () =>
+      (dlmm as any).quoteBinArrayAccountsRentalCost(
+        [{ ...farDeposit, bitFlag: 0, favorXInActiveId: false }],
+        [],
+        activeId,
+      );
+    expect((await quoteBitmap()).bitmapExtensionCost).toBe(
+      BIN_ARRAY_BITMAP_FEE,
+    );
+
+    await sendTransaction(
+      svm,
+      [
+        getInitializeBinArrayBitmapExtensionInstruction(
+          {
+            binArrayBitmapExtension: bitmap,
+            funder: adminKeypair,
+            lbPair: lbPairPubkey,
+          },
+          { programAddress: programId },
+        ),
+      ],
+      adminKeypair,
+    );
+    expect((await quoteBitmap()).bitmapExtensionCost).toBe(0);
+  });
+
+  it("Bin array and bitmap extension fee constants equal the rent of the accounts", () => {
+    expect(BIN_ARRAY_FEE_BN).toBe(svm.minimumBalanceForRentExemption(10136n));
+    expect(BIN_ARRAY_BITMAP_FEE_BN).toBe(
+      svm.minimumBalanceForRentExemption(1576n),
+    );
+  });
+
+  it("Rebalance a position with the pool reward claimed", async () => {
+    const rewardMint = await createMint(svm, adminKeypair, 6);
+    await mintTo(
+      svm,
+      adminKeypair,
+      rewardMint,
+      adminKeypair,
+      lbPairPubkey,
+      10n ** 12n,
+    );
+    const [rewardVault] = await findAssociatedTokenPda({
+      mint: rewardMint,
+      owner: lbPairPubkey,
+      tokenProgram: TOKEN_PROGRAM_ADDRESS,
+    });
+    const now = svm.getClock().unixTimestamp;
+    const pairAccount = svm.getAccount(lbPairPubkey);
+    assertAccountExists(pairAccount);
+    const pairState = getLbPairDecoder().decode(pairAccount.data);
+    const rewardDuration = 86_400n;
+    svm.setAccount({
+      ...pairAccount,
+      data: new Uint8Array(
+        getLbPairEncoder().encode({
+          ...pairState,
+          parameters: { ...pairState.parameters, functionType: 1 },
+          rewardInfos: [
+            {
+              mint: rewardMint,
+              vault: rewardVault,
+              funder: adminKeypair.address,
+              rewardDuration,
+              rewardDurationEnd: now + rewardDuration,
+              rewardRate: (1_000_000_000n << 64n) / rewardDuration,
+              lastUpdateTime: now,
+              cumulativeSecondsWithEmptyLiquidityReward: 0n,
+            },
+            pairState.rewardInfos[1],
+          ],
+        }),
+      ),
+    });
+    const dlmm = await DLMM.create(rpc, lbPairPubkey, {
+      cluster: "localhost",
+    });
+
+    const activeId = dlmm.lbPair.activeId;
+    const position = await createPositionWithSpot(
+      dlmm,
+      activeId - 10,
+      activeId + 10,
+      100_000_000n,
+    );
+    advanceTimeBy(svm, 3600);
+    await dlmm.refetchStates();
+
+    const { positionData } = await dlmm.getPosition(position);
+    const simulation = await dlmm.simulateRebalancePositionWithBalancedStrategy(
+      position,
+      positionData,
+      StrategyType.Spot,
+      0n,
+      0n,
+      0,
+      0,
+    );
+    const { initBinArrayInstructions, rebalancePositionInstruction } =
+      await dlmm.rebalancePosition(simulation, 0, adminKeypair);
+    for (const ix of initBinArrayInstructions) {
+      await sendTransaction(svm, [ix], adminKeypair);
+    }
+
+    const [userRewardAta] = await findAssociatedTokenPda({
+      mint: rewardMint,
+      owner: adminKeypair.address,
+      tokenProgram: TOKEN_PROGRAM_ADDRESS,
+    });
+    await sendTransaction(svm, rebalancePositionInstruction, adminKeypair);
+
+    const claimed = getBalance(svm, userRewardAta);
+    expect(claimed).toBeGreaterThan(0n);
+    expect(simulation.simulationResult.rewardAmountsClaimed[0]).toBe(claimed);
+  });
+
+  it("Balanced strategy does not claim the fee of a position owned by another fee owner", async () => {
+    const dlmm = await DLMM.create(rpc, lbPairPubkey, {
+      cluster: "localhost",
+    });
+    const activeId = dlmm.lbPair.activeId;
+    const position = await createPositionWithSpot(
+      dlmm,
+      activeId - 10,
+      activeId + 10,
+      100_000_000n,
+    );
+    const positionAccount = svm.getAccount(position);
+    assertAccountExists(positionAccount);
+    const data = new Uint8Array(positionAccount.data);
+    data.set(
+      getPositionV2Encoder().encode({
+        ...getPositionV2Decoder().decode(data),
+        feeOwner: (await generateKeyPairSigner()).address,
+      }),
+      0,
+    );
+    svm.setAccount({ ...positionAccount, data });
+
+    const { positionData } = await dlmm.getPosition(position);
+    const simulation = await dlmm.simulateRebalancePositionWithBalancedStrategy(
+      position,
+      positionData,
+      StrategyType.Spot,
+      0n,
+      0n,
+      0,
+      0,
+    );
+    expect(simulation.rebalancePosition.shouldClaimFee).toBe(false);
+
+    const { initBinArrayInstructions, rebalancePositionInstruction } =
+      await dlmm.rebalancePosition(simulation, 0, adminKeypair);
+    for (const ix of initBinArrayInstructions) {
+      await sendTransaction(svm, [ix], adminKeypair);
+    }
+    await sendTransaction(svm, rebalancePositionInstruction, adminKeypair);
+  });
+
+  it("Rebalance slippage arguments account for the token 2022 transfer fee", async () => {
+    const badgeOperator = await generateKeyPairSigner();
+    svm.airdrop(badgeOperator.address, lamports(10n * LAMPORTS_PER_SOL));
+    const operatorPda = await createWhitelistOperator(
+      svm,
+      adminKeypair,
+      badgeOperator.address,
+      [OperatorPermission.InitializeTokenBadge],
+      programId,
+    );
+    const feeMint = await createToken2022Mint(
+      svm,
+      adminKeypair,
+      [
+        {
+          type: "TransferFeeConfig",
+          transferFeeBasisPoints: 500,
+          maximumFee: 10n ** 18n,
+        },
+      ],
+      6,
+    );
+    const [tokenBadge] = await deriveTokenBadge(feeMint, programId);
+    await sendTransaction(
+      svm,
+      [
+        getInitializeTokenBadgeInstruction(
+          {
+            tokenBadge,
+            signer: badgeOperator,
+            systemProgram: SYSTEM_PROGRAM_ADDRESS,
+            tokenMint: feeMint,
+            operator: operatorPda,
+            payer: badgeOperator,
+          },
+          { programAddress: programId },
+        ),
+      ],
+      badgeOperator,
+    );
+    await mintTo(
+      svm,
+      adminKeypair,
+      feeMint,
+      adminKeypair,
+      adminKeypair.address,
+      10n ** 15n,
+      TOKEN_2022_PROGRAM_ADDRESS,
+    );
+    const dlmm = await createPool(feeMint, USDC, DEFAULT_ACTIVE_ID);
+
+    const activeId = dlmm.lbPair.activeId;
+    const position = await createPositionWithSpot(
+      dlmm,
+      activeId - 10,
+      activeId + 10,
+      100_000_000n,
+    );
+    const { positionData } = await dlmm.getPosition(position);
+    const spot = getLiquidityStrategyParameterBuilder(StrategyType.Spot);
+    const deposit = {
+      ...buildLiquidityStrategyParameters(
+        10_000_000n,
+        10_000_000n,
+        -5,
+        5,
+        dlmm.lbPair.binStep,
+        false,
+        activeId,
+        spot,
+      ),
+      minDeltaId: -5,
+      maxDeltaId: 5,
+      favorXInActiveBin: false,
+    };
+    const simulation = await dlmm.simulateRebalancePosition(
+      position,
+      positionData,
+      true,
+      true,
+      [deposit],
+      [
+        {
+          minBinId: positionData.lowerBinId,
+          maxBinId: positionData.upperBinId,
+          bps: BASIS_POINT_MAX / 2,
+        },
+      ],
+    );
+    const { initBinArrayInstructions, rebalancePositionInstruction } =
+      await dlmm.rebalancePosition(simulation, 0, adminKeypair, undefined, 0);
+    for (const ix of initBinArrayInstructions) {
+      await sendTransaction(svm, [ix], adminKeypair);
+    }
+    await sendTransaction(svm, rebalancePositionInstruction, adminKeypair);
+  });
+
+  it("Rebalance when the active bin moves within the active bin slippage", async () => {
+    const dlmm = await createPool(NATIVE_MINT, USDC, 30);
+    const activeId = dlmm.lbPair.activeId;
+    await createPositionWithSpot(
+      dlmm,
+      activeId - 20,
+      activeId + 20,
+      10_000_000_000n,
+    );
+    const positionKeypair = await generateKeyPairSigner();
+    const initPositionTx = await dlmm.createEmptyPosition({
+      positionPubKey: positionKeypair,
+      user: adminKeypair,
+      minBinId: activeId - 30,
+      maxBinId: activeId + 30,
+    });
+    await sendTransaction(svm, initPositionTx.instructions, adminKeypair);
+    const position = positionKeypair.address;
+    const { positionData } = await dlmm.getPosition(position);
+    const spot = getLiquidityStrategyParameterBuilder(StrategyType.Spot);
+    const deposit = {
+      ...buildLiquidityStrategyParameters(
+        1_000_000_000n,
+        0n,
+        1,
+        10,
+        dlmm.lbPair.binStep,
+        false,
+        activeId,
+        spot,
+      ),
+      minDeltaId: 1,
+      maxDeltaId: 10,
+      favorXInActiveBin: false,
+    };
+    const simulation = await dlmm.simulateRebalancePosition(
+      position,
+      positionData,
+      true,
+      true,
+      [deposit],
+      [],
+    );
+
+    const trader = await createAndFundWallet(svm);
+    await swap(svm, true, 1_500_000_000n, dlmm, trader);
+    await dlmm.refetchStates();
+    expect(dlmm.lbPair.activeId).toBeLessThan(activeId);
+
+    const { initBinArrayInstructions, rebalancePositionInstruction } =
+      await dlmm.rebalancePosition(simulation, 10, adminKeypair, undefined, 10);
+    for (const ix of initBinArrayInstructions) {
+      await sendTransaction(svm, [ix], adminKeypair);
+    }
+    await sendTransaction(svm, rebalancePositionInstruction, adminKeypair);
+  });
+
+  it("Rebalance neither creates nor passes missing bin arrays that only the active bin slippage reaches", async () => {
+    const dlmm = await createPool(NATIVE_MINT, USDC, 30);
+    const activeId = dlmm.lbPair.activeId;
+    await createPositionWithSpot(
+      dlmm,
+      activeId - 20,
+      activeId + 20,
+      10_000_000_000n,
+    );
+    const positionKeypair = await generateKeyPairSigner();
+    const initPositionTx = await dlmm.createEmptyPosition({
+      positionPubKey: positionKeypair,
+      user: adminKeypair,
+      minBinId: activeId - 30,
+      maxBinId: activeId + 30,
+    });
+    await sendTransaction(svm, initPositionTx.instructions, adminKeypair);
+    const position = positionKeypair.address;
+    const { positionData } = await dlmm.getPosition(position);
+    const spot = getLiquidityStrategyParameterBuilder(StrategyType.Spot);
+    const deposit = {
+      ...buildLiquidityStrategyParameters(
+        1_000_000_000n,
+        0n,
+        1,
+        10,
+        dlmm.lbPair.binStep,
+        false,
+        activeId,
+        spot,
+      ),
+      minDeltaId: 1,
+      maxDeltaId: 10,
+      favorXInActiveBin: false,
+    };
+    const simulation = await dlmm.simulateRebalancePosition(
+      position,
+      positionData,
+      true,
+      true,
+      [deposit],
+      [],
+    );
+
+    const { initBinArrayInstructions, rebalancePositionInstruction } =
+      await dlmm.rebalancePosition(simulation, 10, adminKeypair, undefined, 70);
+    const windowOnly = await Promise.all(
+      [-1n, 1n].map(
+        async (index) =>
+          (await deriveBinArray(dlmm.pubkey, index, programId))[0],
+      ),
+    );
+    const addresses = [
+      ...initBinArrayInstructions,
+      ...rebalancePositionInstruction,
+    ].flatMap((ix) => (ix.accounts ?? []).map((account) => account.address));
+    for (const address of windowOnly) {
+      expect(addresses).not.toContain(address);
+    }
+
+    for (const ix of initBinArrayInstructions) {
+      await sendTransaction(svm, [ix], adminKeypair);
+    }
+    await sendTransaction(svm, rebalancePositionInstruction, adminKeypair);
+    for (const address of windowOnly) {
+      expect(svm.getAccount(address).exists).toBe(false);
     }
   });
 });
