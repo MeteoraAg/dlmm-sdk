@@ -237,7 +237,7 @@ describe("Swap quote multi liquidity", () => {
     const firstLimitOrderAmount = 10n * BigInt(10 ** tokenYDecimal);
 
     const placeFirstLimitOrderTx = await pair.placeLimitOrder({
-      owner: adminKeypair,
+      owner: adminKeypair.address,
       sender: adminKeypair,
       payer: adminKeypair,
       limitOrder: firstLimitOrderKeypair,
@@ -307,7 +307,7 @@ describe("Swap quote multi liquidity", () => {
     const secondLimitOrderAmount = 7n * BigInt(10 ** tokenYDecimal);
 
     const placeSecondLimitOrderTx = await pair.placeLimitOrder({
-      owner: adminKeypair,
+      owner: adminKeypair.address,
       sender: adminKeypair,
       payer: adminKeypair,
       limitOrder: secondLimitOrderKeypair,

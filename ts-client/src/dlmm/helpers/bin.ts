@@ -145,7 +145,7 @@ export function swapExactOutQuoteAtBin(
     );
 
     const delta = quotedAmountOut - outAmount;
-    if (delta > 1n) {
+    if (!feeOnInput && delta > 0n) {
       protocolFee = protocolFee + delta;
     }
 

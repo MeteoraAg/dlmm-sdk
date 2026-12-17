@@ -14,7 +14,7 @@ export function pow(base: bigint, exp: number): bigint {
 
   exp = invert ? Math.abs(exp) : exp;
 
-  if (exp > MAX_EXPONENTIAL) {
+  if (exp >= MAX_EXPONENTIAL) {
     return 0n;
   }
 

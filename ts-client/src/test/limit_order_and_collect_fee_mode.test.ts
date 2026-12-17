@@ -370,7 +370,7 @@ describe("Limit order, collect fee mode", () => {
 
       // 1. Place limit order (bid side)
       const placeTx = await pair.placeLimitOrder({
-        owner: adminKeypair,
+        owner: adminKeypair.address,
         sender: adminKeypair,
         payer: adminKeypair,
         limitOrder: limitOrderKeypair,
@@ -481,7 +481,7 @@ describe("Limit order, collect fee mode", () => {
 
       // 1. Place limit order (ask side)
       const placeTx = await pair.placeLimitOrder({
-        owner: adminKeypair,
+        owner: adminKeypair.address,
         sender: adminKeypair,
         payer: adminKeypair,
         limitOrder: limitOrderKeypair,

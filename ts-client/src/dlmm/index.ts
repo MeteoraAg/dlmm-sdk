@@ -5339,7 +5339,7 @@ export class DLMM {
               feeOnInput,
             );
 
-          if (amountOut !== 0n) {
+          if (amountIn !== 0n) {
             outAmountLeft = outAmountLeft - amountOut;
             actualInAmount = actualInAmount + amountIn;
             feeAmount = feeAmount + fee;
@@ -7185,7 +7185,7 @@ export class DLMM {
     const [ownerTokenX] = await findAssociatedTokenPda({
       mint: this.lbPair.tokenXMint,
       owner,
-      tokenProgram: this.tokenY.owner,
+      tokenProgram: this.tokenX.owner,
     });
 
     const [eventAuthority] = await deriveEventAuthority(this.programAddress);
@@ -7204,7 +7204,7 @@ export class DLMM {
           eventAuthority,
           program: this.programAddress,
           lowerBinId,
-          width: Number(DEFAULT_BIN_PER_POSITION),
+          width: positionWidth,
           feeOwner,
           lockReleasePoint,
         },
@@ -7268,7 +7268,17 @@ export class DLMM {
     });
   }
 
-  public canSyncWithMarketPrice(marketPrice: number, activeBinId: number) {
+  /**
+   * The `canSyncWithMarketPrice` function checks whether `syncWithMarketPrice` would be accepted for the given active bin.
+   * @param
+   *    - `marketPrice`: The market price to sync with.
+   *    - `activeBinId`: The active bin id of the pair.
+   * @returns {Promise<boolean>} True when there is no liquidity between the active bin and the market price bin.
+   */
+  public async canSyncWithMarketPrice(
+    marketPrice: number,
+    activeBinId: number,
+  ): Promise<boolean> {
     const marketPriceBinId = this.getBinIdFromPrice(
       Number(
         DLMM.getPricePerLamport(
@@ -7280,20 +7290,99 @@ export class DLMM {
       false,
     );
 
-    const marketPriceBinArrayIndex = binIdToBinArrayIndex(marketPriceBinId);
+    if (marketPriceBinId === activeBinId) return true;
 
-    const swapForY = marketPriceBinId < activeBinId;
-    const toBinArrayIndex = findNextBinArrayIndexWithLiquidity(
-      swapForY,
-      activeBinId,
-      this.lbPair,
-      this.binArrayBitmapExtension?.account ?? null,
+    const { minBinId, maxBinId } = this.lbPair.parameters;
+    if (marketPriceBinId < minBinId || marketPriceBinId > maxBinId) {
+      return false;
+    }
+
+    const bitmapExtension = this.binArrayBitmapExtension?.account ?? null;
+    const hasLiquidityBit = (binArrayIndex: bigint) =>
+      findNextBinArrayIndexWithLiquidity(
+        false,
+        getBinArrayLowerUpperBinId(binArrayIndex)[0],
+        this.lbPair,
+        bitmapExtension,
+      ) === binArrayIndex;
+
+    const supportLimitOrder = isSupportLimitOrder(this.lbPair);
+    const isZeroLiquidityInRange = (
+      binArray: BinArray,
+      fromBinId: number,
+      toBinId: number,
+    ) => {
+      const [lowerBinId, upperBinId] = getBinArrayLowerUpperBinId(
+        binArray.index,
+      );
+      const startBinId =
+        fromBinId > toBinId ? Math.max(toBinId, lowerBinId) : fromBinId;
+      const endBinId =
+        fromBinId > toBinId ? fromBinId : Math.min(toBinId, upperBinId);
+
+      for (let binId = startBinId; binId <= endBinId; binId++) {
+        const bin = binArray.bins[binId - lowerBinId];
+        if (
+          bin.liquiditySupply !== 0n ||
+          (supportLimitOrder &&
+            (bin.openOrderAmount !== 0n ||
+              bin.processedOrderRemainingAmount !== 0n))
+        ) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    const fromBinArrayIndex = binIdToBinArrayIndex(activeBinId);
+    const toBinArrayIndex = binIdToBinArrayIndex(marketPriceBinId);
+
+    const binArrayIndexesToCheck = [fromBinArrayIndex, toBinArrayIndex].filter(
+      (index, i, indexes) =>
+        indexes.indexOf(index) === i && hasLiquidityBit(index),
     );
-    if (toBinArrayIndex === null) return true;
+    const binArrayPubkeys = await Promise.all(
+      binArrayIndexesToCheck.map(
+        async (index) =>
+          (await deriveBinArray(this.pubkey, index, this.programAddress))[0],
+      ),
+    );
+    const binArrayAccounts = binArrayPubkeys.length
+      ? await chunkedGetMultipleAccountInfos(this.rpc, binArrayPubkeys)
+      : [];
 
-    return swapForY
-      ? marketPriceBinArrayIndex > toBinArrayIndex
-      : marketPriceBinArrayIndex < toBinArrayIndex;
+    for (const [i, index] of binArrayIndexesToCheck.entries()) {
+      const account = binArrayAccounts[i];
+      if (!account?.exists) return false;
+      if (
+        !isZeroLiquidityInRange(
+          decodeBinArray(account).data,
+          index === fromBinArrayIndex ? activeBinId : marketPriceBinId,
+          index === fromBinArrayIndex ? marketPriceBinId : activeBinId,
+        )
+      ) {
+        return false;
+      }
+    }
+
+    const [startBinArrayIndex, endBinArrayIndex] =
+      marketPriceBinId > activeBinId
+        ? [fromBinArrayIndex + 1n, toBinArrayIndex - 1n]
+        : [toBinArrayIndex + 1n, fromBinArrayIndex - 1n];
+
+    if (startBinArrayIndex <= endBinArrayIndex) {
+      const nextBinArrayIndex = findNextBinArrayIndexWithLiquidity(
+        false,
+        getBinArrayLowerUpperBinId(startBinArrayIndex)[0],
+        this.lbPair,
+        bitmapExtension,
+      );
+      if (nextBinArrayIndex !== null && nextBinArrayIndex <= endBinArrayIndex) {
+        return false;
+      }
+    }
+
+    return true;
   }
 
   /**
@@ -7320,93 +7409,75 @@ export class DLMM {
     const activeBin = await this.getActiveBin();
     const activeBinId = activeBin.binId;
 
-    if (!this.canSyncWithMarketPrice(marketPrice, activeBinId)) {
-      throw new Error(
-        "Unable to sync with market price due to bin with liquidity between current and market price bin",
-      );
-    }
-
     const fromBinArrayIndex = binIdToBinArrayIndex(activeBinId);
+    const toBinArrayIndex = binIdToBinArrayIndex(marketPriceBinId);
 
-    const swapForY = marketPriceBinId < activeBinId;
-    const toBinArrayIndex = findNextBinArrayIndexWithLiquidity(
-      swapForY,
-      activeBinId,
-      this.lbPair,
-      this.binArrayBitmapExtension?.account ?? null,
-    );
-    const marketPriceBinArrayIndex = binIdToBinArrayIndex(marketPriceBinId);
-    const accountsToFetch: Address[] = [];
-    const binArrayBitMapExtensionPubkey = isOverflowDefaultBinArrayBitmap(
-      marketPriceBinArrayIndex,
-    )
-      ? (
-          await deriveBinArrayBitmapExtension(this.pubkey, this.programAddress)
-        )[0]
-      : null;
+    const binArrayBitMapExtensionPubkey =
+      isOverflowDefaultBinArrayBitmap(fromBinArrayIndex) ||
+      isOverflowDefaultBinArrayBitmap(toBinArrayIndex)
+        ? (
+            await deriveBinArrayBitmapExtension(
+              this.pubkey,
+              this.programAddress,
+            )
+          )[0]
+        : null;
 
-    binArrayBitMapExtensionPubkey &&
-      accountsToFetch.push(binArrayBitMapExtensionPubkey);
     const [fromBinArrayPubkey] = await deriveBinArray(
       this.pubkey,
       fromBinArrayIndex,
       this.programAddress,
     );
-    accountsToFetch.push(fromBinArrayPubkey);
-    const toBinArrayPubkey = await (async () => {
-      if (toBinArrayIndex === null) return null;
+    const [toBinArrayPubkey] = await deriveBinArray(
+      this.pubkey,
+      toBinArrayIndex,
+      this.programAddress,
+    );
 
-      const [toBinArrayPubkey] = await deriveBinArray(
-        this.pubkey,
-        toBinArrayIndex,
-        this.programAddress,
-      );
+    const accountsToFetch: Address[] = [
+      ...(binArrayBitMapExtensionPubkey ? [binArrayBitMapExtensionPubkey] : []),
+      fromBinArrayPubkey,
+      ...(toBinArrayIndex !== fromBinArrayIndex ? [toBinArrayPubkey] : []),
+    ];
 
-      accountsToFetch.push(toBinArrayPubkey);
-
-      return toBinArrayPubkey;
-    })();
-
-    const binArrayAccounts = await chunkedGetMultipleAccountInfos(
+    const fetchedAccounts = await chunkedGetMultipleAccountInfos(
       this.rpc,
       accountsToFetch,
     );
+    const accountExists = (address: Address) =>
+      fetchedAccounts[accountsToFetch.indexOf(address)]?.exists === true;
 
     const [eventAuthority] = await deriveEventAuthority(this.programAddress);
 
     const preInstructions: Instruction[] = [];
-    let fromBinArray: Address | null = null;
-    let toBinArray: Address | null = null;
-    let binArrayBitmapExtension: Address | null = null;
-    if (binArrayBitMapExtensionPubkey) {
-      binArrayBitmapExtension = binArrayBitMapExtensionPubkey;
-      if (!binArrayAccounts[0]?.exists) {
-        const initializeBitmapExtensionIx =
-          getInitializeBinArrayBitmapExtensionInstruction(
-            {
-              binArrayBitmapExtension: binArrayBitMapExtensionPubkey,
-              funder: owner,
-              lbPair: this.pubkey,
-            },
-            { programAddress: this.programAddress },
-          );
-        preInstructions.push(initializeBitmapExtensionIx);
-      }
-    }
-    if (!!binArrayAccounts[1]?.exists) {
-      fromBinArray = fromBinArrayPubkey;
-    }
-
-    if (!!binArrayAccounts[2]?.exists && toBinArrayIndex !== null) {
-      toBinArray = toBinArrayPubkey;
+    if (
+      binArrayBitMapExtensionPubkey &&
+      !accountExists(binArrayBitMapExtensionPubkey)
+    ) {
+      preInstructions.push(
+        getInitializeBinArrayBitmapExtensionInstruction(
+          {
+            binArrayBitmapExtension: binArrayBitMapExtensionPubkey,
+            funder: owner,
+            lbPair: this.pubkey,
+          },
+          { programAddress: this.programAddress },
+        ),
+      );
     }
 
     const syncWithMarketPriceIx = getGoToABinInstruction(
       {
         lbPair: this.pubkey,
-        binArrayBitmapExtension,
-        fromBinArray,
-        toBinArray,
+        binArrayBitmapExtension: binArrayBitMapExtensionPubkey,
+        fromBinArray: accountExists(fromBinArrayPubkey)
+          ? fromBinArrayPubkey
+          : null,
+        toBinArray:
+          toBinArrayIndex !== fromBinArrayIndex &&
+          accountExists(toBinArrayPubkey)
+            ? toBinArrayPubkey
+            : null,
         eventAuthority,
         program: this.programAddress,
         binId: marketPriceBinId,
@@ -8174,9 +8245,9 @@ export class DLMM {
    *
    *
    * @param params Input parameters for placing a limit order.
-   * @param params.owner Owner of the token account used by the order.
+   * @param params.owner Owner of the limit order.
    * @param params.payer Account paying rent for any newly created accounts.
-   * @param params.sender Signer that submits the order.
+   * @param params.sender Signer that owns the token account the order is funded from.
    * @param params.limitOrder Signer of the limit-order account.
    * @param params.params Limit-order configuration. `padding` is injected by the SDK.
    * @returns The instructions that place the limit order.
@@ -8188,7 +8259,7 @@ export class DLMM {
     limitOrder,
     params,
   }: {
-    owner: TransactionSigner;
+    owner: Address;
     payer: TransactionSigner;
     sender: TransactionSigner;
     limitOrder: TransactionSigner;
@@ -8199,9 +8270,28 @@ export class DLMM {
     const relativeBin = isOption(params.relativeBin)
       ? unwrapOption(params.relativeBin)
       : params.relativeBin;
-    const resolvedBinIds = params.bins.map((bin) =>
-      relativeBin == null ? bin.id : bin.id + this.lbPair.activeId,
-    );
+    const resolvedBinIds = params.bins.flatMap((bin) => {
+      if (relativeBin == null) return [bin.id];
+
+      const { activeId, maxActiveBinSlippage } = relativeBin;
+      const lowerBinId = Math.max(
+        bin.id + activeId - maxActiveBinSlippage,
+        this.lbPair.parameters.minBinId,
+      );
+      const upperBinId = Math.min(
+        bin.id + activeId + maxActiveBinSlippage,
+        this.lbPair.parameters.maxBinId,
+      );
+      const binIds: number[] = [];
+      for (
+        let index = binIdToBinArrayIndex(lowerBinId);
+        index <= binIdToBinArrayIndex(upperBinId);
+        index++
+      ) {
+        binIds.push(getBinArrayLowerUpperBinId(index)[0]);
+      }
+      return binIds;
+    });
 
     const { binArrayIndexes, binArrayAccountMetas, binArrayBitmapExtension } =
       await getBinArrayInfoForNonContiguousBinIds(
@@ -8225,7 +8315,7 @@ export class DLMM {
         getInitializeBinArrayBitmapExtensionInstruction(
           {
             binArrayBitmapExtension: binArrayBitmapExtension,
-            funder: owner,
+            funder: payer,
             lbPair: this.pubkey,
           },
           { programAddress: this.programAddress },
@@ -8272,7 +8362,7 @@ export class DLMM {
 
     const [userTokenAddress] = await findAssociatedTokenPda({
       mint: tokenMint,
-      owner: owner.address,
+      owner: sender.address,
       tokenProgram,
     });
 
@@ -8285,9 +8375,9 @@ export class DLMM {
       // Create ATA if it doesnt exist
       preInstructions.push(
         getCreateAssociatedTokenIdempotentInstruction({
-          payer: owner,
+          payer,
           ata: userTokenAddress,
-          owner: owner.address,
+          owner: sender.address,
           mint: NATIVE_MINT,
           tokenProgram: TOKEN_PROGRAM_ADDRESS,
         }),
@@ -8315,7 +8405,7 @@ export class DLMM {
         userToken: userTokenAddress,
         sender,
         payer,
-        owner: owner.address,
+        owner,
         eventAuthority,
         program: this.programAddress,
         params: {
@@ -9070,7 +9160,10 @@ export class DLMM {
     const binArrays = [
       ...(hasCachedLowerBinArray ? [lowerBinArray] : []),
       ...fetchedBinArrays,
-      ...(hasCachedUpperBinArray && !isSingleBinArray ? [upperBinArray] : []),
+      ...(hasCachedUpperBinArray &&
+      !(isSingleBinArray && hasCachedLowerBinArray)
+        ? [upperBinArray]
+        : []),
     ];
 
     const binsById = new Map(
@@ -9123,9 +9216,7 @@ export class DLMM {
       binArrays,
     );
 
-    return binArrayAccounts
-      .filter((binArray) => !binArray.exists)
-      .map((_, index) => binArrays[index]);
+    return binArrays.filter((_, index) => !binArrayAccounts[index]?.exists);
   }
 
   private async createBinArraysIfNeeded(

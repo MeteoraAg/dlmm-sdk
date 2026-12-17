@@ -374,9 +374,11 @@ function getUpdatedLimitOrderAmount(
       break;
     case LimitOrderStatus.PartialFilled:
       unFilledAmount =
-        (limitOrderData.amount() * bin.processedOrderRemainingAmount +
-          (bin.totalProcessingOrderAmount - 1n)) /
-        bin.totalProcessingOrderAmount;
+        bin.processedOrderRemainingAmount === 0n
+          ? 0n
+          : (limitOrderData.amount() * bin.processedOrderRemainingAmount +
+              (bin.totalProcessingOrderAmount - 1n)) /
+            bin.totalProcessingOrderAmount;
 
       fulFilledAmount = limitOrderData.amount() - unFilledAmount;
       break;
