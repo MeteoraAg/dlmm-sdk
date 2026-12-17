@@ -309,7 +309,7 @@ class DLMM:
         This function retrieves a specified number of `BinArrayAccount` objects from the blockchain for swap.
 
         Args:
-            swap_Y_to_X (bool): A boolean value that indicates whether the swap is using quote token as input.
+            swap_Y_to_X (bool): Swap token X to Y when it is true, else reversed.
             count (Optional[int]): The number of `BinArrayAccount` objects to retrieve.
         
         '''

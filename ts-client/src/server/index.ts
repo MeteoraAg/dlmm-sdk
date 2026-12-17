@@ -32,12 +32,13 @@ declare global {
 
 const app = express();
 app.use(express.urlencoded());
-app.use(express.json());
+// swap-quote receives the bin arrays that get-bin-array-for-swap sent out
+app.use(express.json({ limit: "1mb" }));
 app.use(function (req, res, next) {
   console.log(req.method, req.url);
   console.log(req.body);
 
-  req.pool = address(req.headers.pool as string);
+  if (req.headers.pool) req.pool = address(req.headers.pool as string);
   req.rpc = req.headers.rpc as string;
   req.connect = createSolanaRpc(req.rpc);
   next();
@@ -393,7 +394,7 @@ app.post("/dlmm/close-position", async (req, res) => {
 
 app.post("/dlmm/get-bin-array-for-swap", async (req, res) => {
   try {
-    const swapYtoX = Boolean(req.body.swapYtoX);
+    const swapYtoX = Boolean(req.body.swapYToX);
     const count = parseInt(req.body.count);
 
     const poolAddress = req.pool;
@@ -412,6 +413,17 @@ app.post("/dlmm/get-bin-array-for-swap", async (req, res) => {
             feeAmountYPerTokenStored: bin.feeAmountYPerTokenStored.toString(16),
             liquiditySupply: bin.liquiditySupply.toString(16),
             price: bin.price.toString(16),
+            fulfilledOrderAmountX: bin.fulfilledOrderAmountX.toString(16),
+            fulfilledOrderAmountY: bin.fulfilledOrderAmountY.toString(16),
+            limitOrderFeeAskSide: bin.limitOrderFeeAskSide.toString(16),
+            limitOrderFeeBidSide: bin.limitOrderFeeBidSide.toString(16),
+            openOrderAmount: bin.openOrderAmount.toString(16),
+            totalProcessingOrderAmount:
+              bin.totalProcessingOrderAmount.toString(16),
+            processedOrderRemainingAmount:
+              bin.processedOrderRemainingAmount.toString(16),
+            orderAge: bin.orderAge,
+            limitOrderAskSide: bin.limitOrderAskSide,
             rewardPerTokenStored: (supportLimitOrder
               ? [0n, 0n]
               : decodeRewardPerTokenStored(bin)
@@ -446,6 +458,17 @@ app.post("/dlmm/swap-quote", async (req, res) => {
           feeAmountYPerTokenStored: fromHex(b["feeAmountYPerTokenStored"]),
           liquiditySupply: fromHex(b["liquiditySupply"]),
           price: fromHex(b["price"]),
+          fulfilledOrderAmountX: fromHex(b["fulfilledOrderAmountX"]),
+          fulfilledOrderAmountY: fromHex(b["fulfilledOrderAmountY"]),
+          limitOrderFeeAskSide: fromHex(b["limitOrderFeeAskSide"]),
+          limitOrderFeeBidSide: fromHex(b["limitOrderFeeBidSide"]),
+          openOrderAmount: fromHex(b["openOrderAmount"]),
+          totalProcessingOrderAmount: fromHex(b["totalProcessingOrderAmount"]),
+          processedOrderRemainingAmount: fromHex(
+            b["processedOrderRemainingAmount"],
+          ),
+          orderAge: b["orderAge"],
+          limitOrderAskSide: b["limitOrderAskSide"],
           rewardPerTokenStored: b["rewardPerTokenStored"].map(fromHex),
         })),
       },
