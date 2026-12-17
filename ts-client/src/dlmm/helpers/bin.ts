@@ -1,4 +1,3 @@
-import BN from "bn.js";
 import { SCALE_OFFSET, U64_MAX } from "../constants";
 import { Bin, sParameters, vParameters } from "../types";
 import {
@@ -10,11 +9,11 @@ import {
 import { mulShr, Rounding, shlDiv } from "./math";
 
 export function getAmountIn(
-  amountOut: BN,
-  price: BN,
+  amountOut: bigint,
+  price: bigint,
   swapForY: Boolean,
   rounding: Rounding,
-): BN {
+): bigint {
   if (swapForY) {
     return shlDiv(amountOut, price, SCALE_OFFSET, rounding);
   } else {
@@ -22,7 +21,7 @@ export function getAmountIn(
   }
 }
 
-export function getAmountOut(bin: Bin, inAmount: BN, swapForY: boolean) {
+export function getAmountOut(bin: Bin, inAmount: bigint, swapForY: boolean) {
   return swapForY
     ? mulShr(inAmount, bin.price, SCALE_OFFSET, Rounding.Down)
     : shlDiv(inAmount, bin.price, SCALE_OFFSET, Rounding.Down);
@@ -30,33 +29,40 @@ export function getAmountOut(bin: Bin, inAmount: BN, swapForY: boolean) {
 
 function getExcludedFeeAmountIn(
   bin: Bin,
-  includedFeeOutAmount: BN,
+  includedFeeOutAmount: bigint,
   swapForY: boolean,
-): BN {
+): bigint {
   const mmAmount = swapForY ? bin.amountY : bin.amountX;
 
   const { openOrderAmount, processedOrderRemainingAmount } =
     getLimitOrderAmountsBySwapDirection(bin, swapForY);
 
   let remainingOutAmount = includedFeeOutAmount;
-  let totalAmountIn = new BN(0);
+  let totalAmountIn = 0n;
 
-  let exactOutAmount = BN.min(remainingOutAmount, mmAmount);
+  let exactOutAmount =
+    remainingOutAmount < mmAmount ? remainingOutAmount : mmAmount;
   let amountIn = getAmountIn(exactOutAmount, bin.price, swapForY, Rounding.Up);
 
-  remainingOutAmount = remainingOutAmount.sub(exactOutAmount);
-  totalAmountIn = totalAmountIn.add(amountIn);
+  remainingOutAmount = remainingOutAmount - exactOutAmount;
+  totalAmountIn = totalAmountIn + amountIn;
 
-  if (remainingOutAmount.gt(new BN(0))) {
-    exactOutAmount = BN.min(remainingOutAmount, processedOrderRemainingAmount);
+  if (remainingOutAmount > 0n) {
+    exactOutAmount =
+      remainingOutAmount < processedOrderRemainingAmount
+        ? remainingOutAmount
+        : processedOrderRemainingAmount;
     amountIn = getAmountIn(exactOutAmount, bin.price, swapForY, Rounding.Up);
-    remainingOutAmount = remainingOutAmount.sub(exactOutAmount);
-    totalAmountIn = totalAmountIn.add(amountIn);
+    remainingOutAmount = remainingOutAmount - exactOutAmount;
+    totalAmountIn = totalAmountIn + amountIn;
 
-    if (remainingOutAmount.gt(new BN(0))) {
-      exactOutAmount = BN.min(remainingOutAmount, openOrderAmount);
+    if (remainingOutAmount > 0n) {
+      exactOutAmount =
+        remainingOutAmount < openOrderAmount
+          ? remainingOutAmount
+          : openOrderAmount;
       amountIn = getAmountIn(exactOutAmount, bin.price, swapForY, Rounding.Up);
-      totalAmountIn = totalAmountIn.add(amountIn);
+      totalAmountIn = totalAmountIn + amountIn;
     }
   }
 
@@ -68,15 +74,15 @@ export function swapExactOutQuoteAtBin(
   binStep: number,
   sParameter: sParameters,
   vParameter: vParameters,
-  outAmount: BN,
+  outAmount: bigint,
   swapForY: boolean,
   supportLimitOrder: boolean,
   feeOnInput: boolean,
 ): {
-  amountIn: BN;
-  amountOut: BN;
-  fee: BN;
-  protocolFee: BN;
+  amountIn: bigint;
+  amountOut: bigint;
+  fee: bigint;
+  protocolFee: bigint;
 } {
   const tradeFeeNumerator = getTotalFee(binStep, sParameter, vParameter);
 
@@ -93,7 +99,7 @@ export function swapExactOutQuoteAtBin(
 
   const maxAmountOut = getBinMaxAmountOut(bin, swapForY, supportLimitOrder);
 
-  if (includedFeeAmountOut.gte(maxAmountOut)) {
+  if (includedFeeAmountOut >= maxAmountOut) {
     return swapExactInQuoteAtBin(
       bin,
       binStep,
@@ -138,9 +144,9 @@ export function swapExactOutQuoteAtBin(
       feeOnInput,
     );
 
-    const delta = quotedAmountOut.sub(outAmount);
-    if (delta.gt(new BN(1))) {
-      protocolFee = protocolFee.add(delta);
+    const delta = quotedAmountOut - outAmount;
+    if (delta > 1n) {
+      protocolFee = protocolFee + delta;
     }
 
     return {
@@ -154,13 +160,13 @@ export function swapExactOutQuoteAtBin(
 
 function calculateExactInFillAmount(
   bin: Bin,
-  amount: BN,
-  maxAmountOut: BN,
+  amount: bigint,
+  maxAmountOut: bigint,
   swapForY: boolean,
 ): {
-  amountIn: BN;
-  amountLeft: BN;
-  outAmount: BN;
+  amountIn: bigint;
+  amountLeft: bigint;
+  outAmount: bigint;
 } {
   const maxAmountIn = getAmountIn(
     maxAmountOut,
@@ -168,17 +174,17 @@ function calculateExactInFillAmount(
     swapForY,
     Rounding.Up,
   );
-  if (amount.gte(maxAmountIn)) {
+  if (amount >= maxAmountIn) {
     return {
       amountIn: maxAmountIn,
-      amountLeft: amount.sub(maxAmountIn),
+      amountLeft: amount - maxAmountIn,
       outAmount: maxAmountOut,
     };
   } else {
     const outAmount = getAmountOut(bin, amount, swapForY);
     return {
       amountIn: amount,
-      amountLeft: new BN(0),
+      amountLeft: 0n,
       outAmount,
     };
   }
@@ -194,22 +200,22 @@ function getLimitOrderAmountsBySwapDirection(bin: Bin, swapForY: boolean) {
   }
 
   return {
-    openOrderAmount: new BN(0),
-    processedOrderRemainingAmount: new BN(0),
+    openOrderAmount: 0n,
+    processedOrderRemainingAmount: 0n,
   };
 }
 
 function getExactInFillAmountResult(
   bin: Bin,
-  amountIn: BN,
+  amountIn: bigint,
   swapForY: boolean,
   supportLimitOrder: boolean,
 ): {
-  amountIn: BN;
-  amountLeft: BN;
-  outAmount: BN;
-  mmAmountIn: BN;
-  mmAmountOut: BN;
+  amountIn: bigint;
+  amountLeft: bigint;
+  outAmount: bigint;
+  mmAmountIn: bigint;
+  mmAmountOut: bigint;
 } {
   const mmAmount = swapForY ? bin.amountY : bin.amountX;
   const mmFillInResult = calculateExactInFillAmount(
@@ -231,12 +237,12 @@ function getExactInFillAmountResult(
 
   const amountLeftAfterMM = mmFillInResult.amountLeft;
 
-  let processedOrderAmountIn = new BN(0);
-  let processedOrderAmountOut = new BN(0);
-  let openOrderAmountIn = new BN(0);
-  let openOrderAmountOut = new BN(0);
+  let processedOrderAmountIn = 0n;
+  let processedOrderAmountOut = 0n;
+  let openOrderAmountIn = 0n;
+  let openOrderAmountOut = 0n;
 
-  if (!amountLeftAfterMM.isZero()) {
+  if (amountLeftAfterMM !== 0n) {
     const { openOrderAmount, processedOrderRemainingAmount } =
       getLimitOrderAmountsBySwapDirection(bin, swapForY);
 
@@ -250,7 +256,7 @@ function getExactInFillAmountResult(
     processedOrderAmountIn = remainingOrderFillInResult.amountIn;
     processedOrderAmountOut = remainingOrderFillInResult.outAmount;
 
-    if (!remainingOrderFillInResult.amountLeft.isZero()) {
+    if (remainingOrderFillInResult.amountLeft !== 0n) {
       const openOrderFillInResult = calculateExactInFillAmount(
         bin,
         remainingOrderFillInResult.amountLeft,
@@ -263,16 +269,14 @@ function getExactInFillAmountResult(
     }
   }
 
-  const totalAmountIn = mmFillInResult.amountIn
-    .add(processedOrderAmountIn)
-    .add(openOrderAmountIn);
-  const totalAmountOut = mmFillInResult.outAmount
-    .add(processedOrderAmountOut)
-    .add(openOrderAmountOut);
+  const totalAmountIn =
+    mmFillInResult.amountIn + processedOrderAmountIn + openOrderAmountIn;
+  const totalAmountOut =
+    mmFillInResult.outAmount + processedOrderAmountOut + openOrderAmountOut;
 
   return {
     amountIn: totalAmountIn,
-    amountLeft: amountIn.sub(totalAmountIn),
+    amountLeft: amountIn - totalAmountIn,
     outAmount: totalAmountOut,
     mmAmountIn: mmFillInResult.amountIn,
     mmAmountOut: mmFillInResult.outAmount,
@@ -284,17 +288,17 @@ export function swapExactInQuoteAtBin(
   binStep: number,
   sParameter: sParameters,
   vParameter: vParameters,
-  inAmount: BN,
+  inAmount: bigint,
   swapForY: boolean,
   supportLimitOrder: boolean,
   feeOnInput: boolean,
 ): {
-  amountIn: BN;
-  amountOut: BN;
-  fee: BN;
-  protocolFee: BN;
+  amountIn: bigint;
+  amountOut: bigint;
+  fee: bigint;
+  protocolFee: bigint;
 } {
-  let tradingFee = new BN(0);
+  let tradingFee = 0n;
   let excludedFeeAmountIn = inAmount;
 
   const tradeFeeNumerator = getTotalFee(binStep, sParameter, vParameter);
@@ -320,8 +324,8 @@ export function swapExactInQuoteAtBin(
 
   let includedFeeAmountIn = inAmount;
 
-  if (!amountLeft.isZero()) {
-    excludedFeeAmountIn = excludedFeeAmountIn.sub(amountLeft);
+  if (amountLeft !== 0n) {
+    excludedFeeAmountIn = excludedFeeAmountIn - amountLeft;
 
     if (feeOnInput) {
       const { includedFeeAmount: amount, fee } = getIncludedFeeAmount(
@@ -349,10 +353,10 @@ export function swapExactInQuoteAtBin(
 
   const { fee, protocolFee } = splitFee(
     tradingFee,
-    new BN(sParameter.protocolShare),
+    sParameter.protocolShare,
     fillAmountResult.mmAmountIn,
     fillAmountResult.amountIn,
-    fillAmountResult.outAmount.gt(fillAmountResult.mmAmountOut),
+    fillAmountResult.outAmount > fillAmountResult.mmAmountOut,
   );
 
   return {
@@ -367,30 +371,29 @@ export function getLimitOrderLiquidity(
   bin: Bin,
   supportLimitOrder: boolean,
 ): {
-  orderAmountX: BN;
-  orderAmountY: BN;
+  orderAmountX: bigint;
+  orderAmountY: bigint;
 } {
   if (!supportLimitOrder) {
     return {
-      orderAmountX: new BN(0),
-      orderAmountY: new BN(0),
+      orderAmountX: 0n,
+      orderAmountY: 0n,
     };
   }
 
-  const totalOrderAmount = bin.openOrderAmount.add(
-    bin.processedOrderRemainingAmount,
-  );
+  const totalOrderAmount =
+    bin.openOrderAmount + bin.processedOrderRemainingAmount;
 
   const isAskSide = Boolean(bin.limitOrderAskSide);
 
   if (isAskSide) {
     return {
       orderAmountX: totalOrderAmount,
-      orderAmountY: new BN(0),
+      orderAmountY: 0n,
     };
   } else {
     return {
-      orderAmountX: new BN(0),
+      orderAmountX: 0n,
       orderAmountY: totalOrderAmount,
     };
   }
@@ -400,15 +403,15 @@ export function getBinMaxAmountOut(
   bin: Bin,
   swapForY: boolean,
   supportLimitOrder: boolean,
-): BN {
+): bigint {
   const { orderAmountX, orderAmountY } = getLimitOrderLiquidity(
     bin,
     supportLimitOrder,
   );
 
   const totalAmount = swapForY
-    ? bin.amountY.add(orderAmountY)
-    : bin.amountX.add(orderAmountX);
+    ? bin.amountY + orderAmountY
+    : bin.amountX + orderAmountX;
 
   return totalAmount;
 }

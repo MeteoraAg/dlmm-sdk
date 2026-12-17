@@ -1,150 +1,149 @@
-import BN from "bn.js";
 import { SCALE_OFFSET } from "../constants";
 
-const MAX_EXPONENTIAL = new BN(0x80000);
+const MAX_EXPONENTIAL = 0x80000;
 
-export const ONE = new BN(1).shln(SCALE_OFFSET);
-const MAX = new BN(2).pow(new BN(128)).sub(new BN(1));
+export const ONE = 1n << BigInt(SCALE_OFFSET);
+const MAX = 2n ** 128n - 1n;
 
-export function pow(base: BN, exp: BN): BN {
-  let invert = exp.isNeg();
+export function pow(base: bigint, exp: number): bigint {
+  let invert = exp < 0;
 
-  if (exp.isZero()) {
+  if (exp === 0) {
     return ONE;
   }
 
-  exp = invert ? exp.abs() : exp;
+  exp = invert ? Math.abs(exp) : exp;
 
-  if (exp.gt(MAX_EXPONENTIAL)) {
-    return new BN(0);
+  if (exp > MAX_EXPONENTIAL) {
+    return 0n;
   }
 
   let squaredBase = base;
   let result = ONE;
 
-  if (squaredBase.gte(result)) {
-    squaredBase = MAX.div(squaredBase);
+  if (squaredBase >= result) {
+    squaredBase = MAX / squaredBase;
     invert = !invert;
   }
 
-  if (!exp.and(new BN(0x1)).isZero()) {
-    result = result.mul(squaredBase).shrn(SCALE_OFFSET);
+  if ((exp & 0x1) !== 0) {
+    result = (result * squaredBase) >> BigInt(SCALE_OFFSET);
   }
 
-  squaredBase = squaredBase.mul(squaredBase).shrn(SCALE_OFFSET);
+  squaredBase = (squaredBase * squaredBase) >> BigInt(SCALE_OFFSET);
 
-  if (!exp.and(new BN(0x2)).isZero()) {
-    result = result.mul(squaredBase).shrn(SCALE_OFFSET);
+  if ((exp & 0x2) !== 0) {
+    result = (result * squaredBase) >> BigInt(SCALE_OFFSET);
   }
 
-  squaredBase = squaredBase.mul(squaredBase).shrn(SCALE_OFFSET);
+  squaredBase = (squaredBase * squaredBase) >> BigInt(SCALE_OFFSET);
 
-  if (!exp.and(new BN(0x4)).isZero()) {
-    result = result.mul(squaredBase).shrn(SCALE_OFFSET);
+  if ((exp & 0x4) !== 0) {
+    result = (result * squaredBase) >> BigInt(SCALE_OFFSET);
   }
 
-  squaredBase = squaredBase.mul(squaredBase).shrn(SCALE_OFFSET);
+  squaredBase = (squaredBase * squaredBase) >> BigInt(SCALE_OFFSET);
 
-  if (!exp.and(new BN(0x8)).isZero()) {
-    result = result.mul(squaredBase).shrn(SCALE_OFFSET);
+  if ((exp & 0x8) !== 0) {
+    result = (result * squaredBase) >> BigInt(SCALE_OFFSET);
   }
 
-  squaredBase = squaredBase.mul(squaredBase).shrn(SCALE_OFFSET);
+  squaredBase = (squaredBase * squaredBase) >> BigInt(SCALE_OFFSET);
 
-  if (!exp.and(new BN(0x10)).isZero()) {
-    result = result.mul(squaredBase).shrn(SCALE_OFFSET);
+  if ((exp & 0x10) !== 0) {
+    result = (result * squaredBase) >> BigInt(SCALE_OFFSET);
   }
 
-  squaredBase = squaredBase.mul(squaredBase).shrn(SCALE_OFFSET);
+  squaredBase = (squaredBase * squaredBase) >> BigInt(SCALE_OFFSET);
 
-  if (!exp.and(new BN(0x20)).isZero()) {
-    result = result.mul(squaredBase).shrn(SCALE_OFFSET);
+  if ((exp & 0x20) !== 0) {
+    result = (result * squaredBase) >> BigInt(SCALE_OFFSET);
   }
 
-  squaredBase = squaredBase.mul(squaredBase).shrn(SCALE_OFFSET);
+  squaredBase = (squaredBase * squaredBase) >> BigInt(SCALE_OFFSET);
 
-  if (!exp.and(new BN(0x40)).isZero()) {
-    result = result.mul(squaredBase).shrn(SCALE_OFFSET);
+  if ((exp & 0x40) !== 0) {
+    result = (result * squaredBase) >> BigInt(SCALE_OFFSET);
   }
 
-  squaredBase = squaredBase.mul(squaredBase).shrn(SCALE_OFFSET);
+  squaredBase = (squaredBase * squaredBase) >> BigInt(SCALE_OFFSET);
 
-  if (!exp.and(new BN(0x80)).isZero()) {
-    result = result.mul(squaredBase).shrn(SCALE_OFFSET);
+  if ((exp & 0x80) !== 0) {
+    result = (result * squaredBase) >> BigInt(SCALE_OFFSET);
   }
 
-  squaredBase = squaredBase.mul(squaredBase).shrn(SCALE_OFFSET);
+  squaredBase = (squaredBase * squaredBase) >> BigInt(SCALE_OFFSET);
 
-  if (!exp.and(new BN(0x100)).isZero()) {
-    result = result.mul(squaredBase).shrn(SCALE_OFFSET);
+  if ((exp & 0x100) !== 0) {
+    result = (result * squaredBase) >> BigInt(SCALE_OFFSET);
   }
 
-  squaredBase = squaredBase.mul(squaredBase).shrn(SCALE_OFFSET);
+  squaredBase = (squaredBase * squaredBase) >> BigInt(SCALE_OFFSET);
 
-  if (!exp.and(new BN(0x200)).isZero()) {
-    result = result.mul(squaredBase).shrn(SCALE_OFFSET);
+  if ((exp & 0x200) !== 0) {
+    result = (result * squaredBase) >> BigInt(SCALE_OFFSET);
   }
 
-  squaredBase = squaredBase.mul(squaredBase).shrn(SCALE_OFFSET);
+  squaredBase = (squaredBase * squaredBase) >> BigInt(SCALE_OFFSET);
 
-  if (!exp.and(new BN(0x400)).isZero()) {
-    result = result.mul(squaredBase).shrn(SCALE_OFFSET);
+  if ((exp & 0x400) !== 0) {
+    result = (result * squaredBase) >> BigInt(SCALE_OFFSET);
   }
 
-  squaredBase = squaredBase.mul(squaredBase).shrn(SCALE_OFFSET);
+  squaredBase = (squaredBase * squaredBase) >> BigInt(SCALE_OFFSET);
 
-  if (!exp.and(new BN(0x800)).isZero()) {
-    result = result.mul(squaredBase).shrn(SCALE_OFFSET);
+  if ((exp & 0x800) !== 0) {
+    result = (result * squaredBase) >> BigInt(SCALE_OFFSET);
   }
 
-  squaredBase = squaredBase.mul(squaredBase).shrn(SCALE_OFFSET);
+  squaredBase = (squaredBase * squaredBase) >> BigInt(SCALE_OFFSET);
 
-  if (!exp.and(new BN(0x1000)).isZero()) {
-    result = result.mul(squaredBase).shrn(SCALE_OFFSET);
+  if ((exp & 0x1000) !== 0) {
+    result = (result * squaredBase) >> BigInt(SCALE_OFFSET);
   }
 
-  squaredBase = squaredBase.mul(squaredBase).shrn(SCALE_OFFSET);
+  squaredBase = (squaredBase * squaredBase) >> BigInt(SCALE_OFFSET);
 
-  if (!exp.and(new BN(0x2000)).isZero()) {
-    result = result.mul(squaredBase).shrn(SCALE_OFFSET);
+  if ((exp & 0x2000) !== 0) {
+    result = (result * squaredBase) >> BigInt(SCALE_OFFSET);
   }
 
-  squaredBase = squaredBase.mul(squaredBase).shrn(SCALE_OFFSET);
+  squaredBase = (squaredBase * squaredBase) >> BigInt(SCALE_OFFSET);
 
-  if (!exp.and(new BN(0x4000)).isZero()) {
-    result = result.mul(squaredBase).shrn(SCALE_OFFSET);
+  if ((exp & 0x4000) !== 0) {
+    result = (result * squaredBase) >> BigInt(SCALE_OFFSET);
   }
 
-  squaredBase = squaredBase.mul(squaredBase).shrn(SCALE_OFFSET);
+  squaredBase = (squaredBase * squaredBase) >> BigInt(SCALE_OFFSET);
 
-  if (!exp.and(new BN(0x8000)).isZero()) {
-    result = result.mul(squaredBase).shrn(SCALE_OFFSET);
+  if ((exp & 0x8000) !== 0) {
+    result = (result * squaredBase) >> BigInt(SCALE_OFFSET);
   }
 
-  squaredBase = squaredBase.mul(squaredBase).shrn(SCALE_OFFSET);
+  squaredBase = (squaredBase * squaredBase) >> BigInt(SCALE_OFFSET);
 
-  if (!exp.and(new BN(0x10000)).isZero()) {
-    result = result.mul(squaredBase).shrn(SCALE_OFFSET);
+  if ((exp & 0x10000) !== 0) {
+    result = (result * squaredBase) >> BigInt(SCALE_OFFSET);
   }
 
-  squaredBase = squaredBase.mul(squaredBase).shrn(SCALE_OFFSET);
+  squaredBase = (squaredBase * squaredBase) >> BigInt(SCALE_OFFSET);
 
-  if (!exp.and(new BN(0x20000)).isZero()) {
-    result = result.mul(squaredBase).shrn(SCALE_OFFSET);
+  if ((exp & 0x20000) !== 0) {
+    result = (result * squaredBase) >> BigInt(SCALE_OFFSET);
   }
 
-  squaredBase = squaredBase.mul(squaredBase).shrn(SCALE_OFFSET);
+  squaredBase = (squaredBase * squaredBase) >> BigInt(SCALE_OFFSET);
 
-  if (!exp.and(new BN(0x40000)).isZero()) {
-    result = result.mul(squaredBase).shrn(SCALE_OFFSET);
+  if ((exp & 0x40000) !== 0) {
+    result = (result * squaredBase) >> BigInt(SCALE_OFFSET);
   }
 
-  if (result.isZero()) {
-    return new BN(0);
+  if (result === 0n) {
+    return 0n;
   }
 
   if (invert) {
-    result = MAX.div(result);
+    result = MAX / result;
   }
 
   return result;

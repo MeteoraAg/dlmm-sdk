@@ -1,5 +1,5 @@
-import { BN } from "@coral-xyz/anchor";
-import { Mint } from "@solana/spl-token";
+import type { Account } from "@solana/kit";
+import type { Mint } from "@solana-program/token-2022";
 import Decimal from "decimal.js";
 import { Clock } from "../types";
 import {
@@ -19,18 +19,18 @@ import { getPriceOfBinByBinId } from "./weight";
  */
 export function toAmountBidSide(
   activeId: number,
-  totalAmount: BN,
+  totalAmount: bigint,
   distributions: { binId: number; weight: number }[],
-  mintY: Mint,
+  mintY: Account<Mint>,
   clock: Clock
 ): {
   binId: number;
-  amount: BN;
+  amount: bigint;
 }[] {
   totalAmount = calculateTransferFeeExcludedAmount(
     totalAmount,
     mintY,
-    clock.epoch.toNumber()
+    clock.epoch
   ).amount;
 
   // get sum of weight
@@ -45,16 +45,16 @@ export function toAmountBidSide(
     if (bin.binId > activeId) {
       return {
         binId: bin.binId,
-        amount: new BN(0),
+        amount: 0n,
       };
     } else {
       return {
         binId: bin.binId,
-        amount: new BN(
+        amount: BigInt(
           new Decimal(totalAmount.toString())
             .mul(new Decimal(bin.weight).div(totalWeight))
             .floor()
-            .toString()
+            .toFixed()
         ),
       };
     }
@@ -73,18 +73,18 @@ export function toAmountBidSide(
 export function toAmountAskSide(
   activeId: number,
   binStep: number,
-  totalAmount: BN,
+  totalAmount: bigint,
   distributions: { binId: number; weight: number }[],
-  mintX: Mint,
+  mintX: Account<Mint>,
   clock: Clock
 ): {
   binId: number;
-  amount: BN;
+  amount: bigint;
 }[] {
   totalAmount = calculateTransferFeeExcludedAmount(
     totalAmount,
     mintX,
-    clock.epoch.toNumber()
+    clock.epoch
   ).amount;
 
   // get sum of weight
@@ -106,19 +106,19 @@ export function toAmountAskSide(
     if (bin.binId < activeId) {
       return {
         binId: bin.binId,
-        amount: new BN(0),
+        amount: 0n,
       };
     } else {
       const price = getPriceOfBinByBinId(bin.binId, binStep);
       const weightPerPrice = new Decimal(bin.weight).div(price);
       return {
         binId: bin.binId,
-        amount: new BN(
+        amount: BigInt(
           new Decimal(totalAmount.toString())
             .mul(weightPerPrice)
             .div(totalWeight)
             .floor()
-            .toString()
+            .toFixed()
         ),
       };
     }
@@ -145,18 +145,18 @@ export function toAmountAskSide(
 export function toAmountBothSide(
   activeId: number,
   binStep: number,
-  amountX: BN,
-  amountY: BN,
-  amountXInActiveBin: BN,
-  amountYInActiveBin: BN,
+  amountX: bigint,
+  amountY: bigint,
+  amountXInActiveBin: bigint,
+  amountYInActiveBin: bigint,
   distributions: { binId: number; weight: number }[],
-  mintX: Mint,
-  mintY: Mint,
+  mintX: Account<Mint>,
+  mintY: Account<Mint>,
   clock: Clock
 ): {
   binId: number;
-  amountX: BN;
-  amountY: BN;
+  amountX: bigint;
+  amountY: bigint;
 }[] {
   // only bid side
   if (activeId > distributions[distributions.length - 1].binId) {
@@ -170,7 +170,7 @@ export function toAmountBothSide(
     return amounts.map((bin) => {
       return {
         binId: bin.binId,
-        amountX: new BN(0),
+        amountX: 0n,
         amountY: bin.amount,
       };
     });
@@ -189,7 +189,7 @@ export function toAmountBothSide(
       return {
         binId: bin.binId,
         amountX: bin.amount,
-        amountY: new BN(0),
+        amountY: 0n,
       };
     });
   }
@@ -197,13 +197,13 @@ export function toAmountBothSide(
   amountX = calculateTransferFeeIncludedAmount(
     amountX,
     mintX,
-    clock.epoch.toNumber()
+    clock.epoch
   ).amount;
 
   amountY = calculateTransferFeeIncludedAmount(
     amountY,
     mintY,
-    clock.epoch.toNumber()
+    clock.epoch
   ).amount;
 
   const activeBins = distributions.filter((element) => {
@@ -215,19 +215,19 @@ export function toAmountBothSide(
     let wx0 = new Decimal(0);
     let wy0 = new Decimal(0);
     const activeBin = activeBins[0];
-    if (amountXInActiveBin.isZero() && amountYInActiveBin.isZero()) {
+    if (amountXInActiveBin === 0n && amountYInActiveBin === 0n) {
       wx0 = new Decimal(activeBin.weight).div(p0.mul(new Decimal(2)));
       wy0 = new Decimal(activeBin.weight).div(new Decimal(2));
     } else {
       let amountXInActiveBinDec = new Decimal(amountXInActiveBin.toString());
       let amountYInActiveBinDec = new Decimal(amountYInActiveBin.toString());
 
-      if (!amountXInActiveBin.isZero()) {
+      if (amountXInActiveBin !== 0n) {
         wx0 = new Decimal(activeBin.weight).div(
           p0.add(amountYInActiveBinDec.div(amountXInActiveBinDec))
         );
       }
-      if (!amountYInActiveBin.isZero()) {
+      if (amountYInActiveBin !== 0n) {
         wy0 = new Decimal(activeBin.weight).div(
           new Decimal(1).add(
             p0.mul(amountXInActiveBinDec).div(amountYInActiveBinDec)
@@ -256,8 +256,8 @@ export function toAmountBothSide(
         const amount = k.mul(new Decimal(bin.weight));
         return {
           binId: bin.binId,
-          amountX: new BN(0),
-          amountY: new BN(amount.floor().toString()),
+          amountX: 0n,
+          amountY: BigInt(amount.floor().toFixed()),
         };
       }
       if (bin.binId > activeId) {
@@ -266,8 +266,8 @@ export function toAmountBothSide(
         const amount = k.mul(weighPerPrice);
         return {
           binId: bin.binId,
-          amountX: new BN(amount.floor().toString()),
-          amountY: new BN(0),
+          amountX: BigInt(amount.floor().toFixed()),
+          amountY: 0n,
         };
       }
 
@@ -275,8 +275,8 @@ export function toAmountBothSide(
       const amountYActiveBin = k.mul(wy0);
       return {
         binId: bin.binId,
-        amountX: new BN(amountXActiveBin.floor().toString()),
-        amountY: new BN(amountYActiveBin.floor().toString()),
+        amountX: BigInt(amountXActiveBin.floor().toFixed()),
+        amountY: BigInt(amountYActiveBin.floor().toFixed()),
       };
     });
   } else {
@@ -301,8 +301,8 @@ export function toAmountBothSide(
         const amount = k.mul(new Decimal(bin.weight));
         return {
           binId: bin.binId,
-          amountX: new BN(0),
-          amountY: new BN(amount.floor().toString()),
+          amountX: 0n,
+          amountY: BigInt(amount.floor().toFixed()),
         };
       } else {
         let price = getPriceOfBinByBinId(bin.binId, binStep);
@@ -310,8 +310,8 @@ export function toAmountBothSide(
         const amount = k.mul(weighPerPrice);
         return {
           binId: bin.binId,
-          amountX: new BN(amount.floor().toString()),
-          amountY: new BN(0),
+          amountX: BigInt(amount.floor().toFixed()),
+          amountY: 0n,
         };
       }
     });
@@ -321,11 +321,11 @@ export function toAmountBothSide(
 export function autoFillYByWeight(
   activeId: number,
   binStep: number,
-  amountX: BN,
-  amountXInActiveBin: BN,
-  amountYInActiveBin: BN,
+  amountX: bigint,
+  amountXInActiveBin: bigint,
+  amountYInActiveBin: bigint,
   distributions: { binId: number; weight: number }[]
-): BN {
+): bigint {
   const activeBins = distributions.filter((element) => {
     return element.binId === activeId;
   });
@@ -335,19 +335,19 @@ export function autoFillYByWeight(
     let wx0 = new Decimal(0);
     let wy0 = new Decimal(0);
     const activeBin = activeBins[0];
-    if (amountXInActiveBin.isZero() && amountYInActiveBin.isZero()) {
+    if (amountXInActiveBin === 0n && amountYInActiveBin === 0n) {
       wx0 = new Decimal(activeBin.weight).div(p0.mul(new Decimal(2)));
       wy0 = new Decimal(activeBin.weight).div(new Decimal(2));
     } else {
       let amountXInActiveBinDec = new Decimal(amountXInActiveBin.toString());
       let amountYInActiveBinDec = new Decimal(amountYInActiveBin.toString());
 
-      if (!amountXInActiveBin.isZero()) {
+      if (amountXInActiveBin !== 0n) {
         wx0 = new Decimal(activeBin.weight).div(
           p0.add(amountYInActiveBinDec.div(amountXInActiveBinDec))
         );
       }
-      if (!amountYInActiveBin.isZero()) {
+      if (amountYInActiveBin !== 0n) {
         wy0 = new Decimal(activeBin.weight).div(
           new Decimal(1).add(
             p0.mul(amountXInActiveBinDec).div(amountYInActiveBinDec)
@@ -372,7 +372,7 @@ export function autoFillYByWeight(
       ? new Decimal(1)
       : new Decimal(amountX.toString()).div(totalWeightX);
     const amountY = kx.mul(totalWeightY);
-    return new BN(amountY.floor().toString());
+    return BigInt(amountY.floor().toFixed());
   } else {
     let totalWeightX = new Decimal(0);
     let totalWeightY = new Decimal(0);
@@ -389,18 +389,18 @@ export function autoFillYByWeight(
       ? new Decimal(1)
       : new Decimal(amountX.toString()).div(totalWeightX);
     const amountY = kx.mul(totalWeightY);
-    return new BN(amountY.floor().toString());
+    return BigInt(amountY.floor().toFixed());
   }
 }
 
 export function autoFillXByWeight(
   activeId: number,
   binStep: number,
-  amountY: BN,
-  amountXInActiveBin: BN,
-  amountYInActiveBin: BN,
+  amountY: bigint,
+  amountXInActiveBin: bigint,
+  amountYInActiveBin: bigint,
   distributions: { binId: number; weight: number }[]
-): BN {
+): bigint {
   const activeBins = distributions.filter((element) => {
     return element.binId === activeId;
   });
@@ -410,19 +410,19 @@ export function autoFillXByWeight(
     let wx0 = new Decimal(0);
     let wy0 = new Decimal(0);
     const activeBin = activeBins[0];
-    if (amountXInActiveBin.isZero() && amountYInActiveBin.isZero()) {
+    if (amountXInActiveBin === 0n && amountYInActiveBin === 0n) {
       wx0 = new Decimal(activeBin.weight).div(p0.mul(new Decimal(2)));
       wy0 = new Decimal(activeBin.weight).div(new Decimal(2));
     } else {
       let amountXInActiveBinDec = new Decimal(amountXInActiveBin.toString());
       let amountYInActiveBinDec = new Decimal(amountYInActiveBin.toString());
 
-      if (!amountXInActiveBin.isZero()) {
+      if (amountXInActiveBin !== 0n) {
         wx0 = new Decimal(activeBin.weight).div(
           p0.add(amountYInActiveBinDec.div(amountXInActiveBinDec))
         );
       }
-      if (!amountYInActiveBin.isZero()) {
+      if (amountYInActiveBin !== 0n) {
         wy0 = new Decimal(activeBin.weight).div(
           new Decimal(1).add(
             p0.mul(amountXInActiveBinDec).div(amountYInActiveBinDec)
@@ -447,7 +447,7 @@ export function autoFillXByWeight(
       ? new Decimal(1)
       : new Decimal(amountY.toString()).div(totalWeightY);
     const amountX = ky.mul(totalWeightX);
-    return new BN(amountX.floor().toString());
+    return BigInt(amountX.floor().toFixed());
   } else {
     let totalWeightX = new Decimal(0);
     let totalWeightY = new Decimal(0);
@@ -464,6 +464,6 @@ export function autoFillXByWeight(
       ? new Decimal(1)
       : new Decimal(amountY.toString()).div(totalWeightY);
     const amountX = ky.mul(totalWeightX);
-    return new BN(amountX.floor().toString());
+    return BigInt(amountX.floor().toFixed());
   }
 }

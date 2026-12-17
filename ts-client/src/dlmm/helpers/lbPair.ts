@@ -1,41 +1,51 @@
-import { AnchorProvider, Program } from "@coral-xyz/anchor";
-import { Cluster, Connection, PublicKey } from "@solana/web3.js";
-import { CollectFeeMode, FunctionType, LBCLMM_PROGRAM_IDS } from "../constants";
-import { LbPair } from "../types";
-import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
-import { createProgram } from ".";
+import {
+  address,
+  containsBytes,
+  fetchEncodedAccount,
+  type Address,
+} from "@solana/kit";
+import {
+  TOKEN_2022_PROGRAM_ADDRESS,
+  TOKEN_PROGRAM_ADDRESS,
+} from "@solana-program/token-2022";
+import { CollectFeeMode, DEFAULT_ADDRESS, FunctionType } from "../constants";
+import { decodeLbPair, LB_PAIR_DISCRIMINATOR } from "../../generated";
+import type { Cluster } from ".";
+import { DlmmRpc, LbPair } from "../types";
 
 /**
  * It fetches the pool account from the AMM program, and returns the mint addresses for the two tokens
- * @param {Connection} connection - Connection - The connection to the Solana cluster
+ * @param {DlmmRpc} rpc - DlmmRpc - The RPC of the Solana cluster
  * @param {string} poolAddress - The address of the pool account.
  * @returns The tokenAMint and tokenBMint addresses for the pool.
  */
 export async function getTokensMintFromPoolAddress(
-  connection: Connection,
+  rpc: DlmmRpc,
   poolAddress: string,
   opt?: {
     cluster?: Cluster;
-    programId?: PublicKey;
+    programAddress?: Address;
   },
 ) {
-  const program = createProgram(connection, opt);
+  const poolAccount = await fetchEncodedAccount(rpc, address(poolAddress));
 
-  const poolAccount = await program.account.lbPair.fetchNullable(
-    new PublicKey(poolAddress),
-  );
+  if (
+    !poolAccount.exists ||
+    !containsBytes(poolAccount.data, LB_PAIR_DISCRIMINATOR, 0)
+  )
+    throw new Error("Pool account not found");
 
-  if (!poolAccount) throw new Error("Pool account not found");
+  const { tokenXMint, tokenYMint } = decodeLbPair(poolAccount).data;
 
   return {
-    tokenXMint: poolAccount.tokenXMint,
-    tokenYMint: poolAccount.tokenYMint,
+    tokenXMint,
+    tokenYMint,
   };
 }
 
 export function getTokenProgramId(lbPairState: LbPair) {
   const getTokenProgramIdByFlag = (flag: number) => {
-    return flag == 0 ? TOKEN_PROGRAM_ID : TOKEN_2022_PROGRAM_ID;
+    return flag == 0 ? TOKEN_PROGRAM_ADDRESS : TOKEN_2022_PROGRAM_ADDRESS;
   };
   return {
     tokenXProgram: getTokenProgramIdByFlag(lbPairState.tokenMintXProgramFlag),
@@ -51,8 +61,8 @@ export function isSupportLimitOrder(lbPairState: LbPair) {
     case FunctionType.LiquidityMining:
       return false;
     case FunctionType.Undetermined:
-      return lbPairState.rewardInfos.every((rewardInfo) =>
-        rewardInfo.mint.equals(PublicKey.default),
+      return lbPairState.rewardInfos.every(
+        (rewardInfo) => rewardInfo.mint === DEFAULT_ADDRESS,
       );
     default:
       throw new Error("Invalid function type");

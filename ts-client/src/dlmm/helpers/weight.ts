@@ -1,4 +1,4 @@
-import { BN } from "@coral-xyz/anchor";
+import type { Account } from "@solana/kit";
 import gaussian, { Gaussian } from "gaussian";
 import { BASIS_POINT_MAX } from "../constants";
 import Decimal from "decimal.js";
@@ -7,7 +7,7 @@ import {
   toAmountBidSide,
   toAmountBothSide,
 } from "./weightToAmounts";
-import { Mint } from "@solana/spl-token";
+import type { Mint } from "@solana-program/token-2022";
 import { Clock } from "../types";
 
 export function getPriceOfBinByBinId(binId: number, binStep: number): Decimal {
@@ -59,19 +59,19 @@ function generateBinLiquidityAllocation(
 
 /// Convert liquidity allocation from 0..1 to 0..10000 bps unit. The sum of allocations must be 1. Return BPS and the loss after conversion.
 function computeAllocationBps(allocations: number[]): {
-  bpsAllocations: BN[];
-  pLoss: BN;
+  bpsAllocations: number[];
+  pLoss: number;
 } {
-  let totalAllocation = new BN(0);
-  const bpsAllocations: BN[] = [];
+  let totalAllocation = 0;
+  const bpsAllocations: number[] = [];
 
   for (const allocation of allocations) {
-    const allocBps = new BN(allocation * 10000);
+    const allocBps = Math.trunc(allocation * 10000);
     bpsAllocations.push(allocBps);
-    totalAllocation = totalAllocation.add(allocBps);
+    totalAllocation = totalAllocation + allocBps;
   }
 
-  const pLoss = new BN(10000).sub(totalAllocation);
+  const pLoss = 10000 - totalAllocation;
   return {
     bpsAllocations,
     pLoss,
@@ -80,45 +80,44 @@ function computeAllocationBps(allocations: number[]): {
 /** private */
 
 export function toWeightDistribution(
-  amountX: BN,
-  amountY: BN,
+  amountX: bigint,
+  amountY: bigint,
   distributions: {
     binId: number;
-    xAmountBpsOfTotal: BN;
-    yAmountBpsOfTotal: BN;
+    xAmountBpsOfTotal: number;
+    yAmountBpsOfTotal: number;
   }[],
   binStep: number
 ): { binId: number; weight: number }[] {
   // get all quote amount
-  let totalQuote = new BN(0);
+  let totalQuote = 0n;
   const precision = 1_000_000_000_000;
   const quoteDistributions = distributions.map((bin) => {
-    const price = new BN(
-      getPriceOfBinByBinId(bin.binId, binStep).mul(precision).floor().toString()
+    const price = BigInt(
+      getPriceOfBinByBinId(bin.binId, binStep).mul(precision).floor().toFixed()
     );
-    const quoteValue = amountX
-      .mul(new BN(bin.xAmountBpsOfTotal))
-      .mul(new BN(price))
-      .div(new BN(BASIS_POINT_MAX))
-      .div(new BN(precision));
-    const quoteAmount = quoteValue.add(
-      amountY.mul(new BN(bin.yAmountBpsOfTotal)).div(new BN(BASIS_POINT_MAX))
-    );
-    totalQuote = totalQuote.add(quoteAmount);
+    const quoteValue =
+      (amountX * BigInt(bin.xAmountBpsOfTotal) * price) /
+      BigInt(BASIS_POINT_MAX) /
+      BigInt(precision);
+    const quoteAmount =
+      quoteValue +
+      (amountY * BigInt(bin.yAmountBpsOfTotal)) / BigInt(BASIS_POINT_MAX);
+    totalQuote = totalQuote + quoteAmount;
     return {
       binId: bin.binId,
       quoteAmount,
     };
   });
 
-  if (totalQuote.eq(new BN(0))) {
+  if (totalQuote === 0n) {
     return [];
   }
 
   const distributionWeights = quoteDistributions
     .map((bin) => {
       const weight = Math.floor(
-        bin.quoteAmount.mul(new BN(65535)).div(totalQuote).toNumber()
+        Number((bin.quoteAmount * 65535n) / totalQuote)
       );
       return {
         binId: bin.binId,
@@ -133,33 +132,32 @@ export function toWeightDistribution(
 export function calculateSpotDistribution(
   activeBin: number,
   binIds: number[]
-): { binId: number; xAmountBpsOfTotal: BN; yAmountBpsOfTotal: BN }[] {
+): { binId: number; xAmountBpsOfTotal: number; yAmountBpsOfTotal: number }[] {
   if (!binIds.includes(activeBin)) {
-    const { div: dist, mod: rem } = new BN(10_000).divmod(
-      new BN(binIds.length)
-    );
-    const loss = rem.isZero() ? new BN(0) : new BN(1);
+    const dist = Math.trunc(10_000 / binIds.length);
+    const rem = 10_000 % binIds.length;
+    const loss = rem === 0 ? 0 : 1;
 
     const distributions =
       binIds[0] < activeBin
         ? binIds.map((binId) => ({
             binId,
-            xAmountBpsOfTotal: new BN(0),
+            xAmountBpsOfTotal: 0,
             yAmountBpsOfTotal: dist,
           }))
         : binIds.map((binId) => ({
             binId,
             xAmountBpsOfTotal: dist,
-            yAmountBpsOfTotal: new BN(0),
+            yAmountBpsOfTotal: 0,
           }));
 
     // Add the loss to the left most bin
     if (binIds[0] < activeBin) {
-      distributions[0].yAmountBpsOfTotal.add(loss);
+      distributions[0].yAmountBpsOfTotal + loss;
     }
     // Add the loss to the right most bin
     else {
-      distributions[binIds.length - 1].xAmountBpsOfTotal.add(loss);
+      distributions[binIds.length - 1].xAmountBpsOfTotal + loss;
     }
 
     return distributions;
@@ -171,11 +169,11 @@ export function calculateSpotDistribution(
   const totalYBinCapacity = binYCount + 0.5;
   const totalXBinCapacity = binXCount + 0.5;
 
-  const yBinBps = new BN(10_000 / totalYBinCapacity);
-  const yActiveBinBps = new BN(10_000).sub(yBinBps.mul(new BN(binYCount)));
+  const yBinBps = Math.trunc(10_000 / totalYBinCapacity);
+  const yActiveBinBps = 10_000 - yBinBps * binYCount;
 
-  const xBinBps = new BN(10_000 / totalXBinCapacity);
-  const xActiveBinBps = new BN(10_000).sub(xBinBps.mul(new BN(binXCount)));
+  const xBinBps = Math.trunc(10_000 / totalXBinCapacity);
+  const xActiveBinBps = 10_000 - xBinBps * binXCount;
 
   return binIds.map((binId) => {
     const isYBin = binId < activeBin;
@@ -185,7 +183,7 @@ export function calculateSpotDistribution(
     if (isYBin) {
       return {
         binId,
-        xAmountBpsOfTotal: new BN(0),
+        xAmountBpsOfTotal: 0,
         yAmountBpsOfTotal: yBinBps,
       };
     }
@@ -194,7 +192,7 @@ export function calculateSpotDistribution(
       return {
         binId,
         xAmountBpsOfTotal: xBinBps,
-        yAmountBpsOfTotal: new BN(0),
+        yAmountBpsOfTotal: 0,
       };
     }
 
@@ -213,8 +211,8 @@ export function calculateBidAskDistribution(
   binIds: number[]
 ): {
   binId: number;
-  xAmountBpsOfTotal: BN;
-  yAmountBpsOfTotal: BN;
+  xAmountBpsOfTotal: number;
+  yAmountBpsOfTotal: number;
 }[] {
   const smallestBin = Math.min(...binIds);
   const largestBin = Math.max(...binIds);
@@ -231,11 +229,11 @@ export function calculateBidAskDistribution(
     const binDistributions = binIds.map((bid, idx) => ({
       binId: bid,
       xAmountBpsOfTotal: bpsAllocations[idx],
-      yAmountBpsOfTotal: new BN(0),
+      yAmountBpsOfTotal: 0,
     }));
     const idx = binDistributions.length - 1;
     binDistributions[idx].xAmountBpsOfTotal =
-      binDistributions[idx].xAmountBpsOfTotal.add(pLoss);
+      binDistributions[idx].xAmountBpsOfTotal + pLoss;
     return binDistributions;
   }
 
@@ -244,11 +242,11 @@ export function calculateBidAskDistribution(
     const { bpsAllocations, pLoss } = computeAllocationBps(allocations);
     const binDistributions = binIds.map((bid, idx) => ({
       binId: bid,
-      xAmountBpsOfTotal: new BN(0),
+      xAmountBpsOfTotal: 0,
       yAmountBpsOfTotal: bpsAllocations[idx],
     }));
     binDistributions[0].yAmountBpsOfTotal =
-      binDistributions[0].yAmountBpsOfTotal.add(pLoss);
+      binDistributions[0].yAmountBpsOfTotal + pLoss;
     return binDistributions;
   }
 
@@ -269,21 +267,23 @@ export function calculateBidAskDistribution(
   );
 
   // Normalize and convert to BPS
-  const [normXAllocations, normYAllocations] = allocations.reduce<[BN[], BN[]]>(
+  const [normXAllocations, normYAllocations] = allocations.reduce<
+    [number[], number[]]
+  >(
     ([xAllocations, yAllocations], allocation, idx) => {
       const binId = binIds[idx];
       if (binId > activeBin) {
-        const distX = new BN((allocation * 10000) / totalXAllocation);
+        const distX = Math.trunc((allocation * 10000) / totalXAllocation);
         xAllocations.push(distX);
       }
       if (binId < activeBin) {
-        const distY = new BN((allocation * 10000) / totalYAllocation);
+        const distY = Math.trunc((allocation * 10000) / totalYAllocation);
         yAllocations.push(distY);
       }
       if (binId == activeBin) {
         const half = allocation / 2;
-        const distX = new BN((half * 10000) / totalXAllocation);
-        const distY = new BN((half * 10000) / totalYAllocation);
+        const distX = Math.trunc((half * 10000) / totalXAllocation);
+        const distY = Math.trunc((half * 10000) / totalYAllocation);
         xAllocations.push(distX);
         yAllocations.push(distY);
       }
@@ -292,17 +292,11 @@ export function calculateBidAskDistribution(
     [[], []]
   );
 
-  const totalXNormAllocations = normXAllocations.reduce(
-    (acc, v) => acc.add(v),
-    new BN(0)
-  );
-  const totalYNormAllocations = normYAllocations.reduce(
-    (acc, v) => acc.add(v),
-    new BN(0)
-  );
+  const totalXNormAllocations = normXAllocations.reduce((acc, v) => acc + v, 0);
+  const totalYNormAllocations = normYAllocations.reduce((acc, v) => acc + v, 0);
 
-  const xPLoss = new BN(10000).sub(totalXNormAllocations);
-  const yPLoss = new BN(10000).sub(totalYNormAllocations);
+  const xPLoss = 10000 - totalXNormAllocations;
+  const yPLoss = 10000 - totalYNormAllocations;
 
   const distributions = binIds.map((binId) => {
     if (binId === activeBin) {
@@ -317,28 +311,28 @@ export function calculateBidAskDistribution(
       return {
         binId,
         xAmountBpsOfTotal: normXAllocations.shift(),
-        yAmountBpsOfTotal: new BN(0),
+        yAmountBpsOfTotal: 0,
       };
     }
 
     if (binId < activeBin) {
       return {
         binId,
-        xAmountBpsOfTotal: new BN(0),
+        xAmountBpsOfTotal: 0,
         yAmountBpsOfTotal: normYAllocations.shift(),
       };
     }
   });
 
-  if (!yPLoss.isZero()) {
+  if (yPLoss !== 0) {
     distributions[0].yAmountBpsOfTotal =
-      distributions[0].yAmountBpsOfTotal.add(yPLoss);
+      distributions[0].yAmountBpsOfTotal + yPLoss;
   }
 
-  if (!xPLoss.isZero()) {
+  if (xPLoss !== 0) {
     const last = distributions.length - 1;
     distributions[last].xAmountBpsOfTotal =
-      distributions[last].xAmountBpsOfTotal.add(xPLoss);
+      distributions[last].xAmountBpsOfTotal + xPLoss;
   }
 
   return distributions;
@@ -349,8 +343,8 @@ export function calculateNormalDistribution(
   binIds: number[]
 ): {
   binId: number;
-  xAmountBpsOfTotal: BN;
-  yAmountBpsOfTotal: BN;
+  xAmountBpsOfTotal: number;
+  yAmountBpsOfTotal: number;
 }[] {
   const smallestBin = Math.min(...binIds);
   const largestBin = Math.max(...binIds);
@@ -367,12 +361,12 @@ export function calculateNormalDistribution(
     const binDistributions = binIds.map((bid, idx) => ({
       binId: bid,
       xAmountBpsOfTotal: bpsAllocations[idx],
-      yAmountBpsOfTotal: new BN(0),
+      yAmountBpsOfTotal: 0,
     }));
     // When contains only X token, bin closest to active bin will be index 0.
     // Add back the precision loss
     binDistributions[0].xAmountBpsOfTotal =
-      binDistributions[0].xAmountBpsOfTotal.add(pLoss);
+      binDistributions[0].xAmountBpsOfTotal + pLoss;
     return binDistributions;
   }
 
@@ -381,14 +375,14 @@ export function calculateNormalDistribution(
     const { bpsAllocations, pLoss } = computeAllocationBps(allocations);
     const binDistributions = binIds.map((bid, idx) => ({
       binId: bid,
-      xAmountBpsOfTotal: new BN(0),
+      xAmountBpsOfTotal: 0,
       yAmountBpsOfTotal: bpsAllocations[idx],
     }));
     // When contains only Y token, bin closest to active bin will be last index.
     // Add back the precision loss
     const idx = binDistributions.length - 1;
     binDistributions[idx].yAmountBpsOfTotal =
-      binDistributions[idx].yAmountBpsOfTotal.add(pLoss);
+      binDistributions[idx].yAmountBpsOfTotal + pLoss;
     return binDistributions;
   }
 
@@ -416,11 +410,11 @@ export function calculateNormalDistribution(
     ([xAllocations, yAllocations], allocation, idx) => {
       const binId = binIds[idx];
       if (binId > activeBin) {
-        const distX = new BN((allocation * 10000) / totalXAllocation);
+        const distX = Math.trunc((allocation * 10000) / totalXAllocation);
         xAllocations.push(distX);
       }
       if (binId < activeBin) {
-        const distY = new BN((allocation * 10000) / totalYAllocation);
+        const distY = Math.trunc((allocation * 10000) / totalYAllocation);
         yAllocations.push(distY);
       }
       return [xAllocations, yAllocations];
@@ -429,12 +423,12 @@ export function calculateNormalDistribution(
   );
 
   const normXActiveBinAllocation = normXAllocations.reduce(
-    (maxBps, bps) => maxBps.sub(bps),
-    new BN(10_000)
+    (maxBps, bps) => maxBps - bps,
+    10_000
   );
   const normYActiveBinAllocation = normYAllocations.reduce(
-    (maxBps, bps) => maxBps.sub(bps),
-    new BN(10_000)
+    (maxBps, bps) => maxBps - bps,
+    10_000
   );
 
   return binIds.map((binId) => {
@@ -450,14 +444,14 @@ export function calculateNormalDistribution(
       return {
         binId,
         xAmountBpsOfTotal: normXAllocations.shift(),
-        yAmountBpsOfTotal: new BN(0),
+        yAmountBpsOfTotal: 0,
       };
     }
 
     if (binId < activeBin) {
       return {
         binId,
-        xAmountBpsOfTotal: new BN(0),
+        xAmountBpsOfTotal: 0,
         yAmountBpsOfTotal: normYAllocations.shift(),
       };
     }
@@ -478,14 +472,14 @@ export function calculateNormalDistribution(
  */
 
 export function fromWeightDistributionToAmountOneSide(
-  amount: BN,
+  amount: bigint,
   distributions: { binId: number; weight: number }[],
   binStep: number,
   activeId: number,
   depositForY: boolean,
-  mint: Mint,
+  mint: Account<Mint>,
   clock: Clock
-): { binId: number; amount: BN }[] {
+): { binId: number; amount: bigint }[] {
   if (depositForY) {
     return toAmountBidSide(activeId, amount, distributions, mint, clock);
   } else {
@@ -516,17 +510,17 @@ export function fromWeightDistributionToAmountOneSide(
  * @returns An array of objects containing binId, amountX, and amountY for each bin.
  */
 export function fromWeightDistributionToAmount(
-  amountX: BN,
-  amountY: BN,
+  amountX: bigint,
+  amountY: bigint,
   distributions: { binId: number; weight: number }[],
   binStep: number,
   activeId: number,
-  amountXInActiveBin: BN,
-  amountYInActiveBin: BN,
-  mintX: Mint,
-  mintY: Mint,
+  amountXInActiveBin: bigint,
+  amountYInActiveBin: bigint,
+  mintX: Account<Mint>,
+  mintY: Account<Mint>,
   clock: Clock
-): { binId: number; amountX: BN; amountY: BN }[] {
+): { binId: number; amountX: bigint; amountY: bigint }[] {
   // sort distribution
   var distributions = distributions.sort((n1, n2) => {
     return n1.binId - n2.binId;
@@ -548,8 +542,8 @@ export function fromWeightDistributionToAmount(
     return amounts.map((bin) => {
       return {
         binId: bin.binId,
-        amountX: new BN(0),
-        amountY: new BN(bin.amount.toString()),
+        amountX: 0n,
+        amountY: bin.amount,
       };
     });
   }
@@ -567,8 +561,8 @@ export function fromWeightDistributionToAmount(
     return amounts.map((bin) => {
       return {
         binId: bin.binId,
-        amountX: new BN(bin.amount.toString()),
-        amountY: new BN(0),
+        amountX: bin.amount,
+        amountY: 0n,
       };
     });
   }

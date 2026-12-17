@@ -1,110 +1,137 @@
-import { GetProgramAccountsFilter, PublicKey } from "@solana/web3.js";
-import { bs58 } from "@coral-xyz/anchor/dist/cjs/utils/bytes";
-import BN from "bn.js";
+import {
+  getBase58Decoder,
+  getU16Encoder,
+  getU8Encoder,
+  type Address,
+  type Base58EncodedBytes,
+  type GetProgramAccountsMemcmpFilter,
+} from "@solana/kit";
 import { getAccountDiscriminator } from ".";
 
+const base58Decoder = getBase58Decoder();
+
 export const presetParameter2BinStepFilter = (
-  binStep: BN,
-): GetProgramAccountsFilter => {
+  binStep: number,
+): GetProgramAccountsMemcmpFilter => {
   return {
     memcmp: {
-      bytes: bs58.encode(binStep.toArrayLike(Buffer, "le", 2)),
-      offset: 8,
+      bytes: base58Decoder.decode(
+        getU16Encoder().encode(binStep),
+      ) as Base58EncodedBytes,
+      encoding: "base58",
+      offset: 8n,
     },
   };
 };
 
 export const presetParameter2BaseFactorFilter = (
-  baseFactor: BN,
-): GetProgramAccountsFilter => {
+  baseFactor: number,
+): GetProgramAccountsMemcmpFilter => {
   return {
     memcmp: {
-      bytes: bs58.encode(baseFactor.toArrayLike(Buffer, "le", 2)),
-      offset: 8 + 2,
+      bytes: base58Decoder.decode(
+        getU16Encoder().encode(baseFactor),
+      ) as Base58EncodedBytes,
+      encoding: "base58",
+      offset: 8n + 2n,
     },
   };
 };
 
 export const presetParameter2BaseFeePowerFactor = (
-  baseFeePowerFactor: BN,
-): GetProgramAccountsFilter => {
+  baseFeePowerFactor: number,
+): GetProgramAccountsMemcmpFilter => {
   return {
     memcmp: {
-      bytes: bs58.encode(baseFeePowerFactor.toArrayLike(Buffer, "le", 1)),
-      offset: 8 + 22,
+      bytes: base58Decoder.decode(
+        getU8Encoder().encode(baseFeePowerFactor),
+      ) as Base58EncodedBytes,
+      encoding: "base58",
+      offset: 8n + 22n,
     },
   };
 };
 
 export const binArrayLbPairFilter = (
-  lbPair: PublicKey,
-): GetProgramAccountsFilter => {
+  lbPair: Address,
+): GetProgramAccountsMemcmpFilter => {
   return {
     memcmp: {
-      bytes: lbPair.toBase58(),
-      offset: 8 + 16,
+      bytes: lbPair,
+      encoding: "base58",
+      offset: 8n + 16n,
     },
   };
 };
 
 export const positionOwnerFilter = (
-  owner: PublicKey,
-): GetProgramAccountsFilter => {
+  owner: Address,
+): GetProgramAccountsMemcmpFilter => {
   return {
     memcmp: {
-      bytes: owner.toBase58(),
-      offset: 8 + 32,
+      bytes: owner,
+      encoding: "base58",
+      offset: 8n + 32n,
     },
   };
 };
 
 export const positionLbPairFilter = (
-  lbPair: PublicKey,
-): GetProgramAccountsFilter => {
+  lbPair: Address,
+): GetProgramAccountsMemcmpFilter => {
   return {
     memcmp: {
-      bytes: bs58.encode(lbPair.toBuffer()),
-      offset: 8,
+      bytes: lbPair,
+      encoding: "base58",
+      offset: 8n,
     },
   };
 };
 
-export const positionV2Filter = (): GetProgramAccountsFilter => {
+export const positionV2Filter = (): GetProgramAccountsMemcmpFilter => {
   return {
     memcmp: {
-      bytes: bs58.encode(Buffer.from(getAccountDiscriminator("positionV2"))),
-      offset: 0,
+      bytes: base58Decoder.decode(
+        getAccountDiscriminator("positionV2"),
+      ) as Base58EncodedBytes,
+      encoding: "base58",
+      offset: 0n,
     },
   };
 };
 
-export const limitOrderFilter = (): GetProgramAccountsFilter => {
+export const limitOrderFilter = (): GetProgramAccountsMemcmpFilter => {
   return {
     memcmp: {
-      bytes: bs58.encode(Buffer.from(getAccountDiscriminator("limitOrder"))),
-      offset: 0,
+      bytes: base58Decoder.decode(
+        getAccountDiscriminator("limitOrder"),
+      ) as Base58EncodedBytes,
+      encoding: "base58",
+      offset: 0n,
     },
   };
 };
 
 export const limitOrderOwnerFilter = (
-  owner: PublicKey,
-): GetProgramAccountsFilter => {
+  owner: Address,
+): GetProgramAccountsMemcmpFilter => {
   return {
     memcmp: {
-      bytes: owner.toBase58(),
-      offset: 8 + 32,
+      bytes: owner,
+      encoding: "base58",
+      offset: 8n + 32n,
     },
   };
 };
 
 export const limitOrderLbPairFilter = (
-  lbPair: PublicKey,
-): GetProgramAccountsFilter => {
+  lbPair: Address,
+): GetProgramAccountsMemcmpFilter => {
   return {
     memcmp: {
-      bytes: lbPair.toBase58(),
-      offset: 8,
+      bytes: lbPair,
+      encoding: "base58",
+      offset: 8n,
     },
   };
 };

@@ -1,12 +1,19 @@
-import { LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
-import { BN } from "@coral-xyz/anchor";
+import { address } from "@solana/kit";
 import IDL from "../idl/idl.json";
 import Decimal from "decimal.js";
 
+export const DEFAULT_ADDRESS = address("11111111111111111111111111111111");
+
+export const NATIVE_MINT = address(
+  "So11111111111111111111111111111111111111112",
+);
+
+export const LAMPORTS_PER_SOL = 1_000_000_000;
+
 export const LBCLMM_PROGRAM_IDS = {
-  devnet: "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo",
-  localhost: "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo",
-  "mainnet-beta": "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo",
+  devnet: address("LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo"),
+  localhost: address("LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo"),
+  "mainnet-beta": address("LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo"),
 };
 
 export const ALT_ADDRESS = {
@@ -28,10 +35,10 @@ export enum Network {
 
 export const BASIS_POINT_MAX = 10000;
 export const SCALE_OFFSET = 64;
-export const SCALE = new BN(1).shln(SCALE_OFFSET);
+export const SCALE = 1n << BigInt(SCALE_OFFSET);
 
-export const FEE_PRECISION = new BN(1_000_000_000);
-export const MAX_FEE_RATE = new BN(100_000_000);
+export const FEE_PRECISION = 1_000_000_000n;
+export const MAX_FEE_RATE = 100_000_000n;
 
 // Bin array version 3 is release_0.11.0 which support limit order.
 export const BIN_ARRAY_DEFAULT_VERSION = 3;
@@ -45,44 +52,44 @@ export const TOKEN_ACCOUNT_FEE = 0.00148844;
 export const POOL_FEE = 0.00524256;
 export const BIN_ARRAY_BITMAP_FEE = 0.00861568;
 
-export const BIN_ARRAY_FEE_BN = new BN(
-  new Decimal(BIN_ARRAY_FEE).mul(LAMPORTS_PER_SOL).toString(),
+export const BIN_ARRAY_FEE_BN = BigInt(
+  new Decimal(BIN_ARRAY_FEE).mul(LAMPORTS_PER_SOL).toFixed(),
 );
-export const POSITION_FEE_BN = new BN(
-  new Decimal(POSITION_FEE).mul(LAMPORTS_PER_SOL).toString(),
+export const POSITION_FEE_BN = BigInt(
+  new Decimal(POSITION_FEE).mul(LAMPORTS_PER_SOL).toFixed(),
 );
-export const TOKEN_ACCOUNT_FEE_BN = new BN(
-  new Decimal(TOKEN_ACCOUNT_FEE).mul(LAMPORTS_PER_SOL).toString(),
+export const TOKEN_ACCOUNT_FEE_BN = BigInt(
+  new Decimal(TOKEN_ACCOUNT_FEE).mul(LAMPORTS_PER_SOL).toFixed(),
 );
-export const POOL_FEE_BN = new BN(
-  new Decimal(POOL_FEE).mul(LAMPORTS_PER_SOL).toString(),
+export const POOL_FEE_BN = BigInt(
+  new Decimal(POOL_FEE).mul(LAMPORTS_PER_SOL).toFixed(),
 );
-export const BIN_ARRAY_BITMAP_FEE_BN = new BN(
-  new Decimal(BIN_ARRAY_BITMAP_FEE).mul(LAMPORTS_PER_SOL).toString(),
+export const BIN_ARRAY_BITMAP_FEE_BN = BigInt(
+  new Decimal(BIN_ARRAY_BITMAP_FEE).mul(LAMPORTS_PER_SOL).toFixed(),
 );
 
 const CONSTANTS = Object.entries(IDL.constants);
 
-export const MAX_BIN_ARRAY_SIZE = new BN(
+export const MAX_BIN_ARRAY_SIZE = BigInt(
   CONSTANTS.find(([_, v]) => v.name == "MAX_BIN_PER_ARRAY")?.[1].value ?? 0,
 );
-export const DEFAULT_BIN_PER_POSITION = new BN(
+export const DEFAULT_BIN_PER_POSITION = BigInt(
   CONSTANTS.find(([_, v]) => v.name == "DEFAULT_BIN_PER_POSITION")?.[1].value ??
     0,
 );
-export const BIN_ARRAY_BITMAP_SIZE = new BN(
+export const BIN_ARRAY_BITMAP_SIZE = BigInt(
   CONSTANTS.find(([_, v]) => v.name == "BIN_ARRAY_BITMAP_SIZE")?.[1].value ?? 0,
 );
-export const EXTENSION_BINARRAY_BITMAP_SIZE = new BN(
+export const EXTENSION_BINARRAY_BITMAP_SIZE = BigInt(
   CONSTANTS.find(([_, v]) => v.name == "EXTENSION_BINARRAY_BITMAP_SIZE")?.[1]
     .value ?? 0,
 );
 
-export const POSITION_MAX_LENGTH = new BN(
+export const POSITION_MAX_LENGTH = BigInt(
   CONSTANTS.find(([_, v]) => v.name == "POSITION_MAX_LENGTH")?.[1].value ?? 0,
 );
 
-export const MAX_RESIZE_LENGTH = new BN(
+export const MAX_RESIZE_LENGTH = BigInt(
   CONSTANTS.find(([_, v]) => v.name == "MAX_RESIZE_LENGTH")?.[1].value ?? 0,
 );
 
@@ -90,7 +97,7 @@ export const MAX_BIN_ID_PER_BIN_STEP = Number(
   CONSTANTS.find(([_, v]) => v.name == "MAX_BIN_ID_PER_BIN_STEP")?.[1].value ?? 0,
 );
 
-export const SIMULATION_USER = new PublicKey(
+export const SIMULATION_USER = address(
   "HrY9qR5TiB2xPzzvbBu5KrBorMfYGQXh9osXydz4jy9s",
 );
 
@@ -102,27 +109,25 @@ export const MAX_BIN_LENGTH_ALLOWED_IN_ONE_TX = 26;
 
 export const MAX_ACTIVE_BIN_SLIPPAGE = 3;
 
-export const ILM_BASE = new PublicKey(
-  "MFGQxwAmB91SwuYX36okv2Qmdc9aMuHTwWGUrp4AtB1",
-);
+export const ILM_BASE = address("MFGQxwAmB91SwuYX36okv2Qmdc9aMuHTwWGUrp4AtB1");
 
 export const MAX_EXTRA_BIN_ARRAYS = 3;
-export const U64_MAX = new BN("18446744073709551615");
+export const U64_MAX = 18446744073709551615n;
 
-export const MAX_BINS_PER_POSITION = new BN(
+export const MAX_BINS_PER_POSITION = BigInt(
   CONSTANTS.find(([_, v]) => v.name == "POSITION_MAX_LENGTH")?.[1].value ?? 0,
 );
 
-export const MAX_BIN_PER_LIMIT_ORDER = new BN(
+export const MAX_BIN_PER_LIMIT_ORDER = BigInt(
   CONSTANTS.find(([_, v]) => v.name == "MAX_BIN_PER_LIMIT_ORDER")?.[1].value ??
     0,
 );
 
-export const LIMIT_ORDER_FEE_SHARE = new BN(
+export const LIMIT_ORDER_FEE_SHARE = Number(
   CONSTANTS.find(([_, v]) => v.name == "LIMIT_ORDER_FEE_SHARE")?.[1].value ?? 0,
 );
 
-export const MINIMUM_LIQUIDITY = new BN(
+export const MINIMUM_LIQUIDITY = BigInt(
   CONSTANTS.find(([_, v]) => v.name == "MINIMUM_LIQUIDITY")?.[1].value ?? 0,
 );
 

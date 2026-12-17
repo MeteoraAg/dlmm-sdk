@@ -1,4 +1,3 @@
-import BN from "bn.js";
 import {
   capBps,
   MAX_BPS,
@@ -17,13 +16,13 @@ import {
 
 export class BalancedStrategyBuilder implements RebalanceStrategyBuilder {
   constructor(
-    public activeId: BN,
-    public binStep: BN,
+    public activeId: number,
+    public binStep: number,
     public positionData: PositionData,
-    public topUpAmountX: BN,
-    public topUpAmountY: BN,
-    public xWithdrawBps: BN,
-    public yWithdrawBps: BN,
+    public topUpAmountX: bigint,
+    public topUpAmountY: bigint,
+    public xWithdrawBps: number,
+    public yWithdrawBps: number,
     public strategy: StrategyType,
     public favorXIfImbalance: boolean = false,
     public favorXInActiveBin: boolean = false
@@ -34,21 +33,19 @@ export class BalancedStrategyBuilder implements RebalanceStrategyBuilder {
     const xWithdrawBps = capBps(this.xWithdrawBps);
     const yWithdrawBps = capBps(this.yWithdrawBps);
 
-    let totalXAmountOut = new BN(this.positionData.totalXAmount);
-    let totalYAmountOut = new BN(this.positionData.totalYAmount);
+    let totalXAmountOut = BigInt(this.positionData.totalXAmount);
+    let totalYAmountOut = BigInt(this.positionData.totalYAmount);
 
-    totalXAmountOut = totalXAmountOut.add(new BN(this.positionData.feeX));
-    totalYAmountOut = totalYAmountOut.add(new BN(this.positionData.feeY));
+    totalXAmountOut = totalXAmountOut + BigInt(this.positionData.feeX);
+    totalYAmountOut = totalYAmountOut + BigInt(this.positionData.feeY);
 
-    const redepositAmountX = totalXAmountOut
-      .mul(MAX_BPS.sub(xWithdrawBps))
-      .div(MAX_BPS);
-    const redepositAmountY = totalYAmountOut
-      .mul(MAX_BPS.sub(yWithdrawBps))
-      .div(MAX_BPS);
+    const redepositAmountX =
+      (totalXAmountOut * BigInt(MAX_BPS - xWithdrawBps)) / BigInt(MAX_BPS);
+    const redepositAmountY =
+      (totalYAmountOut * BigInt(MAX_BPS - yWithdrawBps)) / BigInt(MAX_BPS);
 
-    const depositAmountX = this.topUpAmountX.add(redepositAmountX);
-    const depositAmountY = this.topUpAmountY.add(redepositAmountY);
+    const depositAmountX = this.topUpAmountX + redepositAmountX;
+    const depositAmountY = this.topUpAmountY + redepositAmountY;
 
     const width =
       this.positionData.upperBinId - this.positionData.lowerBinId + 1;
@@ -68,8 +65,8 @@ export class BalancedStrategyBuilder implements RebalanceStrategyBuilder {
       }
     }
 
-    const minDeltaId = new BN(binPerBid).neg();
-    const maxDeltaId = new BN(binPerAsk);
+    const minDeltaId = -binPerBid;
+    const maxDeltaId = binPerAsk;
 
     const strategyParameters = buildLiquidityStrategyParameters(
       depositAmountX,
@@ -93,8 +90,8 @@ export class BalancedStrategyBuilder implements RebalanceStrategyBuilder {
     };
 
     const withdrawParam: RebalanceWithWithdraw = {
-      minBinId: new BN(this.positionData.lowerBinId),
-      maxBinId: new BN(this.positionData.upperBinId),
+      minBinId: this.positionData.lowerBinId,
+      maxBinId: this.positionData.upperBinId,
       bps: MAX_BPS,
     };
 

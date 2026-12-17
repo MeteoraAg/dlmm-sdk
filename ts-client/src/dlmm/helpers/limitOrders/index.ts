@@ -1,5 +1,5 @@
-import { Program } from "@coral-xyz/anchor";
-import { LbClmm } from "../../idl/idl";
+import type { ReadonlyUint8Array } from "@solana/kit";
+import { getLimitOrderBinDataDecoder } from "../../../generated";
 import {
   LIMIT_ORDER_BIN_DATA_SIZE,
   LimitOrder,
@@ -10,19 +10,14 @@ export * from "./wrapper";
 
 export function decodeLimitOrderBinData(
   limitOrder: LimitOrder,
-  program: Program<LbClmm>,
-  bytes: Buffer,
+  bytes: ReadonlyUint8Array,
 ): LimitOrderBinData[] {
   const limitOrderBinData: LimitOrderBinData[] = [];
 
   for (let i = 0; i < limitOrder.binCount; i++) {
     const offset = i * LIMIT_ORDER_BIN_DATA_SIZE;
     const data = bytes.subarray(offset, offset + LIMIT_ORDER_BIN_DATA_SIZE);
-    const decodedLimitOrderBinData = program.coder.types.decode(
-      // TODO: Find a type safe way
-      "limitOrderBinData",
-      data,
-    ) as LimitOrderBinData;
+    const decodedLimitOrderBinData = getLimitOrderBinDataDecoder().decode(data);
 
     limitOrderBinData.push(decodedLimitOrderBinData);
   }
