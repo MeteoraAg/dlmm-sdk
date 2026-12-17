@@ -135,8 +135,7 @@ export function calculateSpotDistribution(
 ): { binId: number; xAmountBpsOfTotal: number; yAmountBpsOfTotal: number }[] {
   if (!binIds.includes(activeBin)) {
     const dist = Math.trunc(10_000 / binIds.length);
-    const rem = 10_000 % binIds.length;
-    const loss = rem === 0 ? 0 : 1;
+    const loss = 10_000 % binIds.length;
 
     const distributions =
       binIds[0] < activeBin
@@ -153,11 +152,11 @@ export function calculateSpotDistribution(
 
     // Add the loss to the left most bin
     if (binIds[0] < activeBin) {
-      distributions[0].yAmountBpsOfTotal + loss;
+      distributions[0].yAmountBpsOfTotal += loss;
     }
     // Add the loss to the right most bin
     else {
-      distributions[binIds.length - 1].xAmountBpsOfTotal + loss;
+      distributions[binIds.length - 1].xAmountBpsOfTotal += loss;
     }
 
     return distributions;

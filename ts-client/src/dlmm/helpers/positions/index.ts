@@ -245,7 +245,7 @@ export function calculatePositionSize(binCount: number) {
     binCount > Number(DEFAULT_BIN_PER_POSITION)
       ? binCount - Number(DEFAULT_BIN_PER_POSITION)
       : 0;
-  return POSITION_MIN_SIZE + extraBinCount * POSITION_BIN_DATA_SIZE;
+  return 8 + POSITION_MIN_SIZE + extraBinCount * POSITION_BIN_DATA_SIZE;
 }
 
 /**
@@ -288,7 +288,8 @@ export async function getPositionExpandRentExemption(
     return 0n;
   } else {
     const binCountInExpandedBytes =
-      positionWidthAfterExpand - Number(DEFAULT_BIN_PER_POSITION);
+      positionWidthAfterExpand -
+      Math.max(currentPositionWidth, Number(DEFAULT_BIN_PER_POSITION));
     const expandSize = binCountInExpandedBytes * POSITION_BIN_DATA_SIZE;
     const [minimumLamports, rentExemptionLamports] = await Promise.all([
       rpc.getMinimumBalanceForRentExemption(0n).send(),

@@ -1559,7 +1559,7 @@ export class DLMM {
     const positionAccounts = await chunkedGetProgramAccounts(
       this.rpc,
       this.programAddress,
-      [positionLbPairFilter(this.pubkey)],
+      [positionV2Filter(), positionLbPairFilter(this.pubkey)],
       getPositionsOpt?.chunkSize,
       getPositionsOpt?.onChunkFetched,
       getPositionsOpt?.isParallelExecution,
@@ -1620,10 +1620,10 @@ export class DLMM {
     for (let i = 0; i < binArraysAccInfo.length; i++) {
       const binArrayPubkey = binArrayPubkeyArrayV2[i];
       const binArrayAccBufferV2 = binArraysAccInfo[i];
-      if (!binArrayAccBufferV2.exists)
-        throw new Error(`Bin Array account ${binArrayPubkey} not found`);
-      const binArrayAccInfo = decodeBinArray(binArrayAccBufferV2).data;
-      positionBinArraysMapV2.set(binArrayPubkey, binArrayAccInfo);
+      if (binArrayAccBufferV2.exists) {
+        const binArrayAccInfo = decodeBinArray(binArrayAccBufferV2).data;
+        positionBinArraysMapV2.set(binArrayPubkey, binArrayAccInfo);
+      }
     }
 
     const positionsLockInfo = await Promise.all(
@@ -1635,8 +1635,8 @@ export class DLMM {
           position,
           this.tokenX.mint,
           this.tokenY.mint,
-          this.rewards[0].mint,
-          this.rewards[1].mint,
+          this.rewards[0]?.mint,
+          this.rewards[1]?.mint,
           positionBinArraysMapV2,
         );
 
@@ -1644,8 +1644,8 @@ export class DLMM {
           positionAddress: position.address(),
           owner: position.owner(),
           lockReleasePoint: Number(position.lockReleasePoint()),
-          tokenXAmount: positionData.totalXAmount,
-          tokenYAmount: positionData.totalYAmount,
+          tokenXAmount: positionData?.totalXAmount ?? "0",
+          tokenYAmount: positionData?.totalYAmount ?? "0",
         };
       }),
     );
@@ -3032,6 +3032,8 @@ export class DLMM {
     if (!lbPairAccInfo.exists)
       throw new Error(`LB Pair account ${this.pubkey} not found`);
 
+    const lbPair = decodeLbPair(lbPairAccInfo).data;
+
     const clock: Clock = ClockLayout.decode(existingAccount(clockAccInfo).data);
 
     const userPositions = await Promise.all(
@@ -3040,7 +3042,7 @@ export class DLMM {
           publicKey: position.address(),
           positionData: await DLMM.processPosition(
             this.programAddress,
-            this.lbPair,
+            lbPair,
             clock,
             position,
             this.tokenX.mint,
@@ -3116,9 +3118,9 @@ export class DLMM {
 
     let positionReallocCost = 0;
 
-    let lastUpperBinId = minBinId;
+    let nextLowerBinId = minBinId;
     for (let i = 0; i < positionCount; i++) {
-      const lowerBinId = lastUpperBinId;
+      const lowerBinId = nextLowerBinId;
       const upperBinId = Math.min(
         maxBinId,
         lowerBinId + Number(DEFAULT_BIN_PER_POSITION) - 1,
@@ -3126,7 +3128,7 @@ export class DLMM {
 
       const maxUpperBinId = Math.min(
         maxBinId,
-        upperBinId + Number(MAX_BINS_PER_POSITION) - 1,
+        lowerBinId + Number(MAX_BINS_PER_POSITION) - 1,
       );
 
       const binToExpand = maxUpperBinId - upperBinId;
@@ -3137,7 +3139,7 @@ export class DLMM {
       );
 
       positionReallocCost += positionExtendCost.toNumber();
-      lastUpperBinId = upperBinId;
+      nextLowerBinId = maxUpperBinId + 1;
     }
 
     const lowerBinArrayIndex = binIdToBinArrayIndex(minBinId);
@@ -3331,12 +3333,14 @@ export class DLMM {
       this.programAddress,
     );
 
-    const [clockAccInfo, ...binArrayAccountsInfo] =
+    const [lbPairAccInfo, clockAccInfo, ...binArrayAccountsInfo] =
       await chunkedGetMultipleAccountInfos(this.rpc, [
+        this.pubkey,
         SYSVAR_CLOCK_ADDRESS,
         ...binArrayKeys,
       ]);
 
+    const lbPair = decodeLbPair(existingAccount(lbPairAccInfo)).data;
     const clock: Clock = ClockLayout.decode(existingAccount(clockAccInfo).data);
 
     const binArrayMap = new Map<String, BinArray>();
@@ -3354,7 +3358,7 @@ export class DLMM {
       publicKey: positionPubKey,
       positionData: await DLMM.processPosition(
         this.programAddress,
-        this.lbPair,
+        lbPair,
         clock,
         position,
         this.tokenX.mint,
@@ -4412,6 +4416,7 @@ export class DLMM {
 
     const chunkedBinRange = chunkBinRange(fromBinId, toBinId, binPerChunk);
     const groupedInstructions: Instruction[][] = [];
+    const remainingXYAmountDistribution = [...xYAmountDistribution];
 
     for (const { lowerBinId, upperBinId } of chunkedBinRange) {
       const binArrayAccountsMeta = await getBinArrayAccountMetasCoverage(
@@ -4441,7 +4446,7 @@ export class DLMM {
         this.getPotentialToken2022IxDataAndAccounts(ActionType.Liquidity);
 
       const binCount = upperBinId - lowerBinId + 1;
-      const chunkedXYAmountDistribution = xYAmountDistribution.splice(
+      const chunkedXYAmountDistribution = remainingXYAmountDistribution.splice(
         0,
         binCount,
       );
@@ -4920,8 +4925,7 @@ export class DLMM {
       toBinId = upperActiveBinId;
     }
 
-    const walletToReceiveFee =
-      feeOwner === DEFAULT_ADDRESS ? user.address : feeOwner;
+    const walletToReceiveFee = feeOwner === DEFAULT_ADDRESS ? owner : feeOwner;
 
     const [[userTokenX], [userTokenY], [feeOwnerTokenX], [feeOwnerTokenY]] =
       await Promise.all([
@@ -5043,7 +5047,7 @@ export class DLMM {
 
           const [userRewardAccount] = await findAssociatedTokenPda({
             mint: rewardInfo.mint,
-            owner: user.address,
+            owner,
             tokenProgram: this.rewards[i].owner,
           });
 
@@ -5051,7 +5055,7 @@ export class DLMM {
             getCreateAssociatedTokenIdempotentInstruction({
               payer: user,
               ata: userRewardAccount,
-              owner: user.address,
+              owner,
               mint: rewardInfo.mint,
               tokenProgram: this.rewards[i].owner,
             });
@@ -5109,7 +5113,9 @@ export class DLMM {
 
       if (
         [this.tokenX.publicKey, this.tokenY.publicKey].includes(NATIVE_MINT) &&
-        (!skipUnwrapSOL || !this.opt?.skipSolWrappingOperation)
+        user.address === owner &&
+        !skipUnwrapSOL &&
+        !this.opt?.skipSolWrappingOperation
       ) {
         const closeWrappedSOLIx = await unwrapSOLInstruction(user);
         closeWrappedSOLIx && postInstructions.push(closeWrappedSOLIx);
@@ -6562,6 +6568,7 @@ export class DLMM {
               { programAddress: this.programAddress },
             ),
           );
+          appendedInitBinArrayIx.add(pubkey);
         }
       }
 
@@ -7664,7 +7671,7 @@ export class DLMM {
 
     // 1. Cap if it exceeds the max position length
     if (newWidth > Number(POSITION_MAX_LENGTH)) {
-      length = newWidth - Number(POSITION_MAX_LENGTH);
+      length = Number(POSITION_MAX_LENGTH) - positionState.width();
     }
 
     const groupedIxs = await this.increasePositionLengthIxs(
@@ -9543,6 +9550,7 @@ export class DLMM {
       const postInstructions: Array<Instruction> = [];
       if (
         [this.tokenX.publicKey, this.tokenY.publicKey].includes(NATIVE_MINT) &&
+        walletToReceiveFee === owner.address &&
         !this.opt?.skipSolWrappingOperation
       ) {
         const closeWrappedSOLIx = await unwrapSOLInstruction(owner);

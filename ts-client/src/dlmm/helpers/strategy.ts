@@ -167,6 +167,7 @@ function toWeightBidAsk(
  * @param mintX The mint info of X token. Get from DLMM instance.
  * @param mintY The mint info of Y token. Get from DLMM instance.
  * @param clock The clock info. Get from DLMM instance.
+ * @param singleSidedX Whether the strategy parameters favour the ask side. Must match the value passed to `toStrategyParameters`.
  * @returns The distribution of liquidity.
  */
 export function toAmountsBothSideByStrategy(
@@ -181,13 +182,14 @@ export function toAmountsBothSideByStrategy(
   strategyType: StrategyType,
   mintX: Account<Mint>,
   mintY: Account<Mint>,
-  clock: Clock
+  clock: Clock,
+  singleSidedX = false
 ): {
   binId: number;
   amountX: bigint;
   amountY: bigint;
 }[] {
-  const isSingleSideX = amountY === 0n;
+  const isSingleSideX = singleSidedX;
   switch (strategyType) {
     case StrategyType.Spot: {
       if (activeId < minBinId || activeId > maxBinId) {
