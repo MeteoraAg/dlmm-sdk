@@ -1,83 +1,84 @@
 import {
-  createAssociatedTokenAccountIdempotent,
-  createAssociatedTokenAccountIdempotentInstruction,
-  createMint,
-  getAssociatedTokenAddressSync,
-  mintTo,
-  NATIVE_MINT,
-} from "@solana/spl-token";
+  fetchEncodedAccount,
+  generateKeyPairSigner,
+  lamports,
+  type Address,
+  type KeyPairSigner,
+} from "@solana/kit";
 import {
-  Connection,
-  Keypair,
-  PublicKey,
-  sendAndConfirmTransaction,
-  Transaction,
-} from "@solana/web3.js";
-import { BN } from "bn.js";
-import fs from "fs";
+  findAssociatedTokenPda,
+  getCreateAssociatedTokenIdempotentInstruction,
+  TOKEN_PROGRAM_ADDRESS,
+} from "@solana-program/token-2022";
+import type { LiteSVM } from "litesvm";
 import { DLMM } from "../dlmm";
-import { ConcreteFunctionType, LBCLMM_PROGRAM_IDS } from "../dlmm/constants";
+import {
+  ConcreteFunctionType,
+  LBCLMM_PROGRAM_IDS,
+  NATIVE_MINT,
+} from "../dlmm/constants";
 import { deriveCustomizablePermissionlessLbPair } from "../dlmm/helpers";
 import { StrategyType } from "../dlmm/types";
 import { swap } from "./helper";
+import {
+  advanceTimeBy,
+  createMint,
+  createSvmRpc,
+  getOrCreateAssociatedTokenAccount,
+  initializeSVM,
+  mintTo,
+  sendTransaction,
+} from "./helpers";
 
-const connection = new Connection("http://127.0.0.1:8899", "confirmed");
+let svm: LiteSVM;
+let rpc: ReturnType<typeof createSvmRpc>;
 
-const adminKeypairBuffer = fs.readFileSync(
-  "../keys/localnet/admin-bossj3JvwiNK7pvjr149DqdtJxf2gdygbcmEPTkb2F1.json",
-  "utf-8",
-);
-const adminKeypair = Keypair.fromSecretKey(
-  new Uint8Array(JSON.parse(adminKeypairBuffer)),
-);
-const programId = new PublicKey(LBCLMM_PROGRAM_IDS["localhost"]);
+const programAddress = LBCLMM_PROGRAM_IDS["localhost"];
 
 async function createMintAndPair(
-  mintA: Keypair | PublicKey,
-  mintB: Keypair | PublicKey,
-  keypair: Keypair,
+  mintA: KeyPairSigner | Address,
+  mintB: KeyPairSigner | Address,
+  keypair: KeyPairSigner,
 ) {
+  const mintAAddress = typeof mintA === "string" ? mintA : mintA.address;
+  const mintBAddress = typeof mintB === "string" ? mintB : mintB.address;
+
   for (const mint of [mintA, mintB]) {
-    if (mint instanceof Keypair) {
-      await createMint(connection, keypair, keypair.publicKey, null, 9, mint);
+    if (typeof mint !== "string") {
+      await createMint(svm, keypair, 9, mint);
 
-      const userToken = getAssociatedTokenAddressSync(
-        mint.publicKey,
-        keypair.publicKey,
-      );
-
-      await createAssociatedTokenAccountIdempotent(
-        connection,
+      await getOrCreateAssociatedTokenAccount(
+        svm,
         keypair,
-        mint.publicKey,
-        keypair.publicKey,
+        mint.address,
+        keypair.address,
       );
 
       await mintTo(
-        connection,
+        svm,
         keypair,
-        mint.publicKey,
-        userToken,
+        mint.address,
         keypair,
+        keypair.address,
         BigInt("1000000000000"),
       );
     }
   }
 
-  const binStep = new BN(10);
-  const activeId = new BN(0);
-  const feeBps = new BN(100);
+  const binStep = 10;
+  const activeId = 0;
+  const feeBps = 100;
 
   const initTx = await DLMM.createCustomizablePermissionlessLbPair2(
-    connection,
+    rpc,
     binStep,
-    mintA instanceof Keypair ? mintA.publicKey : mintA,
-    mintB instanceof Keypair ? mintB.publicKey : mintB,
+    mintAAddress,
+    mintBAddress,
     activeId,
     feeBps,
     1,
     false,
-    keypair.publicKey,
+    keypair,
     null,
     null,
     ConcreteFunctionType.LimitOrder,
@@ -87,189 +88,190 @@ async function createMintAndPair(
     },
   );
 
-  const userTokenX = getAssociatedTokenAddressSync(
-    mintA instanceof Keypair ? mintA.publicKey : mintA,
-    keypair.publicKey,
+  const [userTokenX] = await findAssociatedTokenPda({
+    mint: mintAAddress,
+    owner: keypair.address,
+    tokenProgram: TOKEN_PROGRAM_ADDRESS,
+  });
+
+  const [userTokenY] = await findAssociatedTokenPda({
+    mint: mintBAddress,
+    owner: keypair.address,
+    tokenProgram: TOKEN_PROGRAM_ADDRESS,
+  });
+
+  const initUserTokenXIx = getCreateAssociatedTokenIdempotentInstruction({
+    payer: keypair,
+    ata: userTokenX,
+    owner: keypair.address,
+    mint: mintAAddress,
+    tokenProgram: TOKEN_PROGRAM_ADDRESS,
+  });
+
+  const initUserTokenYIx = getCreateAssociatedTokenIdempotentInstruction({
+    payer: keypair,
+    ata: userTokenY,
+    owner: keypair.address,
+    mint: mintBAddress,
+    tokenProgram: TOKEN_PROGRAM_ADDRESS,
+  });
+
+  await sendTransaction(
+    svm,
+    [initUserTokenXIx, initUserTokenYIx, ...initTx.instructions],
+    keypair,
   );
 
-  const userTokenY = getAssociatedTokenAddressSync(
-    mintB instanceof Keypair ? mintB.publicKey : mintB,
-    keypair.publicKey,
-  );
-
-  const initUserTokenXIx = createAssociatedTokenAccountIdempotentInstruction(
-    keypair.publicKey,
-    userTokenX,
-    keypair.publicKey,
-    mintA instanceof Keypair ? mintA.publicKey : mintA,
-  );
-
-  const initUserTokenYIx = createAssociatedTokenAccountIdempotentInstruction(
-    keypair.publicKey,
-    userTokenY,
-    keypair.publicKey,
-    mintB instanceof Keypair ? mintB.publicKey : mintB,
-  );
-
-  const latestBlockhashInfo = await connection.getLatestBlockhash();
-  const tx = new Transaction({
-    ...latestBlockhashInfo,
-  }).add(initUserTokenXIx, initUserTokenYIx, ...initTx.instructions);
-
-  tx.sign(keypair);
-  const serializedTx = tx.serialize();
-
-  const txSig = await connection.sendRawTransaction(serializedTx);
-  await connection.confirmTransaction(txSig, "confirmed");
-
-  const pairAddress = await deriveCustomizablePermissionlessLbPair(
-    mintA instanceof Keypair ? mintA.publicKey : mintA,
-    mintB instanceof Keypair ? mintB.publicKey : mintB,
-    new PublicKey(LBCLMM_PROGRAM_IDS["localhost"]),
+  const pairAddress = (
+    await deriveCustomizablePermissionlessLbPair(
+      mintAAddress,
+      mintBAddress,
+      programAddress,
+    )
   )[0];
 
   return pairAddress;
 }
 
 describe("Bug fixes", () => {
+  beforeAll(() => {
+    svm = initializeSVM();
+    rpc = createSvmRpc(svm);
+  });
+
   it("Rebalance wrap more tokens than needed", async () => {
-    const user = Keypair.generate();
+    const user = await generateKeyPairSigner();
 
-    let txSig = await connection.requestAirdrop(user.publicKey, 5e9);
-    await connection.confirmTransaction(txSig, "confirmed");
+    svm.airdrop(user.address, lamports(5_000_000_000n));
 
-    const mintA = Keypair.generate();
+    const mintA = await generateKeyPairSigner();
     const mintB = NATIVE_MINT;
 
     const pairAddress = await createMintAndPair(mintA, mintB, user);
-    const dlmm = await DLMM.create(connection, pairAddress, {
+    const dlmm = await DLMM.create(rpc, pairAddress, {
       cluster: "localhost",
     });
 
-    const positionKeypair = Keypair.generate();
+    const positionKeypair = await generateKeyPairSigner();
 
     const minBinId = dlmm.lbPair.activeId - 59;
     const maxBinId = dlmm.lbPair.activeId - 1;
 
     const initPositionTx = await dlmm.createEmptyPosition({
-      positionPubKey: positionKeypair.publicKey,
+      positionPubKey: positionKeypair,
       minBinId,
       maxBinId,
-      user: user.publicKey,
+      user,
     });
 
-    await initPositionTx.sign(user, positionKeypair);
-    txSig = await connection.sendRawTransaction(initPositionTx.serialize());
-    await connection.confirmTransaction(txSig, "confirmed");
+    await sendTransaction(svm, initPositionTx.instructions, user);
 
     const addLiquidityTxs = await dlmm.addLiquidityByStrategyChunkable({
-      positionPubKey: positionKeypair.publicKey,
-      totalXAmount: new BN(0),
-      totalYAmount: new BN(4e9),
+      positionPubKey: positionKeypair.address,
+      totalXAmount: 0n,
+      totalYAmount: BigInt(4e9),
       strategy: {
         minBinId,
         maxBinId,
         strategyType: StrategyType.Curve,
       },
-      user: user.publicKey,
+      user,
       slippage: 0,
     });
 
     expect(addLiquidityTxs.length).toBe(1);
 
     const addLiquidityTx = addLiquidityTxs[0];
-    await addLiquidityTx.sign(user);
 
-    const result = await connection.simulateTransaction(addLiquidityTx, [user]);
-    expect(result.value.err).toBeNull();
+    await sendTransaction(svm, addLiquidityTx.instructions, user);
   });
 
   it("removeLiquidity with shouldClaimAndClose when fees exist in empty bins", async () => {
-    const user = Keypair.generate();
-    let txSig = await connection.requestAirdrop(user.publicKey, 5e9);
-    await connection.confirmTransaction(txSig, "confirmed");
+    const user = await generateKeyPairSigner();
+    svm.airdrop(user.address, lamports(5_000_000_000n));
 
-    const mintA = Keypair.generate();
-    const mintB = Keypair.generate();
+    const mintA = await generateKeyPairSigner();
+    const mintB = await generateKeyPairSigner();
 
     const pairAddress = await createMintAndPair(mintA, mintB, user);
-    const dlmm = await DLMM.create(connection, pairAddress, {
+    const dlmm = await DLMM.create(rpc, pairAddress, {
       cluster: "localhost",
     });
 
-    const positionKeypair = Keypair.generate();
+    const positionKeypair = await generateKeyPairSigner();
     const minBinId = dlmm.lbPair.activeId - 5;
     const maxBinId = dlmm.lbPair.activeId + 5;
 
     const initPositionTx = await dlmm.createEmptyPosition({
-      positionPubKey: positionKeypair.publicKey,
+      positionPubKey: positionKeypair,
       minBinId,
       maxBinId,
-      user: user.publicKey,
-    });
-    await sendAndConfirmTransaction(connection, initPositionTx, [
       user,
-      positionKeypair,
-    ]);
+    });
+    await sendTransaction(svm, initPositionTx.instructions, user);
 
     const addLiquidityTxs = await dlmm.addLiquidityByStrategyChunkable({
-      positionPubKey: positionKeypair.publicKey,
-      totalXAmount: new BN(100e9),
-      totalYAmount: new BN(100e9),
+      positionPubKey: positionKeypair.address,
+      totalXAmount: BigInt(100e9),
+      totalYAmount: BigInt(100e9),
       strategy: {
         minBinId,
         maxBinId,
         strategyType: StrategyType.Spot,
       },
-      user: user.publicKey,
+      user,
       slippage: 0,
     });
     for (const tx of addLiquidityTxs) {
-      await sendAndConfirmTransaction(connection, tx, [user]);
+      await sendTransaction(svm, tx.instructions, user);
     }
 
-    await swap(true, new BN(10e9), dlmm, user);
-    await swap(false, new BN(10e9), dlmm, user);
+    await swap(svm, true, BigInt(10e9), dlmm, user);
+    await swap(svm, false, BigInt(10e9), dlmm, user);
+
+    // Ask side liquidity can be withdrawn only after the activation point has passed
+    advanceTimeBy(svm, 1);
 
     await dlmm.refetchStates();
     const removeTxs = await dlmm.removeLiquidity({
-      user: user.publicKey,
-      position: positionKeypair.publicKey,
+      user,
+      position: positionKeypair.address,
       fromBinId: minBinId,
       toBinId: maxBinId,
-      bps: new BN(10_000),
+      bps: 10_000,
       shouldClaimAndClose: false,
     });
     for (const tx of removeTxs) {
-      await sendAndConfirmTransaction(connection, tx, [user]);
+      await sendTransaction(svm, tx.instructions, user);
     }
 
     await dlmm.refetchStates();
     const { userPositions } = await dlmm.getPositionsByUserAndLbPair(
-      user.publicKey,
+      user.address,
     );
-    const pos = userPositions.find((p) =>
-      p.publicKey.equals(positionKeypair.publicKey),
+    const pos = userPositions.find(
+      (p) => p.publicKey === positionKeypair.address,
     );
     // position has no liquidity
     expect(Number(pos.positionData.totalXAmount)).toBe(0);
     expect(Number(pos.positionData.totalYAmount)).toBe(0);
 
     const claimAndCloseTxs = await dlmm.removeLiquidity({
-      user: user.publicKey,
-      position: positionKeypair.publicKey,
+      user,
+      position: positionKeypair.address,
       fromBinId: minBinId,
       toBinId: maxBinId,
-      bps: new BN(10_000),
+      bps: 10_000,
       shouldClaimAndClose: true,
     });
     for (const tx of claimAndCloseTxs) {
-      await sendAndConfirmTransaction(connection, tx, [user]);
+      await sendTransaction(svm, tx.instructions, user);
     }
 
-    const positionAccount = await connection.getAccountInfo(
-      positionKeypair.publicKey,
+    const positionAccount = await fetchEncodedAccount(
+      rpc,
+      positionKeypair.address,
     );
-    expect(positionAccount).toBeNull();
+    expect(positionAccount.exists).toBe(false);
   });
 });

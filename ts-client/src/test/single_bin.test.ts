@@ -1,53 +1,55 @@
-import { BN, web3 } from "@coral-xyz/anchor";
+import { generateKeyPairSigner, type Address } from "@solana/kit";
 import {
-  ASSOCIATED_TOKEN_PROGRAM_ID,
-  TOKEN_PROGRAM_ID,
-  createMint,
-  getAssociatedTokenAddressSync,
-  getOrCreateAssociatedTokenAccount,
-  mintTo,
-} from "@solana/spl-token";
-import {
-  Connection,
-  Keypair,
-  PublicKey,
-  Transaction,
-  sendAndConfirmTransaction,
-} from "@solana/web3.js";
-import fs from "fs";
-import { FunctionType, LBCLMM_PROGRAM_IDS } from "../dlmm/constants";
+  findAssociatedTokenPda,
+  TOKEN_PROGRAM_ADDRESS,
+} from "@solana-program/token-2022";
+import type { LiteSVM } from "litesvm";
+import { LBCLMM_PROGRAM_IDS } from "../dlmm/constants";
 import { deriveCustomizablePermissionlessLbPair } from "../dlmm/helpers";
 import { DLMM } from "../dlmm/index";
 import { ActivationType } from "../dlmm/types";
+import {
+  createMint,
+  createSvmRpc,
+  getBalance,
+  getOrCreateAssociatedTokenAccount,
+  initializeSVM,
+  LOCAL_ADMIN_KEYPAIR,
+  mintTo,
+  sendTransaction,
+} from "./helpers";
 
-const keypairBuffer = fs.readFileSync(
-  "../keys/localnet/admin-bossj3JvwiNK7pvjr149DqdtJxf2gdygbcmEPTkb2F1.json",
-  "utf-8",
-);
-const connection = new Connection("http://127.0.0.1:8899", "confirmed");
-const owner = Keypair.fromSecretKey(new Uint8Array(JSON.parse(keypairBuffer)));
-const programId = new PublicKey(LBCLMM_PROGRAM_IDS["localhost"]);
+const owner = LOCAL_ADMIN_KEYPAIR;
+const programAddress = LBCLMM_PROGRAM_IDS["localhost"];
+
+let svm: LiteSVM;
+let rpc: ReturnType<typeof createSvmRpc>;
+
+beforeAll(() => {
+  svm = initializeSVM();
+  rpc = createSvmRpc(svm);
+});
 
 describe("Single Bin Seed Liquidity Test", () => {
   describe("TokenX decimals < TokenY decimals", () => {
-    const baseKeypair = Keypair.generate();
-    const positionOwnerKeypair = Keypair.generate();
-    const feeOwnerKeypair = Keypair.generate();
+    let baseKeypair: Awaited<ReturnType<typeof generateKeyPairSigner>>;
+    let positionOwnerKeypair: Awaited<ReturnType<typeof generateKeyPairSigner>>;
+    let feeOwnerKeypair: Awaited<ReturnType<typeof generateKeyPairSigner>>;
 
     const wenDecimal = 5;
     const usdcDecimal = 6;
-    const feeBps = new BN(500);
+    const feeBps = 500;
     const initialPrice = 0.000001;
     const binStep = 100;
-    const wenSeedAmount = new BN(200_000 * 10 ** wenDecimal);
+    const wenSeedAmount = BigInt(200_000 * 10 ** wenDecimal);
 
-    let WEN: web3.PublicKey;
-    let USDC: web3.PublicKey;
-    let userWEN: web3.PublicKey;
-    let userUSDC: web3.PublicKey;
-    let pairKey: web3.PublicKey;
+    let WEN: Address;
+    let USDC: Address;
+    let userWEN: Address;
+    let userUSDC: Address;
+    let pairKey: Address;
     let pair: DLMM;
-    let positionOwnerTokenX: web3.PublicKey;
+    let positionOwnerTokenX: Address;
 
     const initialPricePerLamport = DLMM.getPricePerLamport(
       wenDecimal,
@@ -61,99 +63,52 @@ describe("Single Bin Seed Liquidity Test", () => {
     );
 
     beforeAll(async () => {
-      WEN = await createMint(
-        connection,
-        owner,
-        owner.publicKey,
-        null,
-        wenDecimal,
-        Keypair.generate(),
-        null,
-        TOKEN_PROGRAM_ID,
-      );
+      baseKeypair = await generateKeyPairSigner();
+      positionOwnerKeypair = await generateKeyPairSigner();
+      feeOwnerKeypair = await generateKeyPairSigner();
 
-      USDC = await createMint(
-        connection,
-        owner,
-        owner.publicKey,
-        null,
-        usdcDecimal,
-        Keypair.generate(),
-        null,
-        TOKEN_PROGRAM_ID,
-      );
+      WEN = await createMint(svm, owner, wenDecimal);
 
-      const userWenInfo = await getOrCreateAssociatedTokenAccount(
-        connection,
+      USDC = await createMint(svm, owner, usdcDecimal);
+
+      userWEN = await getOrCreateAssociatedTokenAccount(
+        svm,
         owner,
         WEN,
-        owner.publicKey,
-        false,
-        "confirmed",
-        {
-          commitment: "confirmed",
-        },
-        TOKEN_PROGRAM_ID,
-        ASSOCIATED_TOKEN_PROGRAM_ID,
+        owner.address,
       );
-      userWEN = userWenInfo.address;
 
-      const userUsdcInfo = await getOrCreateAssociatedTokenAccount(
-        connection,
+      userUSDC = await getOrCreateAssociatedTokenAccount(
+        svm,
         owner,
         USDC,
-        owner.publicKey,
-        false,
-        "confirmed",
-        {
-          commitment: "confirmed",
-        },
-        TOKEN_PROGRAM_ID,
-        ASSOCIATED_TOKEN_PROGRAM_ID,
+        owner.address,
       );
-      userUSDC = userUsdcInfo.address;
+
+      await mintTo(svm, owner, WEN, owner, owner.address, wenSeedAmount + 1n);
 
       await mintTo(
-        connection,
-        owner,
-        WEN,
-        userWEN,
-        owner.publicKey,
-        wenSeedAmount.toNumber() + 1,
-        [],
-        {
-          commitment: "confirmed",
-        },
-        TOKEN_PROGRAM_ID,
-      );
-
-      await mintTo(
-        connection,
+        svm,
         owner,
         USDC,
-        userUSDC,
-        owner.publicKey,
-        1_000_000_000 * 10 ** usdcDecimal,
-        [],
-        {
-          commitment: "confirmed",
-        },
-        TOKEN_PROGRAM_ID,
+        owner,
+        owner.address,
+        1_000_000_000n * 10n ** BigInt(usdcDecimal),
       );
 
-      const slot = await connection.getSlot();
-      const activationPoint = new BN(slot).add(new BN(100));
+      const slot = svm.getClock().slot;
+      const activationPoint = slot + 100n;
 
-      let rawTx = await DLMM.createCustomizablePermissionlessLbPair(
-        connection,
-        new BN(binStep),
+      const rawTx = await DLMM.createCustomizablePermissionlessLbPair(
+        rpc,
+        binStep,
         WEN,
         USDC,
-        new BN(binId.toString()),
+        binId,
         feeBps,
         ActivationType.Slot,
         false, // No alpha vault. Set to true the program will deterministically whitelist the alpha vault to swap before the pool start trading. Check: https://github.com/MeteoraAg/alpha-vault-sdk initialize{Prorata|Fcfs}Vault method to create the alpha vault.
-        owner.publicKey,
+        owner,
         activationPoint,
         false,
         null,
@@ -163,68 +118,54 @@ describe("Single Bin Seed Liquidity Test", () => {
         },
       );
 
-      let txHash = await sendAndConfirmTransaction(connection, rawTx, [
-        owner,
-      ]).catch((e) => {
+      await sendTransaction(svm, rawTx.instructions, owner).catch((e) => {
         console.error(e);
         throw e;
       });
-      console.log("Create permissioned LB pair", txHash);
 
-      [pairKey] = deriveCustomizablePermissionlessLbPair(WEN, USDC, programId);
+      [pairKey] = await deriveCustomizablePermissionlessLbPair(
+        WEN,
+        USDC,
+        programAddress,
+      );
 
-      pair = await DLMM.create(connection, pairKey, {
+      pair = await DLMM.create(rpc, pairKey, {
         cluster: "localhost",
       });
 
-      positionOwnerTokenX = getAssociatedTokenAddressSync(
-        WEN,
-        positionOwnerKeypair.publicKey,
-        true,
-      );
+      [positionOwnerTokenX] = await findAssociatedTokenPda({
+        mint: WEN,
+        owner: positionOwnerKeypair.address,
+        tokenProgram: TOKEN_PROGRAM_ADDRESS,
+      });
     });
 
     it("seed liquidity single bin", async () => {
       const { instructions } = await pair.seedLiquiditySingleBin(
-        owner.publicKey,
-        baseKeypair.publicKey,
+        owner,
+        baseKeypair,
         wenSeedAmount,
         initialPrice,
         true,
-        positionOwnerKeypair.publicKey,
-        feeOwnerKeypair.publicKey,
-        owner.publicKey,
-        new BN(0),
+        positionOwnerKeypair.address,
+        feeOwnerKeypair.address,
+        owner,
+        0n,
         true,
       );
 
-      const { blockhash, lastValidBlockHeight } =
-        await connection.getLatestBlockhash("confirmed");
-      const tx = new Transaction({
-        feePayer: owner.publicKey,
-        blockhash,
-        lastValidBlockHeight,
-      }).add(...instructions);
+      const beforeTokenXBalance = getBalance(svm, userWEN);
 
-      const beforeTokenXBalance = await connection
-        .getTokenAccountBalance(userWEN)
-        .then((i) => new BN(i.value.amount));
-
-      await sendAndConfirmTransaction(connection, tx, [
-        owner,
-        baseKeypair,
-      ]).catch((e) => {
+      await sendTransaction(svm, instructions, owner).catch((e) => {
         console.error(e);
       });
 
-      const afterTokenXBalance = await connection
-        .getTokenAccountBalance(userWEN)
-        .then((i) => new BN(i.value.amount));
+      const afterTokenXBalance = getBalance(svm, userWEN);
 
-      const actualDepositedAmount = beforeTokenXBalance.sub(afterTokenXBalance);
+      const actualDepositedAmount = beforeTokenXBalance - afterTokenXBalance;
       expect(actualDepositedAmount.toString()).toEqual(
         // 1 prove token was sent to positionOwnerTokenX
-        wenSeedAmount.addn(1).toString(),
+        (wenSeedAmount + 1n).toString(),
       );
     });
   });

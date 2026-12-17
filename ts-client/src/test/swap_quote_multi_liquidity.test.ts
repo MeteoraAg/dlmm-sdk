@@ -1,22 +1,14 @@
 import {
-  ASSOCIATED_TOKEN_PROGRAM_ID,
-  createMint,
-  getOrCreateAssociatedTokenAccount,
-  mintTo,
-  TOKEN_PROGRAM_ID,
-} from "@solana/spl-token";
-import {
-  Connection,
-  Keypair,
-  LAMPORTS_PER_SOL,
-  PublicKey,
-  sendAndConfirmTransaction,
-  SystemProgram,
-  Transaction,
-} from "@solana/web3.js";
-import BN from "bn.js";
+  generateKeyPairSigner,
+  lamports,
+  none,
+  type Address,
+  type KeyPairSigner,
+} from "@solana/kit";
+import { SYSTEM_PROGRAM_ADDRESS } from "@solana-program/system";
+import { TOKEN_PROGRAM_ADDRESS } from "@solana-program/token-2022";
 import { randomInt } from "crypto";
-import fs from "fs";
+import type { LiteSVM } from "litesvm";
 import { DLMM } from "../dlmm";
 import {
   CollectFeeMode,
@@ -26,6 +18,7 @@ import {
 import {
   binIdToBinArrayIndex,
   deriveBinArray,
+  deriveEventAuthority,
   deriveLbPairWithPresetParamWithIndexKey,
   deriveOracle,
   derivePresetParameterWithIndex,
@@ -35,66 +28,63 @@ import {
 } from "../dlmm/helpers";
 import { Bin, StrategyType } from "../dlmm/types";
 import {
-  createTestProgram,
-  createWhitelistOperator,
-  OperatorPermission,
-  sendTransactionAndConfirm,
-} from "./helper";
+  fetchBinArray,
+  getInitializeLbPair2Instruction,
+  getInitializePresetParameterInstruction,
+} from "../generated";
+import { createWhitelistOperator, OperatorPermission } from "./helper";
+import {
+  createAndFundWallet,
+  createMint,
+  createSvmRpc,
+  getBalance,
+  getOrCreateAssociatedTokenAccount,
+  initializeSVM,
+  LAMPORTS_PER_SOL,
+  LOCAL_ADMIN_KEYPAIR,
+  mintTo,
+  sendTransaction,
+} from "./helpers";
 
-const keypairBuffer = fs.readFileSync(
-  "../keys/localnet/admin-bossj3JvwiNK7pvjr149DqdtJxf2gdygbcmEPTkb2F1.json",
-  "utf-8",
-);
-const connection = new Connection("http://127.0.0.1:8899", "confirmed");
-const adminKeypair = Keypair.fromSecretKey(
-  new Uint8Array(JSON.parse(keypairBuffer)),
-);
+const adminKeypair = LOCAL_ADMIN_KEYPAIR;
 
-const operatorKeypair = Keypair.generate();
+let svm: LiteSVM;
+let rpc: ReturnType<typeof createSvmRpc>;
+let operatorKeypair: KeyPairSigner;
 
 const tokenXDecimal = 9;
 const tokenYDecimal = 9;
 
 const opt = { cluster: "localhost" as const };
 
-const program = createTestProgram(
-  connection,
-  new PublicKey(LBCLMM_PROGRAM_IDS["localhost"]),
-  adminKeypair,
-);
+const programAddress = LBCLMM_PROGRAM_IDS["localhost"];
 
-let tokenX: PublicKey;
-let tokenY: PublicKey;
-let userTokenX: PublicKey;
-let userTokenY: PublicKey;
-let operatorPda: PublicKey;
+let tokenX: Address;
+let tokenY: Address;
+let userTokenX: Address;
+let userTokenY: Address;
+let operatorPda: Address;
 let activeBin: Bin;
 
 async function sendAndExpectSwapDeltas(
-  swapTransaction: Transaction,
-  expectedInAmount: BN,
-  expectedOutAmount: BN,
+  swapTransaction: { instructions: Parameters<typeof sendTransaction>[1] },
+  expectedInAmount: bigint,
+  expectedOutAmount: bigint,
 ) {
-  const [userXBefore, userYBefore] = await Promise.all([
-    connection.getTokenAccountBalance(userTokenX, "confirmed"),
-    connection.getTokenAccountBalance(userTokenY, "confirmed"),
-  ]);
+  const [userXBefore, userYBefore] = [
+    getBalance(svm, userTokenX),
+    getBalance(svm, userTokenY),
+  ];
 
-  await sendAndConfirmTransaction(connection, swapTransaction, [adminKeypair], {
-    commitment: "confirmed",
-  });
+  await sendTransaction(svm, swapTransaction.instructions, adminKeypair);
 
-  const [userXAfter, userYAfter] = await Promise.all([
-    connection.getTokenAccountBalance(userTokenX, "confirmed"),
-    connection.getTokenAccountBalance(userTokenY, "confirmed"),
-  ]);
+  const [userXAfter, userYAfter] = [
+    getBalance(svm, userTokenX),
+    getBalance(svm, userTokenY),
+  ];
 
-  const userXDelta = new BN(userXBefore.value.amount).sub(
-    new BN(userXAfter.value.amount),
-  );
-  const userYDelta = new BN(userYAfter.value.amount).sub(
-    new BN(userYBefore.value.amount),
-  );
+  const userXDelta = userXBefore - userXAfter;
+  const userYDelta = userYAfter - userYBefore;
 
   expect(userXDelta.toString()).toEqual(expectedInAmount.toString());
   expect(userYDelta.toString()).toEqual(expectedOutAmount.toString());
@@ -102,236 +92,178 @@ async function sendAndExpectSwapDeltas(
 
 describe("Swap quote multi liquidity", () => {
   let pair: DLMM;
-  let pairKey: PublicKey;
+  let pairKey: Address;
   let activeBinId: number;
 
   // One-time global setup: airdrops, mints, operator account.
   beforeAll(async () => {
-    const [adminAirdrop, operatorAirdrop] = await Promise.all([
-      connection.requestAirdrop(adminKeypair.publicKey, 200 * LAMPORTS_PER_SOL),
-      connection.requestAirdrop(
-        operatorKeypair.publicKey,
-        10 * LAMPORTS_PER_SOL,
-      ),
-    ]);
+    svm = initializeSVM();
+    rpc = createSvmRpc(svm);
 
-    await Promise.all([
-      connection.confirmTransaction(adminAirdrop, "confirmed"),
-      connection.confirmTransaction(operatorAirdrop, "confirmed"),
-    ]);
+    svm.airdrop(adminKeypair.address, lamports(200n * LAMPORTS_PER_SOL));
+    operatorKeypair = await createAndFundWallet(svm);
 
-    const xMintKeypair = Keypair.generate();
-    const yMintKeypair = Keypair.generate();
+    const xMintKeypair = await generateKeyPairSigner();
+    const yMintKeypair = await generateKeyPairSigner();
 
-    [tokenX, tokenY] = await Promise.all([
-      createMint(
-        connection,
-        adminKeypair,
-        adminKeypair.publicKey,
-        null,
-        tokenXDecimal,
-        xMintKeypair,
-        { commitment: "confirmed" },
-        TOKEN_PROGRAM_ID,
-      ),
-      createMint(
-        connection,
-        adminKeypair,
-        adminKeypair.publicKey,
-        null,
-        tokenYDecimal,
-        yMintKeypair,
-        { commitment: "confirmed" },
-        TOKEN_PROGRAM_ID,
-      ),
-    ]);
+    tokenX = await createMint(svm, adminKeypair, tokenXDecimal, xMintKeypair);
+    tokenY = await createMint(svm, adminKeypair, tokenYDecimal, yMintKeypair);
 
-    const [userXAccount, userYAccount] = await Promise.all([
-      getOrCreateAssociatedTokenAccount(
-        connection,
-        adminKeypair,
-        tokenX,
-        adminKeypair.publicKey,
-        true,
-        "confirmed",
-        { commitment: "confirmed" },
-        TOKEN_PROGRAM_ID,
-        ASSOCIATED_TOKEN_PROGRAM_ID,
-      ),
-      getOrCreateAssociatedTokenAccount(
-        connection,
-        adminKeypair,
-        tokenY,
-        adminKeypair.publicKey,
-        true,
-        "confirmed",
-        { commitment: "confirmed" },
-        TOKEN_PROGRAM_ID,
-        ASSOCIATED_TOKEN_PROGRAM_ID,
-      ),
-    ]);
-    userTokenX = userXAccount.address;
-    userTokenY = userYAccount.address;
+    userTokenX = await getOrCreateAssociatedTokenAccount(
+      svm,
+      adminKeypair,
+      tokenX,
+      adminKeypair.address,
+    );
+    userTokenY = await getOrCreateAssociatedTokenAccount(
+      svm,
+      adminKeypair,
+      tokenY,
+      adminKeypair.address,
+    );
 
-    await Promise.all([
-      mintTo(
-        connection,
-        adminKeypair,
-        tokenX,
-        userTokenX,
-        adminKeypair,
-        BigInt(1_000_000_000) * BigInt(10 ** tokenXDecimal),
-        [],
-        { commitment: "confirmed" },
-        TOKEN_PROGRAM_ID,
-      ),
-      mintTo(
-        connection,
-        adminKeypair,
-        tokenY,
-        userTokenY,
-        adminKeypair,
-        BigInt(1_000_000_000) * BigInt(10 ** tokenYDecimal),
-        [],
-        { commitment: "confirmed" },
-        TOKEN_PROGRAM_ID,
-      ),
-    ]);
+    await mintTo(
+      svm,
+      adminKeypair,
+      tokenX,
+      adminKeypair,
+      adminKeypair.address,
+      BigInt(1_000_000_000) * BigInt(10 ** tokenXDecimal),
+    );
+    await mintTo(
+      svm,
+      adminKeypair,
+      tokenY,
+      adminKeypair,
+      adminKeypair.address,
+      BigInt(1_000_000_000) * BigInt(10 ** tokenYDecimal),
+    );
 
     operatorPda = await createWhitelistOperator(
-      connection,
+      svm,
       adminKeypair,
-      operatorKeypair.publicKey,
+      operatorKeypair.address,
       [OperatorPermission.InitializePresetParameter],
-      program.programId,
+      programAddress,
     );
   });
 
   beforeEach(async () => {
-    const firstLimitOrderKeypair = Keypair.generate();
-    const secondLimitOrderKeypair = Keypair.generate();
-    const positionKeypair = Keypair.generate();
+    const firstLimitOrderKeypair = await generateKeyPairSigner();
+    const secondLimitOrderKeypair = await generateKeyPairSigner();
+    const positionKeypair = await generateKeyPairSigner();
 
     // Create a new pair
-    const presetParameter2 = await program.account.presetParameter2.all();
+    const { presetParameter2 } = await DLMM.getAllPresetParameters(rpc, opt);
     const idx = presetParameter2.length + randomInt(10_000);
 
-    const [presetParameter] = derivePresetParameterWithIndex(
-      new BN(idx),
-      program.programId,
+    const [presetParameter] = await derivePresetParameterWithIndex(
+      idx,
+      programAddress,
     );
 
-    const initPresetParamIx = await program.methods
-      .initializePresetParameter({
-        index: idx,
-        binStep: 10,
-        baseFactor: 10_000,
-        concreteFunctionType: ConcreteFunctionType.LimitOrder,
-        filterPeriod: 30,
-        decayPeriod: 600,
-        reductionFactor: 5_000,
-        variableFeeControl: 40_000,
-        protocolShare: 0,
-        maxVolatilityAccumulator: 350_000,
-        baseFeePowerFactor: 1,
-        collectFeeMode: Number(CollectFeeMode.InputOnly),
-      })
-      .accountsPartial({
+    const initPresetParamIx = getInitializePresetParameterInstruction(
+      {
         presetParameter,
-        signer: operatorKeypair.publicKey,
-        systemProgram: SystemProgram.programId,
+        signer: operatorKeypair,
+        systemProgram: SYSTEM_PROGRAM_ADDRESS,
         operator: operatorPda,
-        payer: operatorKeypair.publicKey,
-      })
-      .instruction();
-
-    await sendTransactionAndConfirm(
-      connection,
-      [initPresetParamIx],
-      operatorKeypair,
-      [operatorKeypair],
+        payer: operatorKeypair,
+        ix: {
+          index: idx,
+          binStep: 10,
+          baseFactor: 10_000,
+          concreteFunctionType: ConcreteFunctionType.LimitOrder,
+          filterPeriod: 30,
+          decayPeriod: 600,
+          reductionFactor: 5_000,
+          variableFeeControl: 40_000,
+          protocolShare: 0,
+          maxVolatilityAccumulator: 350_000,
+          baseFeePowerFactor: 1,
+          collectFeeMode: Number(CollectFeeMode.InputOnly),
+        },
+      },
+      { programAddress },
     );
 
-    const activeId = new BN(0);
+    await sendTransaction(svm, [initPresetParamIx], operatorKeypair);
 
-    [pairKey] = deriveLbPairWithPresetParamWithIndexKey(
+    const activeId = 0;
+
+    [pairKey] = await deriveLbPairWithPresetParamWithIndexKey(
       presetParameter,
       tokenX,
       tokenY,
-      program.programId,
+      programAddress,
     );
 
-    const [reserveX] = deriveReserve(tokenX, pairKey, program.programId);
-    const [reserveY] = deriveReserve(tokenY, pairKey, program.programId);
-    const [oracle] = deriveOracle(pairKey, program.programId);
+    const [reserveX] = await deriveReserve(tokenX, pairKey, programAddress);
+    const [reserveY] = await deriveReserve(tokenY, pairKey, programAddress);
+    const [oracle] = await deriveOracle(pairKey, programAddress);
+    const [eventAuthority] = await deriveEventAuthority(programAddress);
 
-    const createLbPairTx = await program.methods
-      .initializeLbPair2({
-        activeId: activeId.toNumber(),
-        padding: Array(96).fill(0),
-      })
-      .accountsPartial({
-        funder: adminKeypair.publicKey,
+    const createLbPairIx = getInitializeLbPair2Instruction(
+      {
+        funder: adminKeypair,
         lbPair: pairKey,
         reserveX,
         reserveY,
-        binArrayBitmapExtension: null,
         tokenMintX: tokenX,
         tokenMintY: tokenY,
-        tokenBadgeX: program.programId,
-        tokenBadgeY: program.programId,
-        tokenProgramX: TOKEN_PROGRAM_ID,
-        tokenProgramY: TOKEN_PROGRAM_ID,
+        tokenBadgeX: programAddress,
+        tokenBadgeY: programAddress,
+        tokenProgramX: TOKEN_PROGRAM_ADDRESS,
+        tokenProgramY: TOKEN_PROGRAM_ADDRESS,
         oracle,
         presetParameter,
-        systemProgram: SystemProgram.programId,
-      })
-      .transaction();
-
-    await sendAndConfirmTransaction(
-      connection,
-      createLbPairTx,
-      [adminKeypair],
-      {
-        commitment: "confirmed",
+        systemProgram: SYSTEM_PROGRAM_ADDRESS,
+        eventAuthority,
+        program: programAddress,
+        params: {
+          activeId,
+          padding: new Uint8Array(96),
+        },
       },
+      { programAddress },
     );
 
-    pair = await DLMM.create(connection, pairKey, opt);
+    await sendTransaction(svm, [createLbPairIx], adminKeypair);
+
+    pair = await DLMM.create(rpc, pairKey, opt);
     activeBinId = pair.lbPair.activeId;
 
     // Place limit order single bin
-    const firstLimitOrderAmount = new BN(10).mul(new BN(10 ** tokenYDecimal));
+    const firstLimitOrderAmount = 10n * BigInt(10 ** tokenYDecimal);
 
     const placeFirstLimitOrderTx = await pair.placeLimitOrder({
-      owner: adminKeypair.publicKey,
-      sender: adminKeypair.publicKey,
-      payer: adminKeypair.publicKey,
-      limitOrder: firstLimitOrderKeypair.publicKey,
+      owner: adminKeypair,
+      sender: adminKeypair,
+      payer: adminKeypair,
+      limitOrder: firstLimitOrderKeypair,
       params: {
         isAskSide: false,
-        relativeBin: null,
+        relativeBin: none(),
         bins: [{ id: activeBinId, amount: firstLimitOrderAmount }],
       },
     });
 
-    await sendAndConfirmTransaction(
-      connection,
-      placeFirstLimitOrderTx,
-      [adminKeypair, firstLimitOrderKeypair],
-      { commitment: "confirmed" },
+    await sendTransaction(
+      svm,
+      placeFirstLimitOrderTx.instructions,
+      adminKeypair,
     );
 
     // Partial fill single bin
     await pair.refetchStates();
 
-    const partialFillAmount = new BN(2).mul(new BN(10 ** tokenXDecimal));
+    const partialFillAmount = 2n * BigInt(10 ** tokenXDecimal);
     const binArraysForFill = await pair.getBinArrayForSwap(true);
 
     const fillQuote = pair.swapQuote(
       partialFillAmount,
       true,
-      new BN(0),
+      0,
       binArraysForFill,
       true,
     );
@@ -342,86 +274,73 @@ describe("Swap quote multi liquidity", () => {
       inAmount: fillQuote.consumedInAmount,
       minOutAmount: fillQuote.minOutAmount,
       lbPair: pair.pubkey,
-      user: adminKeypair.publicKey,
+      user: adminKeypair,
       binArraysPubkey: binArraysForFill.map((b) => b.publicKey),
     });
 
-    await sendAndConfirmTransaction(connection, partialFillTx, [adminKeypair], {
-      commitment: "confirmed",
-    });
+    await sendTransaction(svm, partialFillTx.instructions, adminKeypair);
 
     // Deposit single side token to the single bin
     await pair.refetchStates();
 
-    const singleSideDepositAmount = new BN(5).mul(new BN(10 ** tokenYDecimal));
+    const singleSideDepositAmount = 5n * BigInt(10 ** tokenYDecimal);
 
     const initPositionTx =
       await pair.initializePositionAndAddLiquidityByStrategy({
-        positionPubKey: positionKeypair.publicKey,
-        totalXAmount: new BN(0),
+        positionPubKey: positionKeypair,
+        totalXAmount: 0n,
         totalYAmount: singleSideDepositAmount,
         strategy: {
           strategyType: StrategyType.Spot,
           minBinId: activeBinId,
           maxBinId: activeBinId,
         },
-        user: adminKeypair.publicKey,
+        user: adminKeypair,
         slippage: 0,
       });
 
-    await sendAndConfirmTransaction(
-      connection,
-      initPositionTx,
-      [adminKeypair, positionKeypair],
-      { commitment: "confirmed" },
-    );
+    await sendTransaction(svm, initPositionTx.instructions, adminKeypair);
 
     // Place limit order single bin
     await pair.refetchStates();
 
-    const secondLimitOrderAmount = new BN(7).mul(new BN(10 ** tokenYDecimal));
+    const secondLimitOrderAmount = 7n * BigInt(10 ** tokenYDecimal);
 
     const placeSecondLimitOrderTx = await pair.placeLimitOrder({
-      owner: adminKeypair.publicKey,
-      sender: adminKeypair.publicKey,
-      payer: adminKeypair.publicKey,
-      limitOrder: secondLimitOrderKeypair.publicKey,
+      owner: adminKeypair,
+      sender: adminKeypair,
+      payer: adminKeypair,
+      limitOrder: secondLimitOrderKeypair,
       params: {
         isAskSide: false,
-        relativeBin: null,
+        relativeBin: none(),
         bins: [{ id: activeBinId, amount: secondLimitOrderAmount }],
       },
     });
 
-    await sendAndConfirmTransaction(
-      connection,
-      placeSecondLimitOrderTx,
-      [adminKeypair, secondLimitOrderKeypair],
-      { commitment: "confirmed" },
+    await sendTransaction(
+      svm,
+      placeSecondLimitOrderTx.instructions,
+      adminKeypair,
     );
 
     await pair.refetchStates();
 
-    const activeBinArrayIdx = binIdToBinArrayIndex(new BN(activeBinId));
-    const activeBinArray = deriveBinArray(
+    const activeBinArrayIdx = binIdToBinArrayIndex(activeBinId);
+    const [activeBinArray] = await deriveBinArray(
       pair.pubkey,
       activeBinArrayIdx,
-      program.programId,
-    )[0];
+      programAddress,
+    );
 
-    const activeBinArrayState =
-      await program.account.binArray.fetch(activeBinArray);
+    const activeBinArrayState = await fetchBinArray(rpc, activeBinArray);
 
     const [lowerBinId, upperBinId] =
       getBinArrayLowerUpperBinId(activeBinArrayIdx);
 
-    const binIdx = getBinIdIndexInBinArray(
-      new BN(activeBinId),
-      lowerBinId,
-      upperBinId,
-    );
+    const binIdx = getBinIdIndexInBinArray(activeBinId, lowerBinId, upperBinId);
 
-    activeBin = activeBinArrayState.bins[binIdx.toNumber()];
+    activeBin = activeBinArrayState.data.bins[binIdx];
   });
 
   it("Swap exact out MM liquidity only", async () => {
@@ -430,14 +349,14 @@ describe("Swap quote multi liquidity", () => {
     const quoteResult = await pair.swapQuoteExactOut(
       activeBin.amountY,
       true,
-      new BN(0),
+      0,
       binArrays,
     );
 
     const swapTransaction = await pair.swapExactOut({
       inToken: pair.lbPair.tokenXMint,
       outToken: pair.lbPair.tokenYMint,
-      user: adminKeypair.publicKey,
+      user: adminKeypair,
       outAmount: quoteResult.outAmount,
       maxInAmount: quoteResult.inAmount,
       lbPair: pair.pubkey,
@@ -454,21 +373,20 @@ describe("Swap quote multi liquidity", () => {
   it("Swap exact out MM + processed limit order liquidity", async () => {
     const binArrays = await pair.getBinArrayForSwap(true);
 
-    const outAmount = activeBin.amountY.add(
-      activeBin.processedOrderRemainingAmount,
-    );
+    const outAmount =
+      activeBin.amountY + activeBin.processedOrderRemainingAmount;
 
     const quoteResult = await pair.swapQuoteExactOut(
       outAmount,
       true,
-      new BN(0),
+      0,
       binArrays,
     );
 
     const swapTransaction = await pair.swapExactOut({
       inToken: pair.lbPair.tokenXMint,
       outToken: pair.lbPair.tokenYMint,
-      user: adminKeypair.publicKey,
+      user: adminKeypair,
       outAmount: quoteResult.outAmount,
       maxInAmount: quoteResult.inAmount,
       lbPair: pair.pubkey,
@@ -485,23 +403,24 @@ describe("Swap quote multi liquidity", () => {
   it("Swap exact out MM + processed + open limit order liquidity", async () => {
     const binArrays = await pair.getBinArrayForSwap(true);
 
-    const outAmount = activeBin.amountY
-      .add(activeBin.processedOrderRemainingAmount)
-      .add(activeBin.openOrderAmount);
+    const outAmount =
+      activeBin.amountY +
+      activeBin.processedOrderRemainingAmount +
+      activeBin.openOrderAmount;
 
     console.log("Out amount: ", outAmount.toString());
 
     const quoteResult = await pair.swapQuoteExactOut(
       outAmount,
       true,
-      new BN(0),
+      0,
       binArrays,
     );
 
     const swapTransaction = await pair.swapExactOut({
       inToken: pair.lbPair.tokenXMint,
       outToken: pair.lbPair.tokenYMint,
-      user: adminKeypair.publicKey,
+      user: adminKeypair,
       outAmount: quoteResult.outAmount,
       maxInAmount: quoteResult.inAmount,
       lbPair: pair.pubkey,

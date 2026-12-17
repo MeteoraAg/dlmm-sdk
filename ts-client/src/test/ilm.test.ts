@@ -1,30 +1,10 @@
-import { BN, Wallet, web3 } from "@coral-xyz/anchor";
-import {
-  ASSOCIATED_TOKEN_PROGRAM_ID,
-  ExtensionType,
-  TOKEN_2022_PROGRAM_ID,
-  TOKEN_PROGRAM_ID,
-  createInitializeMintInstruction,
-  createInitializeTransferFeeConfigInstruction,
-  createInitializeTransferHookInstruction,
-  createMint,
-  getMintLen,
-  getOrCreateAssociatedTokenAccount,
-  mintTo,
-} from "@solana/spl-token";
-import {
-  Connection,
-  Keypair,
-  LAMPORTS_PER_SOL,
-  PublicKey,
-  SystemProgram,
-  Transaction,
-  sendAndConfirmTransaction,
-} from "@solana/web3.js";
+import { generateKeyPairSigner, lamports, type Address } from "@solana/kit";
+import { SYSTEM_PROGRAM_ADDRESS } from "@solana-program/system";
+import { TOKEN_2022_PROGRAM_ADDRESS } from "@solana-program/token-2022";
 import babar from "babar";
 import Decimal from "decimal.js";
-import fs from "fs";
-import { FunctionType, LBCLMM_PROGRAM_IDS } from "../dlmm/constants";
+import type { LiteSVM } from "litesvm";
+import { LBCLMM_PROGRAM_IDS } from "../dlmm/constants";
 import {
   deriveCustomizablePermissionlessLbPair,
   deriveTokenBadge,
@@ -34,45 +14,54 @@ import {
 import { DLMM } from "../dlmm/index";
 import { ActivationType } from "../dlmm/types";
 import {
-  createTransferHookCounterProgram,
-  TRANSFER_HOOK_COUNTER_PROGRAM_ID,
-} from "./external/program";
-import { createExtraAccountMetaListAndCounter } from "./external/helper";
+  fetchAllPositionV2,
+  getInitializeTokenBadgeInstruction,
+} from "../generated";
 import {
-  createTestProgram,
-  createWhitelistOperator,
-  OperatorPermission,
-  sendTransactionAndConfirm,
-} from "./helper";
+  createExtraAccountMetaListAndCounter,
+  createMint,
+  createSvmRpc,
+  createToken2022Mint,
+  getBalance,
+  getOrCreateAssociatedTokenAccount,
+  initializeSVM,
+  LAMPORTS_PER_SOL,
+  LOCAL_ADMIN_KEYPAIR,
+  mintTo,
+  sendTransaction,
+  TRANSFER_HOOK_COUNTER_PROGRAM_ADDRESS,
+} from "./helpers";
+import { createWhitelistOperator, OperatorPermission } from "./helper";
 
-const keypairBuffer = fs.readFileSync(
-  "../keys/localnet/admin-bossj3JvwiNK7pvjr149DqdtJxf2gdygbcmEPTkb2F1.json",
-  "utf-8",
-);
-const connection = new Connection("http://127.0.0.1:8899", "confirmed");
+const admin = LOCAL_ADMIN_KEYPAIR;
+const operatorKeypair = await generateKeyPairSigner();
 
-const admin = Keypair.fromSecretKey(new Uint8Array(JSON.parse(keypairBuffer)));
-const operatorKeypair = Keypair.generate();
+const positionOwner = await generateKeyPairSigner();
+const feeOwner = await generateKeyPairSigner();
+const lockDuration = BigInt(86400 * 31);
 
-const positionOwner = Keypair.generate();
-const feeOwner = Keypair.generate();
-const lockDuration = new BN(86400 * 31);
+const programAddress = LBCLMM_PROGRAM_IDS["localhost"];
 
-const programId = new PublicKey(LBCLMM_PROGRAM_IDS["localhost"]);
-const program = createTestProgram(connection, programId, admin);
+let svm: LiteSVM;
+let rpc: ReturnType<typeof createSvmRpc>;
+
+beforeAll(() => {
+  svm = initializeSVM();
+  rpc = createSvmRpc(svm);
+});
 
 describe("ILM test", () => {
   describe("WEN", () => {
-    const baseKeypair = Keypair.generate();
+    let baseKeypair: Awaited<ReturnType<typeof generateKeyPairSigner>>;
     const wenDecimal = 5;
     const usdcDecimal = 6;
-    const feeBps = new BN(500);
+    const feeBps = 500;
 
-    let WEN: web3.PublicKey;
-    let USDC: web3.PublicKey;
-    let userWEN: web3.PublicKey;
-    let userUSDC: web3.PublicKey;
-    let pairKey: web3.PublicKey;
+    let WEN: Address;
+    let USDC: Address;
+    let userWEN: Address;
+    let userUSDC: Address;
+    let pairKey: Address;
     let pair: DLMM;
 
     const toLamportMultiplier = new Decimal(10 ** (usdcDecimal - wenDecimal));
@@ -81,7 +70,7 @@ describe("ILM test", () => {
     const maxPrice = 0.00003;
     const binStep = 100;
     const curvature = 0.6;
-    const seedAmount = new BN(200_000_000_000);
+    const seedAmount = 200_000_000_000n;
 
     const minBinId = DLMM.getBinIdFromPrice(
       new Decimal(minPrice).mul(toLamportMultiplier),
@@ -90,99 +79,57 @@ describe("ILM test", () => {
     );
 
     beforeAll(async () => {
-      WEN = await createMint(
-        connection,
-        admin,
-        admin.publicKey,
-        null,
-        wenDecimal,
-        Keypair.generate(),
-        null,
-        TOKEN_PROGRAM_ID,
-      );
+      baseKeypair = await generateKeyPairSigner();
 
-      USDC = await createMint(
-        connection,
-        admin,
-        admin.publicKey,
-        null,
-        usdcDecimal,
-        Keypair.generate(),
-        null,
-        TOKEN_PROGRAM_ID,
-      );
+      WEN = await createMint(svm, admin, wenDecimal);
 
-      const userWenInfo = await getOrCreateAssociatedTokenAccount(
-        connection,
+      USDC = await createMint(svm, admin, usdcDecimal);
+
+      userWEN = await getOrCreateAssociatedTokenAccount(
+        svm,
         admin,
         WEN,
-        admin.publicKey,
-        false,
-        "confirmed",
-        {
-          commitment: "confirmed",
-        },
-        TOKEN_PROGRAM_ID,
-        ASSOCIATED_TOKEN_PROGRAM_ID,
+        admin.address,
       );
-      userWEN = userWenInfo.address;
 
-      const userUsdcInfo = await getOrCreateAssociatedTokenAccount(
-        connection,
+      userUSDC = await getOrCreateAssociatedTokenAccount(
+        svm,
         admin,
         USDC,
-        admin.publicKey,
-        false,
-        "confirmed",
-        {
-          commitment: "confirmed",
-        },
-        TOKEN_PROGRAM_ID,
-        ASSOCIATED_TOKEN_PROGRAM_ID,
-      );
-      userUSDC = userUsdcInfo.address;
-
-      await mintTo(
-        connection,
-        admin,
-        WEN,
-        userWEN,
-        admin.publicKey,
-        200_000_000_000 * 10 ** wenDecimal,
-        [],
-        {
-          commitment: "confirmed",
-        },
-        TOKEN_PROGRAM_ID,
+        admin.address,
       );
 
       await mintTo(
-        connection,
+        svm,
         admin,
-        USDC,
-        userUSDC,
-        admin.publicKey,
-        1_000_000_000 * 10 ** usdcDecimal,
-        [],
-        {
-          commitment: "confirmed",
-        },
-        TOKEN_PROGRAM_ID,
+        WEN,
+        admin,
+        admin.address,
+        200_000_000_000n * 10n ** BigInt(wenDecimal),
       );
 
-      const slot = await connection.getSlot();
-      const activationPoint = new BN(slot).add(new BN(100));
+      await mintTo(
+        svm,
+        admin,
+        USDC,
+        admin,
+        admin.address,
+        1_000_000_000n * 10n ** BigInt(usdcDecimal),
+      );
 
-      let rawTx = await DLMM.createCustomizablePermissionlessLbPair(
-        connection,
-        new BN(binStep),
+      const slot = svm.getClock().slot;
+      const activationPoint = slot + 100n;
+
+      const rawTx = await DLMM.createCustomizablePermissionlessLbPair(
+        rpc,
+        binStep,
         WEN,
         USDC,
-        new BN(minBinId.toString()),
+        minBinId,
         feeBps,
         ActivationType.Slot,
         false, // No alpha vault. Set to true the program will deterministically whitelist the alpha vault to swap before the pool start trading. Check: https://github.com/MeteoraAg/alpha-vault-sdk initialize{Prorata|Fcfs}Vault method to create the alpha vault.
-        admin.publicKey,
+        admin,
         activationPoint,
         false,
         null,
@@ -192,137 +139,89 @@ describe("ILM test", () => {
         },
       );
 
-      let txHash = await sendAndConfirmTransaction(connection, rawTx, [
-        admin,
-      ]).catch((e) => {
+      await sendTransaction(svm, rawTx.instructions, admin).catch((e) => {
         console.error(e);
         throw e;
       });
-      console.log("Create permissioned LB pair", txHash);
 
-      [pairKey] = deriveCustomizablePermissionlessLbPair(WEN, USDC, programId);
+      [pairKey] = await deriveCustomizablePermissionlessLbPair(
+        WEN,
+        USDC,
+        programAddress,
+      );
 
-      pair = await DLMM.create(connection, pairKey, {
+      pair = await DLMM.create(rpc, pairKey, {
         cluster: "localhost",
       });
     });
 
     it("seed liquidity", async () => {
-      const currentSlot = await connection.getSlot();
+      const currentSlot = svm.getClock().slot;
 
-      const lockReleaseSlot = lockDuration.add(new BN(currentSlot));
+      const lockReleaseSlot = lockDuration + currentSlot;
 
       const {
         sendPositionOwnerTokenProveIxs,
         initializeBinArraysAndPositionIxs,
         addLiquidityIxs,
       } = await pair.seedLiquidity(
-        positionOwner.publicKey,
+        positionOwner.address,
         seedAmount,
         curvature,
         minPrice,
         maxPrice,
-        baseKeypair.publicKey,
-        admin.publicKey,
-        feeOwner.publicKey,
-        admin.publicKey,
+        baseKeypair,
+        admin,
+        feeOwner.address,
+        admin,
         lockReleaseSlot,
         true,
       );
 
       // Send token prove
       {
-        const { blockhash, lastValidBlockHeight } =
-          await connection.getLatestBlockhash("confirmed");
-
-        const transaction = new Transaction({
-          feePayer: admin.publicKey,
-          blockhash,
-          lastValidBlockHeight,
-        }).add(...sendPositionOwnerTokenProveIxs);
-
-        await sendAndConfirmTransaction(connection, transaction, [admin]);
+        await sendTransaction(svm, sendPositionOwnerTokenProveIxs, admin);
       }
 
       // Initialize all bin array and position, transaction order can be in sequence or not
       {
-        const { blockhash, lastValidBlockHeight } =
-          await connection.getLatestBlockhash("confirmed");
-        const transactions = [];
-
         for (const groupIx of initializeBinArraysAndPositionIxs) {
-          const tx = new Transaction({
-            feePayer: admin.publicKey,
-            blockhash,
-            lastValidBlockHeight,
-          }).add(...groupIx);
-
-          const signers = [admin, baseKeypair];
-
-          transactions.push(sendAndConfirmTransaction(connection, tx, signers));
-        }
-
-        await Promise.all(transactions)
-          .then((txs) => {
-            txs.map(console.log);
-          })
-          .catch((e) => {
+          await sendTransaction(svm, groupIx, admin).catch((e) => {
             console.error(e);
             throw e;
           });
+        }
       }
 
-      const beforeTokenXBalance = await connection
-        .getTokenAccountBalance(userWEN)
-        .then((i) => new BN(i.value.amount));
+      const beforeTokenXBalance = getBalance(svm, userWEN);
 
       {
-        const { blockhash, lastValidBlockHeight } =
-          await connection.getLatestBlockhash("confirmed");
-
-        const transactions = [];
-
         // Deposit to positions created in above step. The add liquidity order can be in sequence or not.
         for (const groupIx of addLiquidityIxs) {
-          const tx = new Transaction({
-            feePayer: admin.publicKey,
-            blockhash,
-            lastValidBlockHeight,
-          }).add(...groupIx);
-
-          const signers = [admin];
-
-          transactions.push(sendAndConfirmTransaction(connection, tx, signers));
-        }
-
-        await Promise.all(transactions)
-          .then((txs) => {
-            txs.map(console.log);
-          })
-          .catch((e) => {
+          await sendTransaction(svm, groupIx, admin).catch((e) => {
             console.error(e);
             throw e;
           });
+        }
       }
 
-      const afterTokenXBalance = await connection
-        .getTokenAccountBalance(userWEN)
-        .then((i) => new BN(i.value.amount));
+      const afterTokenXBalance = getBalance(svm, userWEN);
 
-      const actualDepositedAmount = beforeTokenXBalance.sub(afterTokenXBalance);
+      const actualDepositedAmount = beforeTokenXBalance - afterTokenXBalance;
       expect(actualDepositedAmount.toString()).toEqual(seedAmount.toString());
 
       const positions = await pair.getPositionsByUserAndLbPair(
-        positionOwner.publicKey,
+        positionOwner.address,
       );
 
       const positionKeys = positions.userPositions.map((p) => p.publicKey);
-      const positionStates =
-        await pair.program.account.positionV2.fetchMultiple(positionKeys);
+      const positionStates = (await fetchAllPositionV2(rpc, positionKeys)).map(
+        (p) => p.data,
+      );
 
       for (const state of positionStates) {
-        expect(state.feeOwner.toBase58()).toBe(feeOwner.publicKey.toBase58());
-        expect(state.owner.toBase58()).toBe(positionOwner.publicKey.toBase58());
+        expect(state.feeOwner).toBe(feeOwner.address);
+        expect(state.owner).toBe(positionOwner.address);
         expect(state.lockReleasePoint.toString()).toBe(
           lockReleaseSlot.toString(),
         );
@@ -330,7 +229,11 @@ describe("ILM test", () => {
 
       let binArrays = await pair.getBinArrays();
       binArrays = binArrays.sort((a, b) =>
-        a.account.index.cmp(b.account.index),
+        a.account.index < b.account.index
+          ? -1
+          : a.account.index > b.account.index
+            ? 1
+            : 0,
       );
 
       const binLiquidities = binArrays
@@ -339,9 +242,8 @@ describe("ILM test", () => {
             ba.account.index,
           );
           const binWithLiquidity: [number, number][] = [];
-          for (let i = lowerBinId.toNumber(); i <= upperBinId.toNumber(); i++) {
-            const binAmountX =
-              ba.account.bins[i - lowerBinId.toNumber()].amountX;
+          for (let i = lowerBinId; i <= upperBinId; i++) {
+            const binAmountX = ba.account.bins[i - lowerBinId].amountX;
             const binPrice = getPriceOfBinByBinId(i, pair.lbPair.binStep);
             const liquidity = new Decimal(binAmountX.toString())
               .mul(binPrice)
@@ -360,16 +262,16 @@ describe("ILM test", () => {
   });
 
   describe("Shaky", () => {
-    const baseKeypair = Keypair.generate();
+    let baseKeypair: Awaited<ReturnType<typeof generateKeyPairSigner>>;
     const sharkyDecimal = 6;
     const usdcDecimal = 6;
-    const feeBps = new BN(250);
+    const feeBps = 250;
 
-    let SHARKY: web3.PublicKey;
-    let USDC: web3.PublicKey;
-    let userSHAKY: web3.PublicKey;
-    let userUSDC: web3.PublicKey;
-    let pairKey: web3.PublicKey;
+    let SHARKY: Address;
+    let USDC: Address;
+    let userSHAKY: Address;
+    let userUSDC: Address;
+    let pairKey: Address;
     let pair: DLMM;
 
     const toLamportMultiplier = new Decimal(
@@ -380,7 +282,7 @@ describe("ILM test", () => {
     const maxPrice = 1.62;
     const binStep = 80;
     const curvature = 1;
-    const seedAmount = new BN(5_000_000_000_000);
+    const seedAmount = 5_000_000_000_000n;
 
     const minBinId = DLMM.getBinIdFromPrice(
       new Decimal(minPrice).mul(toLamportMultiplier),
@@ -389,99 +291,57 @@ describe("ILM test", () => {
     );
 
     beforeAll(async () => {
-      SHARKY = await createMint(
-        connection,
-        admin,
-        admin.publicKey,
-        null,
-        sharkyDecimal,
-        Keypair.generate(),
-        null,
-        TOKEN_PROGRAM_ID,
-      );
+      baseKeypair = await generateKeyPairSigner();
 
-      USDC = await createMint(
-        connection,
-        admin,
-        admin.publicKey,
-        null,
-        usdcDecimal,
-        Keypair.generate(),
-        null,
-        TOKEN_PROGRAM_ID,
-      );
+      SHARKY = await createMint(svm, admin, sharkyDecimal);
 
-      const userShakyInfo = await getOrCreateAssociatedTokenAccount(
-        connection,
+      USDC = await createMint(svm, admin, usdcDecimal);
+
+      userSHAKY = await getOrCreateAssociatedTokenAccount(
+        svm,
         admin,
         SHARKY,
-        admin.publicKey,
-        false,
-        "confirmed",
-        {
-          commitment: "confirmed",
-        },
-        TOKEN_PROGRAM_ID,
-        ASSOCIATED_TOKEN_PROGRAM_ID,
+        admin.address,
       );
-      userSHAKY = userShakyInfo.address;
 
-      const userUsdcInfo = await getOrCreateAssociatedTokenAccount(
-        connection,
+      userUSDC = await getOrCreateAssociatedTokenAccount(
+        svm,
         admin,
         USDC,
-        admin.publicKey,
-        false,
-        "confirmed",
-        {
-          commitment: "confirmed",
-        },
-        TOKEN_PROGRAM_ID,
-        ASSOCIATED_TOKEN_PROGRAM_ID,
-      );
-      userUSDC = userUsdcInfo.address;
-
-      await mintTo(
-        connection,
-        admin,
-        SHARKY,
-        userSHAKY,
-        admin.publicKey,
-        200_000_000_000 * 10 ** sharkyDecimal,
-        [],
-        {
-          commitment: "confirmed",
-        },
-        TOKEN_PROGRAM_ID,
+        admin.address,
       );
 
       await mintTo(
-        connection,
+        svm,
         admin,
-        USDC,
-        userUSDC,
-        admin.publicKey,
-        1_000_000_000 * 10 ** usdcDecimal,
-        [],
-        {
-          commitment: "confirmed",
-        },
-        TOKEN_PROGRAM_ID,
+        SHARKY,
+        admin,
+        admin.address,
+        200_000_000_000n * 10n ** BigInt(sharkyDecimal),
       );
 
-      const slot = await connection.getSlot();
-      const activationPoint = new BN(slot).add(new BN(100));
+      await mintTo(
+        svm,
+        admin,
+        USDC,
+        admin,
+        admin.address,
+        1_000_000_000n * 10n ** BigInt(usdcDecimal),
+      );
 
-      let rawTx = await DLMM.createCustomizablePermissionlessLbPair(
-        connection,
-        new BN(binStep),
+      const slot = svm.getClock().slot;
+      const activationPoint = slot + 100n;
+
+      const rawTx = await DLMM.createCustomizablePermissionlessLbPair(
+        rpc,
+        binStep,
         SHARKY,
         USDC,
-        new BN(minBinId.toString()),
+        minBinId,
         feeBps,
         ActivationType.Slot,
         false, // No alpha vault. Set to true the program will deterministically whitelist the alpha vault to swap before the pool start trading. Check: https://github.com/MeteoraAg/alpha-vault-sdk initialize{Prorata|Fcfs}Vault method to create the alpha vault.
-        admin.publicKey,
+        admin,
         activationPoint,
         false,
         null,
@@ -491,141 +351,89 @@ describe("ILM test", () => {
         },
       );
 
-      let txHash = await sendAndConfirmTransaction(connection, rawTx, [
-        admin,
-      ]).catch((e) => {
+      await sendTransaction(svm, rawTx.instructions, admin).catch((e) => {
         console.error(e);
         throw e;
       });
-      console.log("Create permissioned LB pair", txHash);
 
-      [pairKey] = deriveCustomizablePermissionlessLbPair(
+      [pairKey] = await deriveCustomizablePermissionlessLbPair(
         SHARKY,
         USDC,
-        programId,
+        programAddress,
       );
 
-      pair = await DLMM.create(connection, pairKey, {
+      pair = await DLMM.create(rpc, pairKey, {
         cluster: "localhost",
       });
     });
 
     it("seed liquidity", async () => {
-      const currentSlot = await connection.getSlot();
+      const currentSlot = svm.getClock().slot;
 
-      const lockReleaseSlot = new BN(currentSlot).add(lockDuration);
+      const lockReleaseSlot = currentSlot + lockDuration;
 
       const {
         sendPositionOwnerTokenProveIxs,
         initializeBinArraysAndPositionIxs,
         addLiquidityIxs,
       } = await pair.seedLiquidity(
-        positionOwner.publicKey,
+        positionOwner.address,
         seedAmount,
         curvature,
         minPrice,
         maxPrice,
-        baseKeypair.publicKey,
-        admin.publicKey,
-        feeOwner.publicKey,
-        admin.publicKey,
+        baseKeypair,
+        admin,
+        feeOwner.address,
+        admin,
         lockReleaseSlot,
         true,
       );
 
       // Send token prove
       {
-        const { blockhash, lastValidBlockHeight } =
-          await connection.getLatestBlockhash("confirmed");
-
-        const transaction = new Transaction({
-          feePayer: admin.publicKey,
-          blockhash,
-          lastValidBlockHeight,
-        }).add(...sendPositionOwnerTokenProveIxs);
-
-        await sendAndConfirmTransaction(connection, transaction, [admin]);
+        await sendTransaction(svm, sendPositionOwnerTokenProveIxs, admin);
       }
 
       // Initialize all bin array and position, transaction order can be in sequence or not
       {
-        const { blockhash, lastValidBlockHeight } =
-          await connection.getLatestBlockhash("confirmed");
-        const transactions = [];
-
         for (const groupIx of initializeBinArraysAndPositionIxs) {
-          const tx = new Transaction({
-            feePayer: admin.publicKey,
-            blockhash,
-            lastValidBlockHeight,
-          }).add(...groupIx);
-
-          const signers = [admin, baseKeypair];
-
-          transactions.push(sendAndConfirmTransaction(connection, tx, signers));
-        }
-
-        await Promise.all(transactions)
-          .then((txs) => {
-            txs.map(console.log);
-          })
-          .catch((e) => {
+          await sendTransaction(svm, groupIx, admin).catch((e) => {
             console.error(e);
             throw e;
           });
+        }
       }
 
-      const beforeTokenXBalance = await connection
-        .getTokenAccountBalance(userSHAKY)
-        .then((i) => new BN(i.value.amount));
+      const beforeTokenXBalance = getBalance(svm, userSHAKY);
 
       {
-        const { blockhash, lastValidBlockHeight } =
-          await connection.getLatestBlockhash("confirmed");
-
-        const transactions = [];
-
         // Deposit to positions created in above step. The add liquidity order can be in sequence or not.
         for (const groupIx of addLiquidityIxs) {
-          const tx = new Transaction({
-            feePayer: admin.publicKey,
-            blockhash,
-            lastValidBlockHeight,
-          }).add(...groupIx);
-
-          const signers = [admin];
-
-          transactions.push(sendAndConfirmTransaction(connection, tx, signers));
-        }
-
-        await Promise.all(transactions)
-          .then((txs) => {
-            txs.map(console.log);
-          })
-          .catch((e) => {
+          await sendTransaction(svm, groupIx, admin).catch((e) => {
             console.error(e);
             throw e;
           });
+        }
       }
 
-      const afterTokenXBalance = await connection
-        .getTokenAccountBalance(userSHAKY)
-        .then((i) => new BN(i.value.amount));
+      const afterTokenXBalance = getBalance(svm, userSHAKY);
 
-      const actualDepositedAmount = beforeTokenXBalance.sub(afterTokenXBalance);
+      const actualDepositedAmount = beforeTokenXBalance - afterTokenXBalance;
       expect(actualDepositedAmount.toString()).toEqual(seedAmount.toString());
 
       const positions = await pair.getPositionsByUserAndLbPair(
-        positionOwner.publicKey,
+        positionOwner.address,
       );
 
       const positionKeys = positions.userPositions.map((p) => p.publicKey);
-      const positionStates =
-        await pair.program.account.positionV2.fetchMultiple(positionKeys);
+      const positionStates = (await fetchAllPositionV2(rpc, positionKeys)).map(
+        (p) => p.data,
+      );
 
       for (const state of positionStates) {
-        expect(state.feeOwner.toBase58()).toBe(feeOwner.publicKey.toBase58());
-        expect(state.owner.toBase58()).toBe(positionOwner.publicKey.toBase58());
+        expect(state.feeOwner).toBe(feeOwner.address);
+        expect(state.owner).toBe(positionOwner.address);
         expect(state.lockReleasePoint.toString()).toBe(
           lockReleaseSlot.toString(),
         );
@@ -633,7 +441,11 @@ describe("ILM test", () => {
 
       let binArrays = await pair.getBinArrays();
       binArrays = binArrays.sort((a, b) =>
-        a.account.index.cmp(b.account.index),
+        a.account.index < b.account.index
+          ? -1
+          : a.account.index > b.account.index
+            ? 1
+            : 0,
       );
 
       const binLiquidities = binArrays
@@ -642,9 +454,8 @@ describe("ILM test", () => {
             ba.account.index,
           );
           const binWithLiquidity: [number, number][] = [];
-          for (let i = lowerBinId.toNumber(); i <= upperBinId.toNumber(); i++) {
-            const binAmountX =
-              ba.account.bins[i - lowerBinId.toNumber()].amountX;
+          for (let i = lowerBinId; i <= upperBinId; i++) {
+            const binAmountX = ba.account.bins[i - lowerBinId].amountX;
             const binPrice = getPriceOfBinByBinId(i, pair.lbPair.binStep);
             const liquidity = new Decimal(binAmountX.toString())
               .mul(binPrice)
@@ -663,20 +474,20 @@ describe("ILM test", () => {
   });
 
   describe("Token 2022", () => {
-    const baseKeypair = Keypair.generate();
+    let baseKeypair: Awaited<ReturnType<typeof generateKeyPairSigner>>;
     const dummyDecimal = 6;
     const usdcDecimal = 6;
-    const feeBps = new BN(250);
+    const feeBps = 250;
 
     const transferFeeBps = 500; // 5%
     const maxFee = BigInt(100_000) * BigInt(10 ** dummyDecimal);
 
-    const DUMMYKeypair = Keypair.generate();
-    let DUMMY: web3.PublicKey = DUMMYKeypair.publicKey;
-    let USDC: web3.PublicKey;
-    let userDUMMY: web3.PublicKey;
-    let userUSDC: web3.PublicKey;
-    let pairKey: web3.PublicKey;
+    let DUMMYKeypair: Awaited<ReturnType<typeof generateKeyPairSigner>>;
+    let DUMMY: Address;
+    let USDC: Address;
+    let userDUMMY: Address;
+    let userUSDC: Address;
+    let pairKey: Address;
     let pair: DLMM;
 
     const toLamportMultiplier = new Decimal(10 ** (usdcDecimal - dummyDecimal));
@@ -685,7 +496,7 @@ describe("ILM test", () => {
     const maxPrice = 1.62;
     const binStep = 80;
     const curvature = 1;
-    const seedAmount = new BN(5_000_000_000_000);
+    const seedAmount = 5_000_000_000_000n;
 
     const minBinId = DLMM.getBinIdFromPrice(
       new Decimal(minPrice).mul(toLamportMultiplier),
@@ -694,189 +505,105 @@ describe("ILM test", () => {
     );
 
     beforeAll(async () => {
-      await connection.requestAirdrop(
-        operatorKeypair.publicKey,
-        10 * LAMPORTS_PER_SOL,
-      );
+      baseKeypair = await generateKeyPairSigner();
+      DUMMYKeypair = await generateKeyPairSigner();
+      DUMMY = DUMMYKeypair.address;
 
-      const extensions = [
-        ExtensionType.TransferFeeConfig,
-        ExtensionType.TransferHook,
-      ];
+      svm.airdrop(operatorKeypair.address, lamports(10n * LAMPORTS_PER_SOL));
 
-      const mintLen = getMintLen(extensions);
-      const minLamports =
-        await connection.getMinimumBalanceForRentExemption(mintLen);
-
-      const createDummyTx = new Transaction()
-        .add(
-          SystemProgram.createAccount({
-            fromPubkey: admin.publicKey,
-            newAccountPubkey: DUMMYKeypair.publicKey,
-            space: mintLen,
-            lamports: minLamports,
-            programId: TOKEN_2022_PROGRAM_ID,
-          }),
-        )
-        .add(
-          createInitializeTransferFeeConfigInstruction(
-            DUMMY,
-            admin.publicKey,
-            admin.publicKey,
-            transferFeeBps,
-            maxFee,
-            TOKEN_2022_PROGRAM_ID,
-          ),
-        )
-        .add(
-          createInitializeTransferHookInstruction(
-            DUMMY,
-            admin.publicKey,
-            TRANSFER_HOOK_COUNTER_PROGRAM_ID,
-            TOKEN_2022_PROGRAM_ID,
-          ),
-        )
-        .add(
-          createInitializeMintInstruction(
-            DUMMY,
-            dummyDecimal,
-            admin.publicKey,
-            null,
-            TOKEN_2022_PROGRAM_ID,
-          ),
-        );
-
-      await sendAndConfirmTransaction(
-        connection,
-        createDummyTx,
-        [admin, DUMMYKeypair],
-        { commitment: "confirmed" },
-      );
-
-      const transferHookCounterProgram = createTransferHookCounterProgram(
-        new Wallet(admin),
-        TRANSFER_HOOK_COUNTER_PROGRAM_ID,
-        connection,
-      );
-
-      await createExtraAccountMetaListAndCounter(
-        connection,
+      await createToken2022Mint(
+        svm,
         admin,
-        transferHookCounterProgram,
-        DUMMY,
+        [
+          {
+            type: "TransferFeeConfig",
+            transferFeeBasisPoints: transferFeeBps,
+            maximumFee: maxFee,
+          },
+          {
+            type: "TransferHook",
+            programAddress: TRANSFER_HOOK_COUNTER_PROGRAM_ADDRESS,
+          },
+        ],
+        dummyDecimal,
+        DUMMYKeypair,
       );
 
-      USDC = await createMint(
-        connection,
-        admin,
-        admin.publicKey,
-        null,
-        usdcDecimal,
-        Keypair.generate(),
-        null,
-        TOKEN_PROGRAM_ID,
-      );
+      await createExtraAccountMetaListAndCounter(svm, admin, DUMMY);
 
-      const userDummyInfo = await getOrCreateAssociatedTokenAccount(
-        connection,
+      USDC = await createMint(svm, admin, usdcDecimal);
+
+      userDUMMY = await getOrCreateAssociatedTokenAccount(
+        svm,
         admin,
         DUMMY,
-        admin.publicKey,
-        false,
-        "confirmed",
-        {
-          commitment: "confirmed",
-        },
-        TOKEN_2022_PROGRAM_ID,
-        ASSOCIATED_TOKEN_PROGRAM_ID,
+        admin.address,
+        TOKEN_2022_PROGRAM_ADDRESS,
       );
-      userDUMMY = userDummyInfo.address;
 
       await mintTo(
-        connection,
+        svm,
         admin,
         DUMMY,
-        userDUMMY,
         admin,
-        BigInt(100_000_000_000_000) * BigInt(10 ** dummyDecimal),
-        [],
-        {
-          commitment: "confirmed",
-        },
-        TOKEN_2022_PROGRAM_ID,
+        admin.address,
+        BigInt(10_000_000_000_000) * BigInt(10 ** dummyDecimal),
+        TOKEN_2022_PROGRAM_ADDRESS,
       );
 
-      const userUsdcInfo = await getOrCreateAssociatedTokenAccount(
-        connection,
+      userUSDC = await getOrCreateAssociatedTokenAccount(
+        svm,
         admin,
         USDC,
-        admin.publicKey,
-        false,
-        "confirmed",
-        {
-          commitment: "confirmed",
-        },
-        TOKEN_PROGRAM_ID,
-        ASSOCIATED_TOKEN_PROGRAM_ID,
+        admin.address,
       );
-      userUSDC = userUsdcInfo.address;
 
       await mintTo(
-        connection,
+        svm,
         admin,
         USDC,
-        userUSDC,
-        admin.publicKey,
-        1_000_000_000 * 10 ** usdcDecimal,
-        [],
-        {
-          commitment: "confirmed",
-        },
-        TOKEN_PROGRAM_ID,
+        admin,
+        admin.address,
+        1_000_000_000n * 10n ** BigInt(usdcDecimal),
       );
 
-      const [dummyTokenBadge] = deriveTokenBadge(DUMMY, program.programId);
+      const [dummyTokenBadge] = await deriveTokenBadge(DUMMY, programAddress);
 
       const operatorPda = await createWhitelistOperator(
-        connection,
+        svm,
         admin,
-        operatorKeypair.publicKey,
+        operatorKeypair.address,
         [OperatorPermission.InitializeTokenBadge],
-        program.programId,
+        programAddress,
       );
 
-      const initTokenBadgeIx = await program.methods
-        .initializeTokenBadge()
-        .accountsPartial({
+      const initTokenBadgeIx = getInitializeTokenBadgeInstruction(
+        {
           tokenBadge: dummyTokenBadge,
-          signer: operatorKeypair.publicKey,
-          systemProgram: SystemProgram.programId,
+          signer: operatorKeypair,
           tokenMint: DUMMY,
           operator: operatorPda,
-          payer: operatorKeypair.publicKey,
-        })
-        .instruction();
-
-      await sendTransactionAndConfirm(
-        connection,
-        [initTokenBadgeIx],
-        operatorKeypair,
-        [operatorKeypair],
+          payer: operatorKeypair,
+          systemProgram: SYSTEM_PROGRAM_ADDRESS,
+        },
+        { programAddress },
       );
 
-      const slot = await connection.getSlot();
-      const activationPoint = new BN(slot).add(new BN(100));
+      await sendTransaction(svm, [initTokenBadgeIx], operatorKeypair);
 
-      let rawTx = await DLMM.createCustomizablePermissionlessLbPair2(
-        connection,
-        new BN(binStep),
+      const slot = svm.getClock().slot;
+      const activationPoint = slot + 100n;
+
+      const rawTx = await DLMM.createCustomizablePermissionlessLbPair2(
+        rpc,
+        binStep,
         DUMMY,
         USDC,
-        new BN(minBinId.toString()),
+        minBinId,
         feeBps,
         ActivationType.Slot,
         false, // No alpha vault. Set to true the program will deterministically whitelist the alpha vault to swap before the pool start trading. Check: https://github.com/MeteoraAg/alpha-vault-sdk initialize{Prorata|Fcfs}Vault method to create the alpha vault.
-        admin.publicKey,
+        admin,
         activationPoint,
         false,
         null,
@@ -886,141 +613,89 @@ describe("ILM test", () => {
         },
       );
 
-      let txHash = await sendAndConfirmTransaction(connection, rawTx, [
-        admin,
-      ]).catch((e) => {
+      await sendTransaction(svm, rawTx.instructions, admin).catch((e) => {
         console.error(e);
         throw e;
       });
-      console.log("Create permissioned LB pair", txHash);
 
-      [pairKey] = deriveCustomizablePermissionlessLbPair(
+      [pairKey] = await deriveCustomizablePermissionlessLbPair(
         DUMMY,
         USDC,
-        programId,
+        programAddress,
       );
 
-      pair = await DLMM.create(connection, pairKey, {
+      pair = await DLMM.create(rpc, pairKey, {
         cluster: "localhost",
       });
     });
 
     it("seed liquidity", async () => {
-      const currentSlot = await connection.getSlot();
+      const currentSlot = svm.getClock().slot;
 
-      const lockReleaseSlot = new BN(currentSlot).add(lockDuration);
+      const lockReleaseSlot = currentSlot + lockDuration;
 
       const {
         sendPositionOwnerTokenProveIxs,
         initializeBinArraysAndPositionIxs,
         addLiquidityIxs,
       } = await pair.seedLiquidity(
-        positionOwner.publicKey,
+        positionOwner.address,
         seedAmount,
         curvature,
         minPrice,
         maxPrice,
-        baseKeypair.publicKey,
-        admin.publicKey,
-        feeOwner.publicKey,
-        admin.publicKey,
+        baseKeypair,
+        admin,
+        feeOwner.address,
+        admin,
         lockReleaseSlot,
         true,
       );
 
       // Send token prove
       {
-        const { blockhash, lastValidBlockHeight } =
-          await connection.getLatestBlockhash("confirmed");
-
-        const transaction = new Transaction({
-          feePayer: admin.publicKey,
-          blockhash,
-          lastValidBlockHeight,
-        }).add(...sendPositionOwnerTokenProveIxs);
-
-        await sendAndConfirmTransaction(connection, transaction, [admin]);
+        await sendTransaction(svm, sendPositionOwnerTokenProveIxs, admin);
       }
 
       // Initialize all bin array and position, transaction order can be in sequence or not
       {
-        const { blockhash, lastValidBlockHeight } =
-          await connection.getLatestBlockhash("confirmed");
-        const transactions = [];
-
         for (const groupIx of initializeBinArraysAndPositionIxs) {
-          const tx = new Transaction({
-            feePayer: admin.publicKey,
-            blockhash,
-            lastValidBlockHeight,
-          }).add(...groupIx);
-
-          const signers = [admin, baseKeypair];
-
-          transactions.push(sendAndConfirmTransaction(connection, tx, signers));
-        }
-
-        await Promise.all(transactions)
-          .then((txs) => {
-            txs.map(console.log);
-          })
-          .catch((e) => {
+          await sendTransaction(svm, groupIx, admin).catch((e) => {
             console.error(e);
             throw e;
           });
+        }
       }
 
-      const beforeTokenXBalance = await connection
-        .getTokenAccountBalance(pair.lbPair.reserveX)
-        .then((i) => new BN(i.value.amount));
+      const beforeTokenXBalance = getBalance(svm, pair.lbPair.reserveX);
 
       {
-        const { blockhash, lastValidBlockHeight } =
-          await connection.getLatestBlockhash("confirmed");
-
-        const transactions = [];
-
         // Deposit to positions created in above step. The add liquidity order can be in sequence or not.
         for (const groupIx of addLiquidityIxs) {
-          const tx = new Transaction({
-            feePayer: admin.publicKey,
-            blockhash,
-            lastValidBlockHeight,
-          }).add(...groupIx);
-
-          const signers = [admin];
-
-          transactions.push(sendAndConfirmTransaction(connection, tx, signers));
-        }
-
-        await Promise.all(transactions)
-          .then((txs) => {
-            txs.map(console.log);
-          })
-          .catch((e) => {
+          await sendTransaction(svm, groupIx, admin).catch((e) => {
             console.error(e);
             throw e;
           });
+        }
       }
 
-      const afterTokenXBalance = await connection
-        .getTokenAccountBalance(pair.lbPair.reserveX)
-        .then((i) => new BN(i.value.amount));
+      const afterTokenXBalance = getBalance(svm, pair.lbPair.reserveX);
 
-      const actualDepositedAmount = afterTokenXBalance.sub(beforeTokenXBalance);
+      const actualDepositedAmount = afterTokenXBalance - beforeTokenXBalance;
       expect(actualDepositedAmount.toString()).toEqual(seedAmount.toString());
 
       const positions = await pair.getPositionsByUserAndLbPair(
-        positionOwner.publicKey,
+        positionOwner.address,
       );
 
       const positionKeys = positions.userPositions.map((p) => p.publicKey);
-      const positionStates =
-        await pair.program.account.positionV2.fetchMultiple(positionKeys);
+      const positionStates = (await fetchAllPositionV2(rpc, positionKeys)).map(
+        (p) => p.data,
+      );
 
       for (const state of positionStates) {
-        expect(state.feeOwner.toBase58()).toBe(feeOwner.publicKey.toBase58());
-        expect(state.owner.toBase58()).toBe(positionOwner.publicKey.toBase58());
+        expect(state.feeOwner).toBe(feeOwner.address);
+        expect(state.owner).toBe(positionOwner.address);
         expect(state.lockReleasePoint.toString()).toBe(
           lockReleaseSlot.toString(),
         );
@@ -1028,7 +703,11 @@ describe("ILM test", () => {
 
       let binArrays = await pair.getBinArrays();
       binArrays = binArrays.sort((a, b) =>
-        a.account.index.cmp(b.account.index),
+        a.account.index < b.account.index
+          ? -1
+          : a.account.index > b.account.index
+            ? 1
+            : 0,
       );
 
       const binLiquidities = binArrays
@@ -1037,9 +716,8 @@ describe("ILM test", () => {
             ba.account.index,
           );
           const binWithLiquidity: [number, number][] = [];
-          for (let i = lowerBinId.toNumber(); i <= upperBinId.toNumber(); i++) {
-            const binAmountX =
-              ba.account.bins[i - lowerBinId.toNumber()].amountX;
+          for (let i = lowerBinId; i <= upperBinId; i++) {
+            const binAmountX = ba.account.bins[i - lowerBinId].amountX;
             const binPrice = getPriceOfBinByBinId(i, pair.lbPair.binStep);
             const liquidity = new Decimal(binAmountX.toString())
               .mul(binPrice)
@@ -1060,17 +738,17 @@ describe("ILM test", () => {
 
 describe("Edge test", () => {
   describe("Thin liquidity at the beginning of the curve", () => {
-    const baseKeypair = Keypair.generate();
-    const feePayerKeypair = Keypair.generate();
+    let baseKeypair: Awaited<ReturnType<typeof generateKeyPairSigner>>;
+    let feePayerKeypair: Awaited<ReturnType<typeof generateKeyPairSigner>>;
     const tokenDecimal = 8;
     const usdcDecimal = 6;
-    const feeBps = new BN(500);
+    const feeBps = 500;
 
-    let TOKEN: web3.PublicKey;
-    let USDC: web3.PublicKey;
-    let userTOKEN: web3.PublicKey;
-    let userUSDC: web3.PublicKey;
-    let pairKey: web3.PublicKey;
+    let TOKEN: Address;
+    let USDC: Address;
+    let userTOKEN: Address;
+    let userUSDC: Address;
+    let pairKey: Address;
     let pair: DLMM;
 
     const toLamportMultiplier = new Decimal(10 ** (usdcDecimal - tokenDecimal));
@@ -1079,7 +757,7 @@ describe("Edge test", () => {
     const maxPrice = 0.006966448211669921;
     const binStep = 100;
     const curvature = 0.4;
-    const seedAmount = new BN("19600000").mul(new BN(10 ** tokenDecimal));
+    const seedAmount = BigInt("19600000") * BigInt(10 ** tokenDecimal);
 
     const minBinId = DLMM.getBinIdFromPrice(
       new Decimal(minPrice).mul(toLamportMultiplier),
@@ -1088,104 +766,60 @@ describe("Edge test", () => {
     );
 
     beforeAll(async () => {
-      await connection.requestAirdrop(
-        feePayerKeypair.publicKey,
-        10 * LAMPORTS_PER_SOL,
-      );
+      baseKeypair = await generateKeyPairSigner();
+      feePayerKeypair = await generateKeyPairSigner();
 
-      TOKEN = await createMint(
-        connection,
-        admin,
-        admin.publicKey,
-        null,
-        tokenDecimal,
-        Keypair.generate(),
-        null,
-        TOKEN_PROGRAM_ID,
-      );
+      svm.airdrop(feePayerKeypair.address, lamports(10n * LAMPORTS_PER_SOL));
 
-      USDC = await createMint(
-        connection,
-        admin,
-        admin.publicKey,
-        null,
-        usdcDecimal,
-        Keypair.generate(),
-        null,
-        TOKEN_PROGRAM_ID,
-      );
+      TOKEN = await createMint(svm, admin, tokenDecimal);
 
-      const userTokenInfo = await getOrCreateAssociatedTokenAccount(
-        connection,
+      USDC = await createMint(svm, admin, usdcDecimal);
+
+      userTOKEN = await getOrCreateAssociatedTokenAccount(
+        svm,
         admin,
         TOKEN,
-        admin.publicKey,
-        false,
-        "confirmed",
-        {
-          commitment: "confirmed",
-        },
-        TOKEN_PROGRAM_ID,
-        ASSOCIATED_TOKEN_PROGRAM_ID,
+        admin.address,
       );
-      userTOKEN = userTokenInfo.address;
 
-      const userUsdcInfo = await getOrCreateAssociatedTokenAccount(
-        connection,
+      userUSDC = await getOrCreateAssociatedTokenAccount(
+        svm,
         admin,
         USDC,
-        admin.publicKey,
-        false,
-        "confirmed",
-        {
-          commitment: "confirmed",
-        },
-        TOKEN_PROGRAM_ID,
-        ASSOCIATED_TOKEN_PROGRAM_ID,
-      );
-      userUSDC = userUsdcInfo.address;
-
-      await mintTo(
-        connection,
-        admin,
-        TOKEN,
-        userTOKEN,
-        admin.publicKey,
-        200_000_000_000 * 10 ** tokenDecimal,
-        [],
-        {
-          commitment: "confirmed",
-        },
-        TOKEN_PROGRAM_ID,
+        admin.address,
       );
 
       await mintTo(
-        connection,
+        svm,
         admin,
-        USDC,
-        userUSDC,
-        admin.publicKey,
-        1_000_000_000 * 10 ** usdcDecimal,
-        [],
-        {
-          commitment: "confirmed",
-        },
-        TOKEN_PROGRAM_ID,
+        TOKEN,
+        admin,
+        admin.address,
+        100_000_000_000n * 10n ** BigInt(tokenDecimal),
       );
 
-      const slot = await connection.getSlot();
-      const activationPoint = new BN(slot).add(new BN(100));
+      await mintTo(
+        svm,
+        admin,
+        USDC,
+        admin,
+        admin.address,
+        1_000_000_000n * 10n ** BigInt(usdcDecimal),
+      );
 
-      let rawTx = await DLMM.createCustomizablePermissionlessLbPair2(
-        connection,
-        new BN(binStep),
+      const slot = svm.getClock().slot;
+      const activationPoint = slot + 100n;
+
+      const rawTx = await DLMM.createCustomizablePermissionlessLbPair2(
+        rpc,
+        binStep,
         TOKEN,
         USDC,
-        new BN(minBinId.toString()),
+        minBinId,
         feeBps,
         ActivationType.Slot,
         false, // No alpha vault. Set to true the program will deterministically whitelist the alpha vault to swap before the pool start trading. Check: https://github.com/MeteoraAg/alpha-vault-sdk initialize{Prorata|Fcfs}Vault method to create the alpha vault.
-        admin.publicKey,
+        admin,
         activationPoint,
         false,
         null,
@@ -1195,40 +829,37 @@ describe("Edge test", () => {
         },
       );
 
-      let txHash = await sendAndConfirmTransaction(connection, rawTx, [
-        admin,
-      ]).catch((e) => {
+      await sendTransaction(svm, rawTx.instructions, admin).catch((e) => {
         console.error(e);
         throw e;
       });
-      console.log("Create customlzable permissionless LB pair 2", txHash);
 
-      [pairKey] = deriveCustomizablePermissionlessLbPair(
+      [pairKey] = await deriveCustomizablePermissionlessLbPair(
         TOKEN,
         USDC,
-        programId,
+        programAddress,
       );
 
-      pair = await DLMM.create(connection, pairKey, {
+      pair = await DLMM.create(rpc, pairKey, {
         cluster: "localhost",
       });
     });
 
     it("throws for a bin below the minimum liquidity when asked to", async () => {
-      const currentSlot = await connection.getSlot();
+      const currentSlot = svm.getClock().slot;
 
       await expect(
         pair.seedLiquidity(
-          positionOwner.publicKey,
+          positionOwner.address,
           seedAmount,
           curvature,
           minPrice,
           maxPrice,
-          baseKeypair.publicKey,
-          feePayerKeypair.publicKey,
-          feeOwner.publicKey,
-          admin.publicKey,
-          lockDuration.add(new BN(currentSlot)),
+          baseKeypair,
+          feePayerKeypair,
+          feeOwner.address,
+          admin,
+          lockDuration + currentSlot,
           true,
           true,
         ),
@@ -1238,125 +869,73 @@ describe("Edge test", () => {
     });
 
     it("seed liquidity", async () => {
-      const currentSlot = await connection.getSlot();
+      const currentSlot = svm.getClock().slot;
 
-      const lockReleaseSlot = lockDuration.add(new BN(currentSlot));
+      const lockReleaseSlot = lockDuration + currentSlot;
 
       const {
         sendPositionOwnerTokenProveIxs,
         initializeBinArraysAndPositionIxs,
         addLiquidityIxs,
       } = await pair.seedLiquidity(
-        positionOwner.publicKey,
+        positionOwner.address,
         seedAmount,
         curvature,
         minPrice,
         maxPrice,
-        baseKeypair.publicKey,
-        feePayerKeypair.publicKey,
-        feeOwner.publicKey,
-        admin.publicKey,
+        baseKeypair,
+        feePayerKeypair,
+        feeOwner.address,
+        admin,
         lockReleaseSlot,
         true,
       );
 
       // Send token prove
       {
-        const { blockhash, lastValidBlockHeight } =
-          await connection.getLatestBlockhash("confirmed");
-
-        const transaction = new Transaction({
-          feePayer: admin.publicKey,
-          blockhash,
-          lastValidBlockHeight,
-        }).add(...sendPositionOwnerTokenProveIxs);
-
-        await sendAndConfirmTransaction(connection, transaction, [
-          feePayerKeypair,
-          admin,
-        ]);
+        await sendTransaction(svm, sendPositionOwnerTokenProveIxs, admin);
       }
 
       // Initialize all bin array and position, transaction order can be in sequence or not
       {
-        const { blockhash, lastValidBlockHeight } =
-          await connection.getLatestBlockhash("confirmed");
-        const transactions = [];
-
         for (const groupIx of initializeBinArraysAndPositionIxs) {
-          const tx = new Transaction({
-            feePayer: admin.publicKey,
-            blockhash,
-            lastValidBlockHeight,
-          }).add(...groupIx);
-
-          const signers = [feePayerKeypair, admin, baseKeypair];
-
-          transactions.push(sendAndConfirmTransaction(connection, tx, signers));
-        }
-
-        await Promise.all(transactions)
-          .then((txs) => {
-            txs.map(console.log);
-          })
-          .catch((e) => {
+          await sendTransaction(svm, groupIx, admin).catch((e) => {
             console.error(e);
             throw e;
           });
+        }
       }
 
-      const beforeTokenXBalance = await connection
-        .getTokenAccountBalance(userTOKEN)
-        .then((i) => new BN(i.value.amount));
+      const beforeTokenXBalance = getBalance(svm, userTOKEN);
 
       {
-        const { blockhash, lastValidBlockHeight } =
-          await connection.getLatestBlockhash("confirmed");
-
-        const transactions = [];
-
         // Deposit to positions created in above step. The add liquidity order can be in sequence or not.
         for (const groupIx of addLiquidityIxs) {
-          const tx = new Transaction({
-            feePayer: admin.publicKey,
-            blockhash,
-            lastValidBlockHeight,
-          }).add(...groupIx);
-
-          const signers = [admin];
-
-          transactions.push(sendAndConfirmTransaction(connection, tx, signers));
-        }
-
-        await Promise.all(transactions)
-          .then((txs) => {
-            txs.map(console.log);
-          })
-          .catch((e) => {
+          await sendTransaction(svm, groupIx, admin).catch((e) => {
             console.error(e);
             throw e;
           });
+        }
       }
 
-      const afterTokenXBalance = await connection
-        .getTokenAccountBalance(userTOKEN)
-        .then((i) => new BN(i.value.amount));
+      const afterTokenXBalance = getBalance(svm, userTOKEN);
 
-      const actualDepositedAmount = beforeTokenXBalance.sub(afterTokenXBalance);
+      const actualDepositedAmount = beforeTokenXBalance - afterTokenXBalance;
       console.log(actualDepositedAmount.toString());
       expect(actualDepositedAmount.toString()).toEqual(seedAmount.toString());
 
       const positions = await pair.getPositionsByUserAndLbPair(
-        positionOwner.publicKey,
+        positionOwner.address,
       );
 
       const positionKeys = positions.userPositions.map((p) => p.publicKey);
-      const positionStates =
-        await pair.program.account.positionV2.fetchMultiple(positionKeys);
+      const positionStates = (await fetchAllPositionV2(rpc, positionKeys)).map(
+        (p) => p.data,
+      );
 
       for (const state of positionStates) {
-        expect(state.feeOwner.toBase58()).toBe(feeOwner.publicKey.toBase58());
-        expect(state.owner.toBase58()).toBe(positionOwner.publicKey.toBase58());
+        expect(state.feeOwner).toBe(feeOwner.address);
+        expect(state.owner).toBe(positionOwner.address);
         expect(state.lockReleasePoint.toString()).toBe(
           lockReleaseSlot.toString(),
         );
@@ -1364,7 +943,11 @@ describe("Edge test", () => {
 
       let binArrays = await pair.getBinArrays();
       binArrays = binArrays.sort((a, b) =>
-        a.account.index.cmp(b.account.index),
+        a.account.index < b.account.index
+          ? -1
+          : a.account.index > b.account.index
+            ? 1
+            : 0,
       );
 
       const binLiquidities = binArrays
@@ -1373,9 +956,8 @@ describe("Edge test", () => {
             ba.account.index,
           );
           const binWithLiquidity: [number, number][] = [];
-          for (let i = lowerBinId.toNumber(); i <= upperBinId.toNumber(); i++) {
-            const binAmountX =
-              ba.account.bins[i - lowerBinId.toNumber()].amountX;
+          for (let i = lowerBinId; i <= upperBinId; i++) {
+            const binAmountX = ba.account.bins[i - lowerBinId].amountX;
             const binPrice = getPriceOfBinByBinId(i, pair.lbPair.binStep);
             const liquidity = new Decimal(binAmountX.toString())
               .mul(binPrice)

@@ -1,5 +1,4 @@
 import babar from "babar";
-import BN from "bn.js";
 import { SCALE_OFFSET } from "../dlmm/constants";
 import { getQPriceFromId } from "../dlmm/helpers/math";
 import {
@@ -14,47 +13,47 @@ import { StrategyType } from "../dlmm/types";
 import { assertionWithTolerance } from "./helper";
 
 function assertBinDepositResult(
-  activeId: BN,
-  minDeltaId: BN,
-  maxDeltaId: BN,
+  activeId: number,
+  minDeltaId: number,
+  maxDeltaId: number,
   favorXInActiveBin: boolean,
   amountInBins: AmountIntoBin[],
-  amountX: BN,
-  amountY: BN,
-  tolerance: BN
+  amountX: bigint,
+  amountY: bigint,
+  tolerance: bigint
 ) {
-  const minBinId = activeId.add(minDeltaId);
-  const maxBinId = activeId.add(maxDeltaId);
+  const minBinId = activeId + minDeltaId;
+  const maxBinId = activeId + maxDeltaId;
 
-  let totalAmountX = new BN(0);
-  let totalAmountY = new BN(0);
+  let totalAmountX = 0n;
+  let totalAmountY = 0n;
 
   for (let i = 0; i < amountInBins.length; i++) {
     const { binId, amountX, amountY } = amountInBins[i];
 
     // 1. Check bin range
-    expect(binId.gte(minBinId)).toBeTruthy();
-    expect(binId.lte(maxBinId)).toBeTruthy();
+    expect(binId >= minBinId).toBeTruthy();
+    expect(binId <= maxBinId).toBeTruthy();
 
     // 2. Check amount
-    if (binId.lt(activeId)) {
-      expect(amountY.gt(new BN(0))).toBeTruthy();
-      expect(amountX.isZero()).toBeTruthy();
-    } else if (binId.gt(activeId)) {
-      expect(amountX.gt(new BN(0))).toBeTruthy();
-      expect(amountY.isZero()).toBeTruthy();
+    if (binId < activeId) {
+      expect(amountY > 0n).toBeTruthy();
+      expect(amountX === 0n).toBeTruthy();
+    } else if (binId > activeId) {
+      expect(amountX > 0n).toBeTruthy();
+      expect(amountY === 0n).toBeTruthy();
     } else {
       if (favorXInActiveBin) {
-        expect(amountX.gt(new BN(0))).toBeTruthy();
-        expect(amountY.isZero()).toBeTruthy();
+        expect(amountX > 0n).toBeTruthy();
+        expect(amountY === 0n).toBeTruthy();
       } else {
-        expect(amountY.gt(new BN(0))).toBeTruthy();
-        expect(amountX.isZero()).toBeTruthy();
+        expect(amountY > 0n).toBeTruthy();
+        expect(amountX === 0n).toBeTruthy();
       }
     }
 
-    totalAmountX = totalAmountX.add(amountX);
-    totalAmountY = totalAmountY.add(amountY);
+    totalAmountX = totalAmountX + amountX;
+    totalAmountY = totalAmountY + amountY;
   }
 
   // 3. Assert total amount
@@ -63,19 +62,19 @@ function assertBinDepositResult(
 }
 
 function logLiquidityInfo(
-  amountX: BN,
-  amountY: BN,
+  amountX: bigint,
+  amountY: bigint,
   amountInBins: AmountIntoBin[],
-  binStep: BN
+  binStep: number
 ) {
   const { totalAmountX, totalAmountY } = amountInBins.reduce(
     (total, { amountX, amountY }) => {
       return {
-        totalAmountX: total.totalAmountX.add(amountX),
-        totalAmountY: total.totalAmountY.add(amountY),
+        totalAmountX: total.totalAmountX + amountX,
+        totalAmountY: total.totalAmountY + amountY,
       };
     },
-    { totalAmountX: new BN(0), totalAmountY: new BN(0) }
+    { totalAmountX: 0n, totalAmountY: 0n }
   );
 
   console.log(
@@ -93,7 +92,7 @@ function logLiquidityInfo(
 
   const liquidities = amountInBins.map(({ amountX, amountY, binId }) => {
     const qPrice = getQPriceFromId(binId, binStep);
-    return amountX.mul(qPrice).shrn(SCALE_OFFSET).add(amountY).toString();
+    return (((amountX * qPrice) >> BigInt(SCALE_OFFSET)) + amountY).toString();
   });
 
   console.log(babar(liquidities.map((liq, idx) => [idx, Number(liq)])));
@@ -101,17 +100,17 @@ function logLiquidityInfo(
 }
 
 describe("Rebalance liquidity parameter builder", () => {
-  const activeId = new BN(1000);
-  const binStep = new BN(10);
+  const activeId = 1000;
+  const binStep = 10;
 
   describe("Spot", () => {
     const builder = getLiquidityStrategyParameterBuilder(StrategyType.Spot);
 
     it("Bid side", () => {
-      const amountX = new BN(0);
-      const amountY = new BN(100_000_000);
-      const minDeltaId = new BN(60).neg();
-      const maxDeltaId = new BN(1).neg();
+      const amountX = 0n;
+      const amountY = 100_000_000n;
+      const minDeltaId = -60;
+      const maxDeltaId = -1;
       const favorXInActiveBin = true;
 
       const { deltaY, y0, deltaX, x0 } = buildLiquidityStrategyParameters(
@@ -147,15 +146,15 @@ describe("Rebalance liquidity parameter builder", () => {
         amountInBins,
         amountX,
         amountY,
-        new BN(50)
+        50n
       );
     });
 
     it("Bid side and suggest ask side parameters", () => {
-      let amountX = new BN(0);
-      const amountY = new BN(100_000_000);
-      const minDeltaId = new BN(60).neg();
-      let maxDeltaId = new BN(1).neg();
+      let amountX = 0n;
+      const amountY = 100_000_000n;
+      const minDeltaId = -60;
+      let maxDeltaId = -1;
       const favorXInActiveBin = true;
 
       const { deltaY, y0 } = buildLiquidityStrategyParameters(
@@ -169,7 +168,7 @@ describe("Rebalance liquidity parameter builder", () => {
         builder
       );
 
-      maxDeltaId = maxDeltaId.add(maxDeltaId.sub(minDeltaId).addn(1));
+      maxDeltaId = maxDeltaId + (maxDeltaId - minDeltaId + 1);
 
       const {
         base: x0,
@@ -210,15 +209,15 @@ describe("Rebalance liquidity parameter builder", () => {
         amountInBins,
         amountX,
         amountY,
-        new BN(50)
+        50n
       );
     });
 
     it("Ask side", () => {
-      const amountX = new BN(100_000_000);
-      const amountY = new BN(0);
-      const minDeltaId = new BN(1);
-      const maxDeltaId = new BN(60);
+      const amountX = 100_000_000n;
+      const amountY = 0n;
+      const minDeltaId = 1;
+      const maxDeltaId = 60;
       const favorXInActiveBin = false;
 
       const { deltaX, deltaY, x0, y0 } = buildLiquidityStrategyParameters(
@@ -254,15 +253,15 @@ describe("Rebalance liquidity parameter builder", () => {
         amountInBins,
         amountX,
         amountY,
-        new BN(50)
+        50n
       );
     });
 
     it("Ask side and suggest bid side parameters", () => {
-      const amountX = new BN(100_000_000);
-      let amountY = new BN(0);
-      let minDeltaId = new BN(1);
-      const maxDeltaId = new BN(60);
+      const amountX = 100_000_000n;
+      let amountY = 0n;
+      let minDeltaId = 1;
+      const maxDeltaId = 60;
       const favorXInActiveBin = false;
 
       const { deltaX, x0 } = buildLiquidityStrategyParameters(
@@ -276,7 +275,7 @@ describe("Rebalance liquidity parameter builder", () => {
         builder
       );
 
-      minDeltaId = minDeltaId.sub(maxDeltaId.sub(minDeltaId).addn(1));
+      minDeltaId = minDeltaId - (maxDeltaId - minDeltaId + 1);
 
       const {
         base: y0,
@@ -317,15 +316,15 @@ describe("Rebalance liquidity parameter builder", () => {
         amountInBins,
         amountX,
         amountY,
-        new BN(50)
+        50n
       );
     });
 
     it("Bid side involve active bin", () => {
-      const amountX = new BN(0);
-      const amountY = new BN(100_000_000);
-      const minDeltaId = new BN(60).neg();
-      const maxDeltaId = new BN(0);
+      const amountX = 0n;
+      const amountY = 100_000_000n;
+      const minDeltaId = -60;
+      const maxDeltaId = 0;
       const favorXInActiveBin = false;
 
       const { deltaX, deltaY, x0, y0 } = buildLiquidityStrategyParameters(
@@ -361,15 +360,15 @@ describe("Rebalance liquidity parameter builder", () => {
         amountInBins,
         amountX,
         amountY,
-        new BN(50)
+        50n
       );
     });
 
     it("Ask side involve active bin", () => {
-      const amountX = new BN(100_000_000);
-      const amountY = new BN(0);
-      const minDeltaId = new BN(0);
-      const maxDeltaId = new BN(60);
+      const amountX = 100_000_000n;
+      const amountY = 0n;
+      const minDeltaId = 0;
+      const maxDeltaId = 60;
       const favorXInActiveBin = true;
 
       const { deltaX, deltaY, x0, y0 } = buildLiquidityStrategyParameters(
@@ -405,15 +404,15 @@ describe("Rebalance liquidity parameter builder", () => {
         amountInBins,
         amountX,
         amountY,
-        new BN(50)
+        50n
       );
     });
 
     it("Both side with X in active bin", () => {
-      const amountX = new BN(100_000_000);
-      const amountY = new BN(100_000_000);
-      const minDeltaId = new BN(30).neg();
-      const maxDeltaId = new BN(30);
+      const amountX = 100_000_000n;
+      const amountY = 100_000_000n;
+      const minDeltaId = -30;
+      const maxDeltaId = 30;
       const favorXInActiveBin = true;
 
       const { deltaX, deltaY, x0, y0 } = buildLiquidityStrategyParameters(
@@ -449,15 +448,15 @@ describe("Rebalance liquidity parameter builder", () => {
         amountInBins,
         amountX,
         amountY,
-        new BN(50)
+        50n
       );
     });
 
     it("Both side with Y in active bin", () => {
-      const amountX = new BN(100_000_000);
-      const amountY = new BN(100_000_000);
-      const minDeltaId = new BN(30).neg();
-      const maxDeltaId = new BN(30);
+      const amountX = 100_000_000n;
+      const amountY = 100_000_000n;
+      const minDeltaId = -30;
+      const maxDeltaId = 30;
       const favorXInActiveBin = false;
 
       const { deltaX, deltaY, x0, y0 } = buildLiquidityStrategyParameters(
@@ -493,7 +492,7 @@ describe("Rebalance liquidity parameter builder", () => {
         amountInBins,
         amountX,
         amountY,
-        new BN(50)
+        50n
       );
     });
   });
@@ -502,10 +501,10 @@ describe("Rebalance liquidity parameter builder", () => {
     const builder = getLiquidityStrategyParameterBuilder(StrategyType.Curve);
 
     it("Bid side", () => {
-      const amountX = new BN(0);
-      const amountY = new BN(100_000_000);
-      const minDeltaId = new BN(60).neg();
-      const maxDeltaId = new BN(1).neg();
+      const amountX = 0n;
+      const amountY = 100_000_000n;
+      const minDeltaId = -60;
+      const maxDeltaId = -1;
       const favorXInActiveBin = false;
 
       const { deltaX, deltaY, x0, y0 } = buildLiquidityStrategyParameters(
@@ -541,15 +540,15 @@ describe("Rebalance liquidity parameter builder", () => {
         amountInBins,
         amountX,
         amountY,
-        new BN(50)
+        50n
       );
     });
 
     it("Bid side and suggest ask side parameters", () => {
-      let amountX = new BN(0);
-      const amountY = new BN(100_000_000);
-      const minDeltaId = new BN(60).neg();
-      let maxDeltaId = new BN(1).neg();
+      let amountX = 0n;
+      const amountY = 100_000_000n;
+      const minDeltaId = -60;
+      let maxDeltaId = -1;
       const favorXInActiveBin = true;
 
       const { deltaY, y0 } = buildLiquidityStrategyParameters(
@@ -563,7 +562,7 @@ describe("Rebalance liquidity parameter builder", () => {
         builder
       );
 
-      maxDeltaId = maxDeltaId.add(maxDeltaId.sub(minDeltaId).addn(1));
+      maxDeltaId = maxDeltaId + (maxDeltaId - minDeltaId + 1);
 
       const {
         base: x0,
@@ -604,15 +603,15 @@ describe("Rebalance liquidity parameter builder", () => {
         amountInBins,
         amountX,
         amountY,
-        new BN(50)
+        50n
       );
     });
 
     it("Ask side", () => {
-      const amountX = new BN(100_000_000);
-      const amountY = new BN(0);
-      const minDeltaId = new BN(1);
-      const maxDeltaId = new BN(60);
+      const amountX = 100_000_000n;
+      const amountY = 0n;
+      const minDeltaId = 1;
+      const maxDeltaId = 60;
       const favorXInActiveBin = false;
 
       const { deltaX, deltaY, x0, y0 } = buildLiquidityStrategyParameters(
@@ -648,15 +647,15 @@ describe("Rebalance liquidity parameter builder", () => {
         amountInBins,
         amountX,
         amountY,
-        new BN(50)
+        50n
       );
     });
 
     it("Ask side and suggest bid side parameters", () => {
-      const amountX = new BN(100_000_000);
-      let amountY = new BN(0);
-      let minDeltaId = new BN(1);
-      const maxDeltaId = new BN(60);
+      const amountX = 100_000_000n;
+      let amountY = 0n;
+      let minDeltaId = 1;
+      const maxDeltaId = 60;
       const favorXInActiveBin = false;
 
       const { deltaX, x0 } = buildLiquidityStrategyParameters(
@@ -670,7 +669,7 @@ describe("Rebalance liquidity parameter builder", () => {
         builder
       );
 
-      minDeltaId = minDeltaId.sub(maxDeltaId.sub(minDeltaId).addn(1));
+      minDeltaId = minDeltaId - (maxDeltaId - minDeltaId + 1);
 
       const {
         base: y0,
@@ -711,15 +710,15 @@ describe("Rebalance liquidity parameter builder", () => {
         amountInBins,
         amountX,
         amountY,
-        new BN(50)
+        50n
       );
     });
 
     it("Bid side involve active bin", () => {
-      const amountX = new BN(0);
-      const amountY = new BN(100_000_000);
-      const minDeltaId = new BN(60).neg();
-      const maxDeltaId = new BN(0);
+      const amountX = 0n;
+      const amountY = 100_000_000n;
+      const minDeltaId = -60;
+      const maxDeltaId = 0;
       const favorXInActiveBin = false;
 
       const { deltaX, deltaY, x0, y0 } = buildLiquidityStrategyParameters(
@@ -755,15 +754,15 @@ describe("Rebalance liquidity parameter builder", () => {
         amountInBins,
         amountX,
         amountY,
-        new BN(50)
+        50n
       );
     });
 
     it("Ask side involve active bin", () => {
-      const amountX = new BN(100_000_000);
-      const amountY = new BN(0);
-      const minDeltaId = new BN(0);
-      const maxDeltaId = new BN(60);
+      const amountX = 100_000_000n;
+      const amountY = 0n;
+      const minDeltaId = 0;
+      const maxDeltaId = 60;
       const favorXInActiveBin = true;
 
       const { deltaX, deltaY, x0, y0 } = buildLiquidityStrategyParameters(
@@ -799,15 +798,15 @@ describe("Rebalance liquidity parameter builder", () => {
         amountInBins,
         amountX,
         amountY,
-        new BN(50)
+        50n
       );
     });
 
     it("Both side with X in active bin", () => {
-      const amountX = new BN(100_000_000);
-      const amountY = new BN(100_000_000);
-      const minDeltaId = new BN(30).neg();
-      const maxDeltaId = new BN(30);
+      const amountX = 100_000_000n;
+      const amountY = 100_000_000n;
+      const minDeltaId = -30;
+      const maxDeltaId = 30;
       const favorXInActiveBin = true;
 
       const { deltaX, deltaY, x0, y0 } = buildLiquidityStrategyParameters(
@@ -843,15 +842,15 @@ describe("Rebalance liquidity parameter builder", () => {
         amountInBins,
         amountX,
         amountY,
-        new BN(50)
+        50n
       );
     });
 
     it("Both side with Y in active bin", () => {
-      const amountX = new BN(100_000_000);
-      const amountY = new BN(100_000_000);
-      const minDeltaId = new BN(30).neg();
-      const maxDeltaId = new BN(30);
+      const amountX = 100_000_000n;
+      const amountY = 100_000_000n;
+      const minDeltaId = -30;
+      const maxDeltaId = 30;
       const favorXInActiveBin = false;
 
       const { deltaX, deltaY, x0, y0 } = buildLiquidityStrategyParameters(
@@ -887,7 +886,7 @@ describe("Rebalance liquidity parameter builder", () => {
         amountInBins,
         amountX,
         amountY,
-        new BN(50)
+        50n
       );
     });
   });
@@ -896,10 +895,10 @@ describe("Rebalance liquidity parameter builder", () => {
     const builder = getLiquidityStrategyParameterBuilder(StrategyType.BidAsk);
 
     it("Bid side", () => {
-      const amountX = new BN(0);
-      const amountY = new BN(100_000_000);
-      const minDeltaId = new BN(60).neg();
-      const maxDeltaId = new BN(1).neg();
+      const amountX = 0n;
+      const amountY = 100_000_000n;
+      const minDeltaId = -60;
+      const maxDeltaId = -1;
       const favorXInActiveBin = false;
 
       const { deltaX, deltaY, x0, y0 } = buildLiquidityStrategyParameters(
@@ -935,15 +934,15 @@ describe("Rebalance liquidity parameter builder", () => {
         amountInBins,
         amountX,
         amountY,
-        new BN(2000)
+        2000n
       );
     });
 
     it("Bid side far away from active bin", () => {
-      const amountX = new BN(0);
-      const amountY = new BN(100_000_000);
-      const minDeltaId = new BN(1200).neg();
-      const maxDeltaId = new BN(1000).neg();
+      const amountX = 0n;
+      const amountY = 100_000_000n;
+      const minDeltaId = -1200;
+      const maxDeltaId = -1000;
       const favorXInActiveBin = false;
 
       const { deltaX, deltaY, x0, y0 } = buildLiquidityStrategyParameters(
@@ -979,15 +978,15 @@ describe("Rebalance liquidity parameter builder", () => {
         amountInBins,
         amountX,
         amountY,
-        new BN(20_000)
+        20_000n
       );
     });
 
     it("Bid side suggest ask side parameters", () => {
-      let amountX = new BN(0);
-      const amountY = new BN(100_000_000);
-      const minDeltaId = new BN(60).neg();
-      let maxDeltaId = new BN(1).neg();
+      let amountX = 0n;
+      const amountY = 100_000_000n;
+      const minDeltaId = -60;
+      let maxDeltaId = -1;
       const favorXInActiveBin = true;
 
       const { deltaY, y0 } = buildLiquidityStrategyParameters(
@@ -1001,7 +1000,7 @@ describe("Rebalance liquidity parameter builder", () => {
         builder
       );
 
-      maxDeltaId = maxDeltaId.add(maxDeltaId.sub(minDeltaId).addn(1));
+      maxDeltaId = maxDeltaId + (maxDeltaId - minDeltaId + 1);
 
       const {
         delta: deltaX,
@@ -1042,15 +1041,15 @@ describe("Rebalance liquidity parameter builder", () => {
         amountInBins,
         amountX,
         amountY,
-        new BN(2000)
+        2000n
       );
     });
 
     it("Ask side", () => {
-      const amountX = new BN(100_000_000);
-      const amountY = new BN(0);
-      const minDeltaId = new BN(1);
-      const maxDeltaId = new BN(60);
+      const amountX = 100_000_000n;
+      const amountY = 0n;
+      const minDeltaId = 1;
+      const maxDeltaId = 60;
       const favorXInActiveBin = false;
 
       const { deltaX, deltaY, x0, y0 } = buildLiquidityStrategyParameters(
@@ -1086,15 +1085,15 @@ describe("Rebalance liquidity parameter builder", () => {
         amountInBins,
         amountX,
         amountY,
-        new BN(1000)
+        1000n
       );
     });
 
     it("Ask side far away from active bin", () => {
-      const amountX = new BN(100_000_000);
-      const amountY = new BN(0);
-      const minDeltaId = new BN(1000);
-      const maxDeltaId = new BN(1200);
+      const amountX = 100_000_000n;
+      const amountY = 0n;
+      const minDeltaId = 1000;
+      const maxDeltaId = 1200;
       const favorXInActiveBin = false;
 
       const { deltaX, deltaY, x0, y0 } = buildLiquidityStrategyParameters(
@@ -1130,15 +1129,15 @@ describe("Rebalance liquidity parameter builder", () => {
         amountInBins,
         amountX,
         amountY,
-        new BN(20_000)
+        20_000n
       );
     });
 
     it("Ask side suggest bid side parameters", () => {
-      const amountX = new BN(100_000_000);
-      let amountY = new BN(0);
-      let minDeltaId = new BN(1);
-      const maxDeltaId = new BN(60);
+      const amountX = 100_000_000n;
+      let amountY = 0n;
+      let minDeltaId = 1;
+      const maxDeltaId = 60;
       const favorXInActiveBin = false;
 
       const { deltaX, x0 } = buildLiquidityStrategyParameters(
@@ -1152,7 +1151,7 @@ describe("Rebalance liquidity parameter builder", () => {
         builder
       );
 
-      minDeltaId = minDeltaId.sub(maxDeltaId.sub(minDeltaId).addn(1));
+      minDeltaId = minDeltaId - (maxDeltaId - minDeltaId + 1);
 
       const {
         delta: deltaY,
@@ -1193,15 +1192,15 @@ describe("Rebalance liquidity parameter builder", () => {
         amountInBins,
         amountX,
         amountY,
-        new BN(1000)
+        1000n
       );
     });
 
     it("Bid side involve active bin", () => {
-      const amountX = new BN(0);
-      const amountY = new BN(100_000_000);
-      const minDeltaId = new BN(60).neg();
-      const maxDeltaId = new BN(0);
+      const amountX = 0n;
+      const amountY = 100_000_000n;
+      const minDeltaId = -60;
+      const maxDeltaId = 0;
       const favorXInActiveBin = false;
 
       const { deltaX, deltaY, x0, y0 } = buildLiquidityStrategyParameters(
@@ -1237,15 +1236,15 @@ describe("Rebalance liquidity parameter builder", () => {
         amountInBins,
         amountX,
         amountY,
-        new BN(2000)
+        2000n
       );
     });
 
     it("Ask side involve active bin", () => {
-      const amountX = new BN(100_000_000);
-      const amountY = new BN(0);
-      const minDeltaId = new BN(0);
-      const maxDeltaId = new BN(60);
+      const amountX = 100_000_000n;
+      const amountY = 0n;
+      const minDeltaId = 0;
+      const maxDeltaId = 60;
       const favorXInActiveBin = true;
 
       const { deltaX, deltaY, x0, y0 } = buildLiquidityStrategyParameters(
@@ -1279,17 +1278,17 @@ describe("Rebalance liquidity parameter builder", () => {
         amountInBins,
         amountX,
         amountY,
-        new BN(1000)
+        1000n
       );
 
       logLiquidityInfo(amountX, amountY, amountInBins, binStep);
     });
 
     it("Both side with X in active bin", () => {
-      const amountX = new BN(100_000_000);
-      const amountY = new BN(100_000_000);
-      const minDeltaId = new BN(30).neg();
-      const maxDeltaId = new BN(30);
+      const amountX = 100_000_000n;
+      const amountY = 100_000_000n;
+      const minDeltaId = -30;
+      const maxDeltaId = 30;
       const favorXInActiveBin = true;
 
       const { deltaX, deltaY, x0, y0 } = buildLiquidityStrategyParameters(
@@ -1325,15 +1324,15 @@ describe("Rebalance liquidity parameter builder", () => {
         amountInBins,
         amountX,
         amountY,
-        new BN(1000)
+        1000n
       );
     });
 
     it("Both side with Y in active bin", () => {
-      const amountX = new BN(100_000_000);
-      const amountY = new BN(100_000_000);
-      const minDeltaId = new BN(30).neg();
-      const maxDeltaId = new BN(30);
+      const amountX = 100_000_000n;
+      const amountY = 100_000_000n;
+      const minDeltaId = -30;
+      const maxDeltaId = 30;
       const favorXInActiveBin = false;
 
       const { deltaX, deltaY, x0, y0 } = buildLiquidityStrategyParameters(
@@ -1369,7 +1368,7 @@ describe("Rebalance liquidity parameter builder", () => {
         amountInBins,
         amountX,
         amountY,
-        new BN(1000)
+        1000n
       );
     });
   });

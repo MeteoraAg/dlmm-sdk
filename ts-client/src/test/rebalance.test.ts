@@ -1,23 +1,16 @@
-import { BN, web3 } from "@coral-xyz/anchor";
+import { randomInt } from "crypto";
 import {
-  ASSOCIATED_TOKEN_PROGRAM_ID,
-  createMint,
-  getOrCreateAssociatedTokenAccount,
-  mintTo,
-  TOKEN_PROGRAM_ID,
-} from "@solana/spl-token";
-import {
-  Connection,
-  Keypair,
-  LAMPORTS_PER_SOL,
-  sendAndConfirmTransaction,
-  Transaction,
-} from "@solana/web3.js";
-import fs from "fs";
+  generateKeyPairSigner,
+  lamports,
+  type Address,
+  type KeyPairSigner,
+} from "@solana/kit";
+import { assertAccountExists } from "@solana/kit";
+import { SYSTEM_PROGRAM_ADDRESS } from "@solana-program/system";
+import type { LiteSVM } from "litesvm";
 import {
   BASIS_POINT_MAX,
   ConcreteFunctionType,
-  FunctionType,
   LBCLMM_PROGRAM_IDS,
 } from "../dlmm/constants";
 import IDL from "../dlmm/idl/idl.json";
@@ -32,48 +25,55 @@ import {
 import { DLMM } from "../dlmm/index";
 import { LbPosition, StrategyType } from "../dlmm/types";
 import {
+  fetchMaybePresetParameter2,
+  getInitializePresetParameterInstruction,
+} from "../generated";
+import {
   assertEqRebalanceSimulationWithActualResult,
-  createTestProgram,
   createWhitelistOperator,
   OperatorPermission,
-  sendTransactionAndConfirm,
 } from "./helper";
-import { randomInt } from "crypto";
+import {
+  createMint,
+  createSvmRpc,
+  getOrCreateAssociatedTokenAccount,
+  initializeSVM,
+  LAMPORTS_PER_SOL,
+  LOCAL_ADMIN_KEYPAIR,
+  mintTo,
+  sendTransaction,
+} from "./helpers";
 
-const keypairBuffer = fs.readFileSync(
-  "../keys/localnet/admin-bossj3JvwiNK7pvjr149DqdtJxf2gdygbcmEPTkb2F1.json",
-  "utf-8",
-);
-const connection = new Connection("http://127.0.0.1:8899", "confirmed");
-const adminKeypair = Keypair.fromSecretKey(
-  new Uint8Array(JSON.parse(keypairBuffer)),
-);
+const adminKeypair = LOCAL_ADMIN_KEYPAIR;
 
-const operatorKeypair = Keypair.generate();
+const operatorKeypair = await generateKeyPairSigner();
 
 const btcDecimal = 6;
 const usdcDecimal = 6;
 
 const CONSTANTS = Object.entries(IDL.constants);
-const BIN_ARRAY_BITMAP_SIZE = new BN(
+const BIN_ARRAY_BITMAP_SIZE = BigInt(
   CONSTANTS.find(([k, v]) => v.name == "BIN_ARRAY_BITMAP_SIZE")[1].value,
 );
-export const MAX_BIN_PER_ARRAY = new BN(
+export const MAX_BIN_PER_ARRAY = BigInt(
   CONSTANTS.find(([k, v]) => v.name == "MAX_BIN_PER_ARRAY")[1].value,
 );
 
-const DEFAULT_ACTIVE_ID = new BN(1);
-const DEFAULT_BIN_STEP = new BN(10);
-const DEFAULT_BASE_FACTOR_2 = new BN(4000);
+const DEFAULT_ACTIVE_ID = 1;
+const DEFAULT_BIN_STEP = 10;
+const DEFAULT_BASE_FACTOR_2 = 4000;
 
-const programId = new web3.PublicKey(LBCLMM_PROGRAM_IDS["localhost"]);
+const programId = LBCLMM_PROGRAM_IDS["localhost"];
 
-let BTC: web3.PublicKey;
-let USDC: web3.PublicKey;
-let lbPairPubkey: web3.PublicKey;
-let userBTC: web3.PublicKey;
-let userUSDC: web3.PublicKey;
-let presetParamPda2: web3.PublicKey;
+let svm: LiteSVM;
+let rpc: ReturnType<typeof createSvmRpc>;
+
+let BTC: Address;
+let USDC: Address;
+let lbPairPubkey: Address;
+let userBTC: Address;
+let userUSDC: Address;
+let presetParamPda2: Address;
 
 const strategySet: StrategyType[] = [
   StrategyType.Spot,
@@ -81,156 +81,119 @@ const strategySet: StrategyType[] = [
   StrategyType.Curve,
 ];
 
+function getAccountLamports(address: Address) {
+  const account = svm.getAccount(address);
+  assertAccountExists(account);
+  return account.lamports;
+}
+
 describe("Rebalance", () => {
+  beforeAll(() => {
+    svm = initializeSVM();
+    rpc = createSvmRpc(svm);
+  });
+
   beforeEach(async () => {
-    await connection.requestAirdrop(
-      operatorKeypair.publicKey,
-      10 * LAMPORTS_PER_SOL,
-    );
+    svm.airdrop(operatorKeypair.address, lamports(10n * LAMPORTS_PER_SOL));
 
-    BTC = await createMint(
-      connection,
-      adminKeypair,
-      adminKeypair.publicKey,
-      null,
-      btcDecimal,
-      Keypair.generate(),
-      null,
-      TOKEN_PROGRAM_ID,
-    );
+    BTC = await createMint(svm, adminKeypair, btcDecimal);
 
-    USDC = await createMint(
-      connection,
-      adminKeypair,
-      adminKeypair.publicKey,
-      null,
-      usdcDecimal,
-      Keypair.generate(),
-      null,
-      TOKEN_PROGRAM_ID,
-    );
+    USDC = await createMint(svm, adminKeypair, usdcDecimal);
 
-    const userBtcInfo = await getOrCreateAssociatedTokenAccount(
-      connection,
+    userBTC = await getOrCreateAssociatedTokenAccount(
+      svm,
       adminKeypair,
       BTC,
-      adminKeypair.publicKey,
-      false,
-      "confirmed",
-      {
-        commitment: "confirmed",
-      },
-      TOKEN_PROGRAM_ID,
-      ASSOCIATED_TOKEN_PROGRAM_ID,
+      adminKeypair.address,
     );
-    userBTC = userBtcInfo.address;
 
-    const userUsdcInfo = await getOrCreateAssociatedTokenAccount(
-      connection,
+    userUSDC = await getOrCreateAssociatedTokenAccount(
+      svm,
       adminKeypair,
       USDC,
-      adminKeypair.publicKey,
-      false,
-      "confirmed",
-      {
-        commitment: "confirmed",
-      },
-      TOKEN_PROGRAM_ID,
-      ASSOCIATED_TOKEN_PROGRAM_ID,
-    );
-    userUSDC = userUsdcInfo.address;
-
-    await mintTo(
-      connection,
-      adminKeypair,
-      BTC,
-      userBTC,
-      adminKeypair.publicKey,
-      100_000_000 * 10 ** btcDecimal,
-      [],
-      {
-        commitment: "confirmed",
-      },
-      TOKEN_PROGRAM_ID,
+      adminKeypair.address,
     );
 
     await mintTo(
-      connection,
+      svm,
       adminKeypair,
-      USDC,
-      userUSDC,
-      adminKeypair.publicKey,
-      100_000_000 * 10 ** usdcDecimal,
-      [],
-      {
-        commitment: "confirmed",
-      },
-      TOKEN_PROGRAM_ID,
+      BTC,
+      adminKeypair,
+      adminKeypair.address,
+      100_000_000n * 10n ** BigInt(btcDecimal),
     );
 
-    const { presetParameter2 } = await DLMM.getAllPresetParameters(connection, {
+    await mintTo(
+      svm,
+      adminKeypair,
+      USDC,
+      adminKeypair,
+      adminKeypair.address,
+      100_000_000n * 10n ** BigInt(usdcDecimal),
+    );
+
+    const { presetParameter2 } = await DLMM.getAllPresetParameters(rpc, {
       cluster: "localhost",
     });
 
-    const index = new BN(presetParameter2.length).add(new BN(randomInt(1000)));
+    const index = presetParameter2.length + randomInt(1000);
 
-    [presetParamPda2] = derivePresetParameterWithIndex(index, programId);
-
-    const program = createTestProgram(connection, programId, adminKeypair);
+    [presetParamPda2] = await derivePresetParameterWithIndex(index, programId);
 
     const operatorPda = await createWhitelistOperator(
-      connection,
+      svm,
       adminKeypair,
-      operatorKeypair.publicKey,
+      operatorKeypair.address,
       [OperatorPermission.InitializePresetParameter],
       programId,
     );
 
-    const presetParamState2 =
-      await program.account.presetParameter2.fetchNullable(presetParamPda2);
+    const presetParamState2 = await fetchMaybePresetParameter2(
+      rpc,
+      presetParamPda2,
+    );
 
-    if (!presetParamState2) {
-      const initIx = await program.methods
-        .initializePresetParameter({
-          index: index.toNumber(),
-          binStep: DEFAULT_BIN_STEP.toNumber(),
-          baseFactor: DEFAULT_BASE_FACTOR_2.toNumber(),
-          concreteFunctionType: ConcreteFunctionType.LimitOrder,
-          filterPeriod: 30,
-          decayPeriod: 600,
-          reductionFactor: 5000,
-          variableFeeControl: 40000,
-          protocolShare: 0,
-          maxVolatilityAccumulator: 350000,
-          baseFeePowerFactor: 0,
-          collectFeeMode: 0,
-        })
-        .accountsPartial({
-          signer: operatorKeypair.publicKey,
+    if (!presetParamState2.exists) {
+      const initIx = getInitializePresetParameterInstruction(
+        {
+          signer: operatorKeypair,
           presetParameter: presetParamPda2,
-          systemProgram: web3.SystemProgram.programId,
+          systemProgram: SYSTEM_PROGRAM_ADDRESS,
           operator: operatorPda,
-          payer: operatorKeypair.publicKey,
-        })
-        .instruction();
+          payer: operatorKeypair,
+          ix: {
+            index,
+            binStep: DEFAULT_BIN_STEP,
+            baseFactor: DEFAULT_BASE_FACTOR_2,
+            concreteFunctionType: ConcreteFunctionType.LimitOrder,
+            filterPeriod: 30,
+            decayPeriod: 600,
+            reductionFactor: 5000,
+            variableFeeControl: 40000,
+            protocolShare: 0,
+            maxVolatilityAccumulator: 350000,
+            baseFeePowerFactor: 0,
+            collectFeeMode: 0,
+          },
+        },
+        { programAddress: programId },
+      );
 
-      await sendTransactionAndConfirm(connection, [initIx], operatorKeypair, [
-        operatorKeypair,
-      ]);
+      await sendTransaction(svm, [initIx], operatorKeypair);
     }
 
     let rawTx = await DLMM.createLbPair2(
-      connection,
-      adminKeypair.publicKey,
+      rpc,
+      adminKeypair,
       BTC,
       USDC,
       presetParamPda2,
       DEFAULT_ACTIVE_ID,
       { cluster: "localhost" },
     );
-    await sendAndConfirmTransaction(connection, rawTx, [adminKeypair]);
+    await sendTransaction(svm, rawTx.instructions, adminKeypair);
 
-    [lbPairPubkey] = deriveLbPairWithPresetParamWithIndexKey(
+    [lbPairPubkey] = await deriveLbPairWithPresetParamWithIndexKey(
       presetParamPda2,
       BTC,
       USDC,
@@ -239,38 +202,35 @@ describe("Rebalance", () => {
   });
 
   it("Rebalance with only deposit and auto shrink position", async () => {
-    const dlmm = await DLMM.create(connection, lbPairPubkey, {
+    const dlmm = await DLMM.create(rpc, lbPairPubkey, {
       cluster: "localhost",
     });
 
     for (const strategy of strategySet) {
-      const positionKeypair = Keypair.generate();
+      const positionKeypair = await generateKeyPairSigner();
 
       const initPositionTx = await dlmm.createEmptyPosition({
-        positionPubKey: positionKeypair.publicKey,
-        user: adminKeypair.publicKey,
+        positionPubKey: positionKeypair,
+        user: adminKeypair,
         minBinId: dlmm.lbPair.activeId - 30,
         maxBinId: dlmm.lbPair.activeId + 30,
       });
 
-      await sendAndConfirmTransaction(connection, initPositionTx, [
-        positionKeypair,
-        adminKeypair,
-      ]);
+      await sendTransaction(svm, initPositionTx.instructions, adminKeypair);
 
-      const beforePositionLamports = await connection
-        .getAccountInfo(positionKeypair.publicKey)
-        .then((account) => account.lamports);
+      const beforePositionLamports = getAccountLamports(
+        positionKeypair.address,
+      );
 
-      const beforePosition = await dlmm.getPosition(positionKeypair.publicKey);
+      const beforePosition = await dlmm.getPosition(positionKeypair.address);
 
       const strategyParamBuilder =
         getLiquidityStrategyParameterBuilder(strategy);
 
-      const minDeltaId = new BN(-10);
-      const maxDeltaId = new BN(20);
-      const amountX = new BN(10_000_000);
-      const amountY = new BN(10_000_000);
+      const minDeltaId = -10;
+      const maxDeltaId = 20;
+      const amountX = 10_000_000n;
+      const amountY = 10_000_000n;
       const favorXInActiveBin = false;
 
       const { x0, y0, deltaX, deltaY } = buildLiquidityStrategyParameters(
@@ -278,15 +238,15 @@ describe("Rebalance", () => {
         amountY,
         minDeltaId,
         maxDeltaId,
-        new BN(dlmm.lbPair.binStep),
+        dlmm.lbPair.binStep,
         favorXInActiveBin,
-        new BN(dlmm.lbPair.activeId),
+        dlmm.lbPair.activeId,
         strategyParamBuilder,
       );
 
       const { simulationResult, rebalancePosition } =
         await dlmm.simulateRebalancePosition(
-          positionKeypair.publicKey,
+          positionKeypair.address,
           beforePosition.positionData,
           true,
           true,
@@ -303,9 +263,9 @@ describe("Rebalance", () => {
           ],
           [
             {
-              minBinId: new BN(beforePosition.positionData.lowerBinId),
-              maxBinId: new BN(beforePosition.positionData.upperBinId),
-              bps: new BN(BASIS_POINT_MAX),
+              minBinId: beforePosition.positionData.lowerBinId,
+              maxBinId: beforePosition.positionData.upperBinId,
+              bps: BASIS_POINT_MAX,
             },
           ],
         );
@@ -313,47 +273,31 @@ describe("Rebalance", () => {
       const { initBinArrayInstructions, rebalancePositionInstruction } =
         await dlmm.rebalancePosition(
           { simulationResult, rebalancePosition },
-          new BN(0),
+          0,
+          adminKeypair,
         );
 
-      const { lastValidBlockHeight, blockhash } =
-        await connection.getLatestBlockhash();
-
       await Promise.all(
-        initBinArrayInstructions.map((ix) => {
-          const transaction = new Transaction({
-            lastValidBlockHeight,
-            blockhash,
-          }).add(ix);
-
-          return sendAndConfirmTransaction(connection, transaction, [
-            adminKeypair,
-          ]);
-        }),
+        initBinArrayInstructions.map((ix) =>
+          sendTransaction(svm, [ix], adminKeypair),
+        ),
       );
 
-      const rebalanceTx = new Transaction({
-        lastValidBlockHeight,
-        blockhash,
-      }).add(...rebalancePositionInstruction);
-
-      await sendAndConfirmTransaction(connection, rebalanceTx, [
+      await sendTransaction(
+        svm,
+        rebalancePositionInstruction,
         adminKeypair,
-      ]).then(console.log);
+      ).then(console.log);
 
-      const afterPositionLamports = await connection
-        .getAccountInfo(positionKeypair.publicKey)
-        .then((account) => account.lamports);
-      const afterPosition = await dlmm.getPosition(positionKeypair.publicKey);
+      const afterPositionLamports = getAccountLamports(positionKeypair.address);
+      const afterPosition = await dlmm.getPosition(positionKeypair.address);
 
       assertEqRebalanceSimulationWithActualResult(
         rebalancePosition,
         afterPosition,
       );
 
-      const rentalChanges = new BN(afterPositionLamports).sub(
-        new BN(beforePositionLamports),
-      );
+      const rentalChanges = afterPositionLamports - beforePositionLamports;
 
       expect(rentalChanges.toString()).toBe(
         simulationResult.rentalCostLamports.toString(),
@@ -370,38 +314,35 @@ describe("Rebalance", () => {
   });
 
   it("Rebalance with single bin deposit", async () => {
-    const dlmm = await DLMM.create(connection, lbPairPubkey, {
+    const dlmm = await DLMM.create(rpc, lbPairPubkey, {
       cluster: "localhost",
     });
 
     for (const strategy of strategySet) {
-      const positionKeypair = Keypair.generate();
+      const positionKeypair = await generateKeyPairSigner();
 
       const initPositionTx = await dlmm.createEmptyPosition({
-        positionPubKey: positionKeypair.publicKey,
-        user: adminKeypair.publicKey,
+        positionPubKey: positionKeypair,
+        user: adminKeypair,
         minBinId: dlmm.lbPair.activeId - 30,
         maxBinId: dlmm.lbPair.activeId + 30,
       });
 
-      await sendAndConfirmTransaction(connection, initPositionTx, [
-        positionKeypair,
-        adminKeypair,
-      ]);
+      await sendTransaction(svm, initPositionTx.instructions, adminKeypair);
 
-      const beforePositionLamports = await connection
-        .getAccountInfo(positionKeypair.publicKey)
-        .then((account) => account.lamports);
+      const beforePositionLamports = getAccountLamports(
+        positionKeypair.address,
+      );
 
-      const beforePosition = await dlmm.getPosition(positionKeypair.publicKey);
+      const beforePosition = await dlmm.getPosition(positionKeypair.address);
 
       const strategyParamBuilder =
         getLiquidityStrategyParameterBuilder(strategy);
 
-      const minDeltaId = new BN(0);
-      const maxDeltaId = new BN(0);
-      const amountX = new BN(10_000_000);
-      const amountY = new BN(10_000_000);
+      const minDeltaId = 0;
+      const maxDeltaId = 0;
+      const amountX = 10_000_000n;
+      const amountY = 10_000_000n;
       const favorXInActiveBin = false;
 
       const { x0, y0, deltaX, deltaY } = buildLiquidityStrategyParameters(
@@ -409,15 +350,15 @@ describe("Rebalance", () => {
         amountY,
         minDeltaId,
         maxDeltaId,
-        new BN(dlmm.lbPair.binStep),
+        dlmm.lbPair.binStep,
         favorXInActiveBin,
-        new BN(dlmm.lbPair.activeId),
+        dlmm.lbPair.activeId,
         strategyParamBuilder,
       );
 
       const { simulationResult, rebalancePosition } =
         await dlmm.simulateRebalancePosition(
-          positionKeypair.publicKey,
+          positionKeypair.address,
           beforePosition.positionData,
           true,
           true,
@@ -434,9 +375,9 @@ describe("Rebalance", () => {
           ],
           [
             {
-              minBinId: new BN(beforePosition.positionData.lowerBinId),
-              maxBinId: new BN(beforePosition.positionData.upperBinId),
-              bps: new BN(BASIS_POINT_MAX),
+              minBinId: beforePosition.positionData.lowerBinId,
+              maxBinId: beforePosition.positionData.upperBinId,
+              bps: BASIS_POINT_MAX,
             },
           ],
         );
@@ -444,47 +385,31 @@ describe("Rebalance", () => {
       const { initBinArrayInstructions, rebalancePositionInstruction } =
         await dlmm.rebalancePosition(
           { simulationResult, rebalancePosition },
-          new BN(0),
+          0,
+          adminKeypair,
         );
 
-      const { lastValidBlockHeight, blockhash } =
-        await connection.getLatestBlockhash();
-
       await Promise.all(
-        initBinArrayInstructions.map((ix) => {
-          const transaction = new Transaction({
-            lastValidBlockHeight,
-            blockhash,
-          }).add(ix);
-
-          return sendAndConfirmTransaction(connection, transaction, [
-            adminKeypair,
-          ]);
-        }),
+        initBinArrayInstructions.map((ix) =>
+          sendTransaction(svm, [ix], adminKeypair),
+        ),
       );
 
-      const rebalanceTx = new Transaction({
-        lastValidBlockHeight,
-        blockhash,
-      }).add(...rebalancePositionInstruction);
-
-      await sendAndConfirmTransaction(connection, rebalanceTx, [
+      await sendTransaction(
+        svm,
+        rebalancePositionInstruction,
         adminKeypair,
-      ]).then(console.log);
+      ).then(console.log);
 
-      const afterPositionLamports = await connection
-        .getAccountInfo(positionKeypair.publicKey)
-        .then((account) => account.lamports);
-      const afterPosition = await dlmm.getPosition(positionKeypair.publicKey);
+      const afterPositionLamports = getAccountLamports(positionKeypair.address);
+      const afterPosition = await dlmm.getPosition(positionKeypair.address);
 
       assertEqRebalanceSimulationWithActualResult(
         rebalancePosition,
         afterPosition,
       );
 
-      const rentalChanges = new BN(afterPositionLamports).sub(
-        new BN(beforePositionLamports),
-      );
+      const rentalChanges = afterPositionLamports - beforePositionLamports;
 
       expect(rentalChanges.toString()).toBe(
         simulationResult.rentalCostLamports.toString(),
@@ -501,35 +426,32 @@ describe("Rebalance", () => {
   });
 
   it("Rebalance with only deposit and auto expand position", async () => {
-    const dlmm = await DLMM.create(connection, lbPairPubkey, {
+    const dlmm = await DLMM.create(rpc, lbPairPubkey, {
       cluster: "localhost",
     });
 
     for (const strategy of strategySet) {
-      const positionKeypair = Keypair.generate();
+      const positionKeypair = await generateKeyPairSigner();
 
       const initPositionTx = await dlmm.createEmptyPosition({
-        positionPubKey: positionKeypair.publicKey,
-        user: adminKeypair.publicKey,
+        positionPubKey: positionKeypair,
+        user: adminKeypair,
         minBinId: dlmm.lbPair.activeId - 30,
         maxBinId: dlmm.lbPair.activeId + 30,
       });
 
-      await sendAndConfirmTransaction(connection, initPositionTx, [
-        positionKeypair,
-        adminKeypair,
-      ]);
+      await sendTransaction(svm, initPositionTx.instructions, adminKeypair);
 
-      const beforePositionLamports = await connection
-        .getAccountInfo(positionKeypair.publicKey)
-        .then((account) => account.lamports);
+      const beforePositionLamports = getAccountLamports(
+        positionKeypair.address,
+      );
 
-      const beforePosition = await dlmm.getPosition(positionKeypair.publicKey);
+      const beforePosition = await dlmm.getPosition(positionKeypair.address);
 
-      const minDeltaId = new BN(-50);
-      const maxDeltaId = new BN(50);
-      const amountX = new BN(10_000_000);
-      const amountY = new BN(10_000_000);
+      const minDeltaId = -50;
+      const maxDeltaId = 50;
+      const amountX = 10_000_000n;
+      const amountY = 10_000_000n;
       const favorXInActiveBin = false;
 
       const strategyParamBuilder =
@@ -539,15 +461,15 @@ describe("Rebalance", () => {
         amountY,
         minDeltaId,
         maxDeltaId,
-        new BN(dlmm.lbPair.binStep),
+        dlmm.lbPair.binStep,
         favorXInActiveBin,
-        new BN(dlmm.lbPair.activeId),
+        dlmm.lbPair.activeId,
         strategyParamBuilder,
       );
 
       const { simulationResult, rebalancePosition } =
         await dlmm.simulateRebalancePosition(
-          positionKeypair.publicKey,
+          positionKeypair.address,
           beforePosition.positionData,
           true,
           true,
@@ -564,9 +486,9 @@ describe("Rebalance", () => {
           ],
           [
             {
-              minBinId: new BN(beforePosition.positionData.lowerBinId),
-              maxBinId: new BN(beforePosition.positionData.upperBinId),
-              bps: new BN(BASIS_POINT_MAX),
+              minBinId: beforePosition.positionData.lowerBinId,
+              maxBinId: beforePosition.positionData.upperBinId,
+              bps: BASIS_POINT_MAX,
             },
           ],
         );
@@ -574,45 +496,27 @@ describe("Rebalance", () => {
       const { initBinArrayInstructions, rebalancePositionInstruction } =
         await dlmm.rebalancePosition(
           { simulationResult, rebalancePosition },
-          new BN(0),
+          0,
+          adminKeypair,
         );
 
-      const { lastValidBlockHeight, blockhash } =
-        await connection.getLatestBlockhash();
-
       await Promise.all(
-        initBinArrayInstructions.map((ix) => {
-          const transaction = new Transaction({
-            lastValidBlockHeight,
-            blockhash,
-          }).add(ix);
-
-          return sendAndConfirmTransaction(connection, transaction, [
-            adminKeypair,
-          ]);
-        }),
+        initBinArrayInstructions.map((ix) =>
+          sendTransaction(svm, [ix], adminKeypair),
+        ),
       );
 
-      const rebalanceTx = new Transaction({
-        lastValidBlockHeight,
-        blockhash,
-      }).add(...rebalancePositionInstruction);
+      await sendTransaction(svm, rebalancePositionInstruction, adminKeypair);
 
-      await sendAndConfirmTransaction(connection, rebalanceTx, [adminKeypair]);
-
-      const afterPositionLamports = await connection
-        .getAccountInfo(positionKeypair.publicKey)
-        .then((account) => account.lamports);
-      const afterPosition = await dlmm.getPosition(positionKeypair.publicKey);
+      const afterPositionLamports = getAccountLamports(positionKeypair.address);
+      const afterPosition = await dlmm.getPosition(positionKeypair.address);
 
       assertEqRebalanceSimulationWithActualResult(
         rebalancePosition,
         afterPosition,
       );
 
-      const rentalChanges = new BN(afterPositionLamports).sub(
-        new BN(beforePositionLamports),
-      );
+      const rentalChanges = afterPositionLamports - beforePositionLamports;
 
       expect(rentalChanges.toString()).toBe(
         simulationResult.rentalCostLamports.toString(),
@@ -629,40 +533,33 @@ describe("Rebalance", () => {
   });
 
   it("Rebalance with claim fee + withdraw + deposit and auto shrink position", async () => {
-    const dlmm = await DLMM.create(connection, lbPairPubkey, {
+    const dlmm = await DLMM.create(rpc, lbPairPubkey, {
       cluster: "localhost",
     });
 
     for (const strategy of strategySet) {
-      const positionKeypair = Keypair.generate();
+      const positionKeypair = await generateKeyPairSigner();
 
       const initPositionTx = await dlmm.createEmptyPosition({
-        positionPubKey: positionKeypair.publicKey,
-        user: adminKeypair.publicKey,
+        positionPubKey: positionKeypair,
+        user: adminKeypair,
         minBinId: dlmm.lbPair.activeId - 30,
         maxBinId: dlmm.lbPair.activeId + 30,
       });
 
-      await sendAndConfirmTransaction(connection, initPositionTx, [
-        positionKeypair,
-        adminKeypair,
-      ]);
+      await sendTransaction(svm, initPositionTx.instructions, adminKeypair);
 
       console.log("Deposit and generate swap fees");
       {
-        const beforePosition = await dlmm.getPosition(
-          positionKeypair.publicKey,
-        );
+        const beforePosition = await dlmm.getPosition(positionKeypair.address);
 
-        const minDeltaId = new BN(beforePosition.positionData.lowerBinId).subn(
-          dlmm.lbPair.activeId,
-        );
-        const maxDeltaId = new BN(beforePosition.positionData.upperBinId).subn(
-          dlmm.lbPair.activeId,
-        );
+        const minDeltaId =
+          beforePosition.positionData.lowerBinId - dlmm.lbPair.activeId;
+        const maxDeltaId =
+          beforePosition.positionData.upperBinId - dlmm.lbPair.activeId;
 
-        const amountX = new BN(100_000_000);
-        const amountY = new BN(100_000_000);
+        const amountX = 100_000_000n;
+        const amountY = 100_000_000n;
         const favorXInActiveBin = false;
 
         const strategyParamBuilder =
@@ -672,15 +569,15 @@ describe("Rebalance", () => {
           amountY,
           minDeltaId,
           maxDeltaId,
-          new BN(dlmm.lbPair.binStep),
+          dlmm.lbPair.binStep,
           favorXInActiveBin,
-          new BN(dlmm.lbPair.activeId),
+          dlmm.lbPair.activeId,
           strategyParamBuilder,
         );
 
         const { simulationResult, rebalancePosition } =
           await dlmm.simulateRebalancePosition(
-            positionKeypair.publicKey,
+            positionKeypair.address,
             beforePosition.positionData,
             true,
             true,
@@ -697,9 +594,9 @@ describe("Rebalance", () => {
             ],
             [
               {
-                minBinId: new BN(beforePosition.positionData.lowerBinId),
-                maxBinId: new BN(beforePosition.positionData.upperBinId),
-                bps: new BN(BASIS_POINT_MAX),
+                minBinId: beforePosition.positionData.lowerBinId,
+                maxBinId: beforePosition.positionData.upperBinId,
+                bps: BASIS_POINT_MAX,
               },
             ],
           );
@@ -707,33 +604,17 @@ describe("Rebalance", () => {
         const { initBinArrayInstructions, rebalancePositionInstruction } =
           await dlmm.rebalancePosition(
             { simulationResult, rebalancePosition },
-            new BN(0),
+            0,
+            adminKeypair,
           );
 
-        const { lastValidBlockHeight, blockhash } =
-          await connection.getLatestBlockhash();
-
         await Promise.all(
-          initBinArrayInstructions.map((ix) => {
-            const transaction = new Transaction({
-              lastValidBlockHeight,
-              blockhash,
-            }).add(ix);
-
-            return sendAndConfirmTransaction(connection, transaction, [
-              adminKeypair,
-            ]);
-          }),
+          initBinArrayInstructions.map((ix) =>
+            sendTransaction(svm, [ix], adminKeypair),
+          ),
         );
 
-        const rebalanceTx = new Transaction({
-          lastValidBlockHeight,
-          blockhash,
-        }).add(...rebalancePositionInstruction);
-
-        await sendAndConfirmTransaction(connection, rebalanceTx, [
-          adminKeypair,
-        ]);
+        await sendTransaction(svm, rebalancePositionInstruction, adminKeypair);
 
         for (const swapXToY of [true, false]) {
           const binArraysForSwap = await dlmm.getBinArrayForSwap(swapXToY, 3);
@@ -742,12 +623,12 @@ describe("Rebalance", () => {
             ? [dlmm.lbPair.tokenXMint, dlmm.lbPair.tokenYMint]
             : [dlmm.lbPair.tokenYMint, dlmm.lbPair.tokenXMint];
 
-          const inAmount = new BN(100_000);
+          const inAmount = 100_000n;
 
           const { outAmount, binArraysPubkey } = dlmm.swapQuote(
             inAmount,
             swapXToY,
-            new BN(0),
+            0,
             binArraysForSwap,
             true,
           );
@@ -756,27 +637,25 @@ describe("Rebalance", () => {
             inToken,
             outToken,
             inAmount,
-            minOutAmount: new BN(0),
+            minOutAmount: 0n,
             binArraysPubkey,
-            user: adminKeypair.publicKey,
+            user: adminKeypair,
             lbPair: dlmm.pubkey,
           });
 
-          await sendAndConfirmTransaction(connection, swapTx, [adminKeypair]);
+          await sendTransaction(svm, swapTx.instructions, adminKeypair);
         }
       }
 
       console.log("Rebalance");
-      let beforePosition = await dlmm.getPosition(positionKeypair.publicKey);
+      let beforePosition = await dlmm.getPosition(positionKeypair.address);
 
-      const minDeltaId = new BN(beforePosition.positionData.lowerBinId)
-        .subn(dlmm.lbPair.activeId)
-        .addn(10);
-      const maxDeltaId = new BN(beforePosition.positionData.upperBinId)
-        .subn(dlmm.lbPair.activeId)
-        .subn(10);
-      const amountX = new BN(100_000_000);
-      const amountY = new BN(100_000_000);
+      const minDeltaId =
+        beforePosition.positionData.lowerBinId - dlmm.lbPair.activeId + 10;
+      const maxDeltaId =
+        beforePosition.positionData.upperBinId - dlmm.lbPair.activeId - 10;
+      const amountX = 100_000_000n;
+      const amountY = 100_000_000n;
       const favorXInActiveBin = false;
 
       const strategyParamBuilder =
@@ -786,16 +665,16 @@ describe("Rebalance", () => {
         amountY,
         minDeltaId,
         maxDeltaId,
-        new BN(dlmm.lbPair.binStep),
+        dlmm.lbPair.binStep,
         favorXInActiveBin,
-        new BN(dlmm.lbPair.activeId),
+        dlmm.lbPair.activeId,
         strategyParamBuilder,
       );
 
       // Rebalance
       const { simulationResult, rebalancePosition } =
         await dlmm.simulateRebalancePosition(
-          positionKeypair.publicKey,
+          positionKeypair.address,
           beforePosition.positionData,
           true,
           true,
@@ -812,60 +691,42 @@ describe("Rebalance", () => {
           ],
           [
             {
-              minBinId: new BN(beforePosition.positionData.lowerBinId),
-              maxBinId: new BN(beforePosition.positionData.upperBinId),
-              bps: new BN(BASIS_POINT_MAX),
+              minBinId: beforePosition.positionData.lowerBinId,
+              maxBinId: beforePosition.positionData.upperBinId,
+              bps: BASIS_POINT_MAX,
             },
           ],
         );
 
-      const beforePositionLamports = await connection
-        .getAccountInfo(positionKeypair.publicKey)
-        .then((account) => account.lamports);
+      const beforePositionLamports = getAccountLamports(
+        positionKeypair.address,
+      );
 
       const { initBinArrayInstructions, rebalancePositionInstruction } =
         await dlmm.rebalancePosition(
           { simulationResult, rebalancePosition },
-          new BN(0),
+          0,
+          adminKeypair,
         );
 
-      const { lastValidBlockHeight, blockhash } =
-        await connection.getLatestBlockhash();
-
       await Promise.all(
-        initBinArrayInstructions.map((ix) => {
-          const transaction = new Transaction({
-            lastValidBlockHeight,
-            blockhash,
-          }).add(ix);
-
-          return sendAndConfirmTransaction(connection, transaction, [
-            adminKeypair,
-          ]);
-        }),
+        initBinArrayInstructions.map((ix) =>
+          sendTransaction(svm, [ix], adminKeypair),
+        ),
       );
 
-      const rebalanceTx = new Transaction({
-        lastValidBlockHeight,
-        blockhash,
-      }).add(...rebalancePositionInstruction);
+      await sendTransaction(svm, rebalancePositionInstruction, adminKeypair);
 
-      await sendAndConfirmTransaction(connection, rebalanceTx, [adminKeypair]);
+      const afterPositionLamports = getAccountLamports(positionKeypair.address);
 
-      const afterPositionLamports = await connection
-        .getAccountInfo(positionKeypair.publicKey)
-        .then((account) => account.lamports);
-
-      const afterPosition = await dlmm.getPosition(positionKeypair.publicKey);
+      const afterPosition = await dlmm.getPosition(positionKeypair.address);
 
       assertEqRebalanceSimulationWithActualResult(
         rebalancePosition,
         afterPosition,
       );
 
-      const rentalChanges = new BN(afterPositionLamports).sub(
-        new BN(beforePositionLamports),
-      );
+      const rentalChanges = afterPositionLamports - beforePositionLamports;
 
       expect(rentalChanges.toString()).toBe(
         simulationResult.rentalCostLamports.toString(),
@@ -881,16 +742,16 @@ describe("Rebalance", () => {
       // Clean up
       await dlmm
         .simulateRebalancePosition(
-          positionKeypair.publicKey,
+          positionKeypair.address,
           afterPosition.positionData,
           true,
           true,
           [],
           [
             {
-              minBinId: new BN(afterPosition.positionData.lowerBinId),
-              maxBinId: new BN(afterPosition.positionData.upperBinId),
-              bps: new BN(BASIS_POINT_MAX),
+              minBinId: afterPosition.positionData.lowerBinId,
+              maxBinId: afterPosition.positionData.upperBinId,
+              bps: BASIS_POINT_MAX,
             },
           ],
         )
@@ -898,20 +759,15 @@ describe("Rebalance", () => {
           const { initBinArrayInstructions: _, rebalancePositionInstruction } =
             await dlmm.rebalancePosition(
               { rebalancePosition, simulationResult },
-              new BN(0),
+              0,
+              adminKeypair,
             );
 
-          const { blockhash, lastValidBlockHeight } =
-            await connection.getLatestBlockhash();
-
-          const transaction = new Transaction({
-            blockhash,
-            lastValidBlockHeight,
-          }).add(...rebalancePositionInstruction);
-
-          return sendAndConfirmTransaction(connection, transaction, [
+          return sendTransaction(
+            svm,
+            rebalancePositionInstruction,
             adminKeypair,
-          ]);
+          );
         });
 
       await dlmm.refetchStates();
@@ -919,38 +775,31 @@ describe("Rebalance", () => {
   });
 
   it("Rebalance with claim fee + withdraw + deposit and auto expand position", async () => {
-    const dlmm = await DLMM.create(connection, lbPairPubkey, {
+    const dlmm = await DLMM.create(rpc, lbPairPubkey, {
       cluster: "localhost",
     });
     for (const strategy of strategySet) {
-      const positionKeypair = Keypair.generate();
+      const positionKeypair = await generateKeyPairSigner();
 
       const initPositionTx = await dlmm.createEmptyPosition({
-        positionPubKey: positionKeypair.publicKey,
-        user: adminKeypair.publicKey,
+        positionPubKey: positionKeypair,
+        user: adminKeypair,
         minBinId: dlmm.lbPair.activeId - 30,
         maxBinId: dlmm.lbPair.activeId + 30,
       });
 
-      await sendAndConfirmTransaction(connection, initPositionTx, [
-        positionKeypair,
-        adminKeypair,
-      ]);
+      await sendTransaction(svm, initPositionTx.instructions, adminKeypair);
 
       console.log("Deposit and generate swap fees");
       {
-        const beforePosition = await dlmm.getPosition(
-          positionKeypair.publicKey,
-        );
+        const beforePosition = await dlmm.getPosition(positionKeypair.address);
 
-        const minDeltaId = new BN(beforePosition.positionData.lowerBinId).subn(
-          dlmm.lbPair.activeId,
-        );
-        const maxDeltaId = new BN(beforePosition.positionData.upperBinId).subn(
-          dlmm.lbPair.activeId,
-        );
-        const amountX = new BN(100_000_000);
-        const amountY = new BN(100_000_000);
+        const minDeltaId =
+          beforePosition.positionData.lowerBinId - dlmm.lbPair.activeId;
+        const maxDeltaId =
+          beforePosition.positionData.upperBinId - dlmm.lbPair.activeId;
+        const amountX = 100_000_000n;
+        const amountY = 100_000_000n;
         const favorXInActiveBin = false;
 
         const strategyParamBuilder =
@@ -960,15 +809,15 @@ describe("Rebalance", () => {
           amountY,
           minDeltaId,
           maxDeltaId,
-          new BN(dlmm.lbPair.binStep),
+          dlmm.lbPair.binStep,
           favorXInActiveBin,
-          new BN(dlmm.lbPair.activeId),
+          dlmm.lbPair.activeId,
           strategyParamBuilder,
         );
 
         const { simulationResult, rebalancePosition } =
           await dlmm.simulateRebalancePosition(
-            positionKeypair.publicKey,
+            positionKeypair.address,
             beforePosition.positionData,
             true,
             true,
@@ -985,9 +834,9 @@ describe("Rebalance", () => {
             ],
             [
               {
-                minBinId: new BN(beforePosition.positionData.lowerBinId),
-                maxBinId: new BN(beforePosition.positionData.upperBinId),
-                bps: new BN(BASIS_POINT_MAX),
+                minBinId: beforePosition.positionData.lowerBinId,
+                maxBinId: beforePosition.positionData.upperBinId,
+                bps: BASIS_POINT_MAX,
               },
             ],
           );
@@ -995,33 +844,17 @@ describe("Rebalance", () => {
         const { initBinArrayInstructions, rebalancePositionInstruction } =
           await dlmm.rebalancePosition(
             { simulationResult, rebalancePosition },
-            new BN(0),
+            0,
+            adminKeypair,
           );
 
-        const { lastValidBlockHeight, blockhash } =
-          await connection.getLatestBlockhash();
-
         await Promise.all(
-          initBinArrayInstructions.map((ix) => {
-            const transaction = new Transaction({
-              lastValidBlockHeight,
-              blockhash,
-            }).add(ix);
-
-            return sendAndConfirmTransaction(connection, transaction, [
-              adminKeypair,
-            ]);
-          }),
+          initBinArrayInstructions.map((ix) =>
+            sendTransaction(svm, [ix], adminKeypair),
+          ),
         );
 
-        const rebalanceTx = new Transaction({
-          lastValidBlockHeight,
-          blockhash,
-        }).add(...rebalancePositionInstruction);
-
-        await sendAndConfirmTransaction(connection, rebalanceTx, [
-          adminKeypair,
-        ]);
+        await sendTransaction(svm, rebalancePositionInstruction, adminKeypair);
 
         for (const swapXToY of [true, false]) {
           const binArraysForSwap = await dlmm.getBinArrayForSwap(swapXToY, 3);
@@ -1030,12 +863,12 @@ describe("Rebalance", () => {
             ? [dlmm.lbPair.tokenXMint, dlmm.lbPair.tokenYMint]
             : [dlmm.lbPair.tokenYMint, dlmm.lbPair.tokenXMint];
 
-          const inAmount = new BN(100_000);
+          const inAmount = 100_000n;
 
           const { outAmount, binArraysPubkey } = dlmm.swapQuote(
             inAmount,
             swapXToY,
-            new BN(0),
+            0,
             binArraysForSwap,
             true,
           );
@@ -1044,27 +877,25 @@ describe("Rebalance", () => {
             inToken,
             outToken,
             inAmount,
-            minOutAmount: new BN(0),
+            minOutAmount: 0n,
             binArraysPubkey,
-            user: adminKeypair.publicKey,
+            user: adminKeypair,
             lbPair: dlmm.pubkey,
           });
 
-          await sendAndConfirmTransaction(connection, swapTx, [adminKeypair]);
+          await sendTransaction(svm, swapTx.instructions, adminKeypair);
         }
       }
 
       console.log("Rebalance");
-      let beforePosition = await dlmm.getPosition(positionKeypair.publicKey);
+      let beforePosition = await dlmm.getPosition(positionKeypair.address);
 
-      const minDeltaId = new BN(beforePosition.positionData.lowerBinId)
-        .subn(dlmm.lbPair.activeId)
-        .subn(10);
-      const maxDeltaId = new BN(beforePosition.positionData.upperBinId)
-        .subn(dlmm.lbPair.activeId)
-        .addn(10);
-      const amountX = new BN(100_000_000);
-      const amountY = new BN(100_000_000);
+      const minDeltaId =
+        beforePosition.positionData.lowerBinId - dlmm.lbPair.activeId - 10;
+      const maxDeltaId =
+        beforePosition.positionData.upperBinId - dlmm.lbPair.activeId + 10;
+      const amountX = 100_000_000n;
+      const amountY = 100_000_000n;
       const favorXInActiveBin = false;
 
       const strategyParamBuilder =
@@ -1074,16 +905,16 @@ describe("Rebalance", () => {
         amountY,
         minDeltaId,
         maxDeltaId,
-        new BN(dlmm.lbPair.binStep),
+        dlmm.lbPair.binStep,
         favorXInActiveBin,
-        new BN(dlmm.lbPair.activeId),
+        dlmm.lbPair.activeId,
         strategyParamBuilder,
       );
 
       // Rebalance
       const { simulationResult, rebalancePosition } =
         await dlmm.simulateRebalancePosition(
-          positionKeypair.publicKey,
+          positionKeypair.address,
           beforePosition.positionData,
           true,
           true,
@@ -1100,60 +931,42 @@ describe("Rebalance", () => {
           ],
           [
             {
-              minBinId: new BN(beforePosition.positionData.lowerBinId),
-              maxBinId: new BN(beforePosition.positionData.upperBinId),
-              bps: new BN(BASIS_POINT_MAX),
+              minBinId: beforePosition.positionData.lowerBinId,
+              maxBinId: beforePosition.positionData.upperBinId,
+              bps: BASIS_POINT_MAX,
             },
           ],
         );
 
-      const beforePositionLamports = await connection
-        .getAccountInfo(positionKeypair.publicKey)
-        .then((account) => account.lamports);
+      const beforePositionLamports = getAccountLamports(
+        positionKeypair.address,
+      );
 
       const { initBinArrayInstructions, rebalancePositionInstruction } =
         await dlmm.rebalancePosition(
           { simulationResult, rebalancePosition },
-          new BN(0),
+          0,
+          adminKeypair,
         );
 
-      const { lastValidBlockHeight, blockhash } =
-        await connection.getLatestBlockhash();
-
       await Promise.all(
-        initBinArrayInstructions.map((ix) => {
-          const transaction = new Transaction({
-            lastValidBlockHeight,
-            blockhash,
-          }).add(ix);
-
-          return sendAndConfirmTransaction(connection, transaction, [
-            adminKeypair,
-          ]);
-        }),
+        initBinArrayInstructions.map((ix) =>
+          sendTransaction(svm, [ix], adminKeypair),
+        ),
       );
 
-      const rebalanceTx = new Transaction({
-        lastValidBlockHeight,
-        blockhash,
-      }).add(...rebalancePositionInstruction);
+      await sendTransaction(svm, rebalancePositionInstruction, adminKeypair);
 
-      await sendAndConfirmTransaction(connection, rebalanceTx, [adminKeypair]);
+      const afterPositionLamports = getAccountLamports(positionKeypair.address);
 
-      const afterPositionLamports = await connection
-        .getAccountInfo(positionKeypair.publicKey)
-        .then((account) => account.lamports);
-
-      const afterPosition = await dlmm.getPosition(positionKeypair.publicKey);
+      const afterPosition = await dlmm.getPosition(positionKeypair.address);
 
       assertEqRebalanceSimulationWithActualResult(
         rebalancePosition,
         afterPosition,
       );
 
-      const rentalChanges = new BN(afterPositionLamports).sub(
-        new BN(beforePositionLamports),
-      );
+      const rentalChanges = afterPositionLamports - beforePositionLamports;
 
       expect(rentalChanges.toString()).toBe(
         simulationResult.rentalCostLamports.toString(),
@@ -1169,16 +982,16 @@ describe("Rebalance", () => {
       // Clean up
       await dlmm
         .simulateRebalancePosition(
-          positionKeypair.publicKey,
+          positionKeypair.address,
           afterPosition.positionData,
           true,
           true,
           [],
           [
             {
-              minBinId: new BN(afterPosition.positionData.lowerBinId),
-              maxBinId: new BN(afterPosition.positionData.upperBinId),
-              bps: new BN(BASIS_POINT_MAX),
+              minBinId: afterPosition.positionData.lowerBinId,
+              maxBinId: afterPosition.positionData.upperBinId,
+              bps: BASIS_POINT_MAX,
             },
           ],
         )
@@ -1186,20 +999,15 @@ describe("Rebalance", () => {
           const { initBinArrayInstructions: _, rebalancePositionInstruction } =
             await dlmm.rebalancePosition(
               { rebalancePosition, simulationResult },
-              new BN(0),
+              0,
+              adminKeypair,
             );
 
-          const { blockhash, lastValidBlockHeight } =
-            await connection.getLatestBlockhash();
-
-          const transaction = new Transaction({
-            blockhash,
-            lastValidBlockHeight,
-          }).add(...rebalancePositionInstruction);
-
-          return sendAndConfirmTransaction(connection, transaction, [
+          return sendTransaction(
+            svm,
+            rebalancePositionInstruction,
             adminKeypair,
-          ]);
+          );
         });
 
       await dlmm.refetchStates();
