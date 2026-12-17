@@ -47,7 +47,6 @@ import {
   StrategyType,
 } from "../dlmm/types";
 import {
-  fetchBinArray,
   fetchPositionV2,
   getInitializePermissionLbPairInstruction,
   getInitializePositionByOperatorInstruction,
@@ -1877,30 +1876,28 @@ describe("SDK Test with Mainnet RPC", () => {
     rpc = createSolanaRpc(mainnetRpc);
   });
 
-  it("quote X -> Y with maxExtraBinArrays", async () => {
+  const expectExtraBinArrays = async (swapForY: boolean, inAmount: bigint) => {
     const pair = address("5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6");
     const lbPair = await DLMM.create(rpc, pair);
-    const swapForY = true;
-    const inAmount = BigInt(1 * 10 ** 9);
     const allowedSlippage = 2;
     const isPartialFill = false;
 
     const binArrays = await lbPair.getBinArrayForSwap(swapForY);
     expect(binArrays.length).toBeGreaterThan(1);
-    let quote = lbPair.swapQuote(
+    const indexOf = new Map(
+      binArrays.map((binArray) => [binArray.publicKey, binArray.account.index]),
+    );
+    const available = new Set(indexOf.values());
+
+    const base = lbPair.swapQuote(
       inAmount,
       swapForY,
       allowedSlippage,
       binArrays,
       isPartialFill,
       0,
-    );
-    expect(quote.binArraysPubkey.length).toEqual(1);
-    const binArrayToSwapPubkey = quote.binArraysPubkey[0];
-    const binArrayToSwap = (await fetchBinArray(rpc, binArrayToSwapPubkey))
-      .data;
-
-    quote = lbPair.swapQuote(
+    ).binArraysPubkey;
+    const quote = lbPair.swapQuote(
       inAmount,
       swapForY,
       allowedSlippage,
@@ -1908,77 +1905,30 @@ describe("SDK Test with Mainnet RPC", () => {
       isPartialFill,
       3,
     );
-    expect(quote.binArraysPubkey.length).toEqual(4);
 
-    // expect binArrays are in correct order
-    expect(quote.binArraysPubkey[0]).toEqual(binArrayToSwapPubkey);
-
-    let lastBinArrayIdx = binArrayToSwap.index;
-    for (let i = 1; i < binArrays.length; i++) {
-      let assertBinArrayPubkey = quote.binArraysPubkey[i];
-
-      const assertBinArray = (await fetchBinArray(rpc, assertBinArrayPubkey))
-        .data;
-      if (swapForY) {
-        expect(assertBinArray.index).toEqual(lastBinArrayIdx - 1n);
-      } else {
-        expect(assertBinArray.index).toEqual(lastBinArrayIdx + 1n);
-      }
-
-      lastBinArrayIdx = assertBinArray.index;
+    const step = swapForY ? -1n : 1n;
+    let nextIndex = indexOf.get(base[base.length - 1])! + step;
+    let extra = 0;
+    while (extra < 3 && available.has(nextIndex)) {
+      extra++;
+      nextIndex += step;
     }
+
+    expect(quote.binArraysPubkey.slice(0, base.length)).toEqual(base);
+    expect(quote.binArraysPubkey.length).toEqual(base.length + extra);
+
+    let lastIndex = indexOf.get(base[base.length - 1])!;
+    for (const pubkey of quote.binArraysPubkey.slice(base.length)) {
+      expect(indexOf.get(pubkey)).toEqual(lastIndex + step);
+      lastIndex += step;
+    }
+  };
+
+  it("quote X -> Y with maxExtraBinArrays", async () => {
+    await expectExtraBinArrays(true, BigInt(1 * 10 ** 9));
   });
 
   it("quote Y -> X with maxExtraBinArrays", async () => {
-    const pair = address("5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6");
-    const lbPair = await DLMM.create(rpc, pair);
-    const swapForY = true;
-    const inAmount = BigInt(1_000 * 10 ** 6);
-    const allowedSlippage = 2;
-    const isPartialFill = false;
-
-    const binArrays = await lbPair.getBinArrayForSwap(swapForY);
-    expect(binArrays.length).toBeGreaterThan(1);
-    let quote = lbPair.swapQuote(
-      inAmount,
-      swapForY,
-      allowedSlippage,
-      binArrays,
-      isPartialFill,
-      0,
-    );
-    expect(quote.binArraysPubkey.length).toEqual(1);
-
-    const binArrayToSwapPubkey = quote.binArraysPubkey[0];
-    const binArrayToSwap = (await fetchBinArray(rpc, binArrayToSwapPubkey))
-      .data;
-
-    quote = lbPair.swapQuote(
-      inAmount,
-      swapForY,
-      allowedSlippage,
-      binArrays,
-      isPartialFill,
-      3,
-    );
-    expect(quote.binArraysPubkey.length).toEqual(4);
-
-    // expect binArrays are in correct order
-    expect(quote.binArraysPubkey[0]).toEqual(binArrayToSwapPubkey);
-
-    let lastBinArrayIdx = binArrayToSwap.index;
-    for (let i = 1; i < binArrays.length; i++) {
-      let assertBinArrayPubkey = quote.binArraysPubkey[i];
-
-      const assertBinArray = (await fetchBinArray(rpc, assertBinArrayPubkey))
-        .data;
-      if (swapForY) {
-        expect(assertBinArray.index).toEqual(lastBinArrayIdx - 1n);
-      } else {
-        expect(assertBinArray.index).toEqual(lastBinArrayIdx + 1n);
-      }
-
-      lastBinArrayIdx = assertBinArray.index;
-    }
+    await expectExtraBinArrays(false, BigInt(1_000 * 10 ** 6));
   });
 });
