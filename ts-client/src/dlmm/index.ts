@@ -1539,6 +1539,8 @@ export class DLMM {
     const binId = new Decimal(price)
       .log()
       .dividedBy(new Decimal(1).add(binStepNum).log());
+    const nearest = binId.toDecimalPlaces(0);
+    if (binId.minus(nearest).abs().lt(1e-9)) return nearest.toNumber();
     return (min ? binId.floor() : binId.ceil()).toNumber();
   }
 
@@ -7499,33 +7501,26 @@ export class DLMM {
 
   public async getMaxPriceInBinArrays(
     binArrayAccounts: BinArrayAccount[],
-  ): Promise<string> {
-    // Don't mutate
-    const sortedBinArrays = [...binArrayAccounts].sort(
-      ({ account: { index: indexA } }, { account: { index: indexB } }) =>
-        Number(indexA) - Number(indexB),
-    );
-    let count = sortedBinArrays.length - 1;
-    let binPriceWithLastLiquidity;
-    while (count >= 0) {
-      const binArray = sortedBinArrays[count];
-      if (binArray) {
-        const bins = binArray.account.bins;
-        if (bins.every(({ amountX }) => amountX === 0n)) {
-          count--;
-        } else {
-          const lastBinWithLiquidityIndex = bins.findLastIndex(
-            ({ amountX }) => amountX !== 0n,
-          );
-          binPriceWithLastLiquidity =
-            bins[lastBinWithLiquidityIndex].price.toString();
-          count = -1;
+  ): Promise<string | null> {
+    const supportLimitOrder = isSupportLimitOrder(this.lbPair);
+    let maxBinId: number | null = null;
+    for (const { account } of binArrayAccounts) {
+      const [lowerBinId] = getBinArrayLowerUpperBinId(account.index);
+      account.bins.forEach((bin, i) => {
+        const binId = lowerBinId + i;
+        if (
+          getBinMaxAmountOut(bin, false, supportLimitOrder) !== 0n &&
+          (maxBinId === null || binId > maxBinId)
+        ) {
+          maxBinId = binId;
         }
-      }
+      });
     }
 
+    if (maxBinId === null) return null;
+
     return this.fromPricePerLamport(
-      Number(binPriceWithLastLiquidity) / (2 ** 64 - 1),
+      Number(getPriceOfBinByBinId(maxBinId, this.lbPair.binStep)),
     );
   }
 
@@ -8542,12 +8537,14 @@ export class DLMM {
     rentReceiver: Address;
     binIds: number[];
   }) {
+    const sortedBinIds = [...binIds].sort((a, b) => a - b);
+
     const { slices, accounts: transferHookAccounts } =
       this.getPotentialToken2022IxDataAndAccounts(ActionType.Liquidity);
 
     const { binArrayAccountMetas, binArrayBitmapExtension } =
       await getBinArrayInfoForNonContiguousBinIds(
-        binIds,
+        sortedBinIds,
         this.programAddress,
         this.pubkey,
       );
@@ -8653,7 +8650,7 @@ export class DLMM {
         memoProgram: MEMO_PROGRAM_ID,
         eventAuthority,
         program: this.programAddress,
-        bins: binIds,
+        bins: sortedBinIds,
         remainingAccountsInfo: {
           slices,
         },
@@ -9416,7 +9413,7 @@ export class DLMM {
         const preInstructions: Instruction[] = [];
         const [userRewardToken] = await findAssociatedTokenPda({
           mint: rewardInfo.mint,
-          owner: owner.address,
+          owner: position.positionData.owner,
           tokenProgram: this.rewards[i].owner,
         });
 
@@ -9424,7 +9421,7 @@ export class DLMM {
           {
             payer: owner,
             ata: userRewardToken,
-            owner: owner.address,
+            owner: position.positionData.owner,
             mint: rewardInfo.mint,
             tokenProgram: this.rewards[i].owner,
           },
@@ -9509,10 +9506,10 @@ export class DLMM {
         this.programAddress,
       );
 
-      const { feeOwner } = position.positionData;
+      const { feeOwner, owner: positionOwner } = position.positionData;
 
       const walletToReceiveFee =
-        feeOwner === DEFAULT_ADDRESS ? owner.address : feeOwner;
+        feeOwner === DEFAULT_ADDRESS ? positionOwner : feeOwner;
 
       const preInstructions: Instruction[] = [];
 

@@ -29,6 +29,7 @@ import {
   deriveEventAuthority,
   fromWeightDistributionToAmount,
   getBinArrayLowerUpperBinId,
+  getPriceOfBinByBinId,
   getQPriceFromId,
   toAmountsBothSideByStrategy,
   wrapPosition,
@@ -1020,6 +1021,98 @@ describe("Bug fixes", () => {
     }
     expect(getBalance(svm, ownerTokenX) > balanceBefore).toBe(true);
     expect(svm.getAccount(withOperator).exists).toBe(false);
+  });
+
+  it("a position operator claims swap fees into the owner's token accounts", async () => {
+    const owner = await createAndFundWallet(svm);
+    const operatorWallet = await createAndFundWallet(svm);
+    const trader = await createAndFundWallet(svm);
+    const mint = await generateKeyPairSigner();
+    const pairAddress = await createMintAndPair(mint, NATIVE_MINT, owner);
+    const dlmm = await DLMM.create(rpc, pairAddress, { cluster: "localhost" });
+    await mintTo(svm, owner, mint.address, owner, trader.address, 10n ** 11n);
+
+    const position = await generateKeyPairSigner();
+    const tx = await dlmm.initializePositionAndAddLiquidityByStrategy({
+      positionPubKey: position,
+      totalXAmount: 5_000_000_000n,
+      totalYAmount: 5_000_000_000n,
+      strategy: { strategyType: StrategyType.Spot, minBinId: -5, maxBinId: 5 },
+      user: owner,
+      slippage: 0,
+    });
+    await sendTransaction(svm, tx.instructions, owner);
+    patchPosition(position.address, { operator: operatorWallet.address });
+
+    await swap(svm, true, 1_000_000_000n, dlmm, trader);
+    advanceTimeBy(svm, 5);
+    await swap(svm, false, 1_000_000_000n, dlmm, trader);
+    await dlmm.refetchStates();
+
+    const atas = async (wallet: Address) =>
+      Promise.all(
+        [
+          [dlmm.lbPair.tokenXMint, dlmm.tokenX.owner],
+          [dlmm.lbPair.tokenYMint, dlmm.tokenY.owner],
+        ].map(
+          async ([mint, tokenProgram]) =>
+            (
+              await findAssociatedTokenPda({
+                mint,
+                owner: wallet,
+                tokenProgram,
+              })
+            )[0],
+        ),
+      );
+    const balances = async (wallet: Address) =>
+      (await atas(wallet)).map((ata) => getBalance(svm, ata));
+    const ownerBefore = await balances(owner.address);
+    const operatorBefore = await balances(operatorWallet.address);
+
+    const claimTxs = await dlmm.claimSwapFee({
+      owner: operatorWallet,
+      position: await dlmm.getPosition(position.address),
+    });
+    for (const claimTx of claimTxs)
+      await sendTransaction(svm, claimTx.instructions, operatorWallet);
+
+    const ownerAfter = await balances(owner.address);
+    expect(ownerAfter[0] > ownerBefore[0]).toBe(true);
+    expect(ownerAfter[1] > ownerBefore[1]).toBe(true);
+    expect(await balances(operatorWallet.address)).toEqual(operatorBefore);
+  });
+
+  it("getMaxPriceInBinArrays returns the price of the highest bin holding X", async () => {
+    const user = await createAndFundWallet(svm);
+    const add = async (
+      dlmm: DLMM,
+      minBinId: number,
+      maxBinId: number,
+      totalXAmount: bigint,
+    ) => {
+      const tx = await dlmm.initializePositionAndAddLiquidityByStrategy({
+        positionPubKey: await generateKeyPairSigner(),
+        totalXAmount,
+        totalYAmount: 5_000_000_000n,
+        strategy: { strategyType: StrategyType.Spot, minBinId, maxBinId },
+        user,
+        slippage: 0,
+      });
+      await sendTransaction(svm, tx.instructions, user);
+    };
+
+    const both = await newPair(user, await generateKeyPairSigner());
+    await add(both, -5, 5, 5_000_000_000n);
+    expect(await both.getMaxPriceInBinArrays(await both.getBinArrays())).toBe(
+      both.fromPricePerLamport(getPriceOfBinByBinId(5, 10).toNumber()),
+    );
+
+    const onlyY = await newPair(user, await generateKeyPairSigner());
+    await add(onlyY, -10, -1, 0n);
+    expect(
+      await onlyY.getMaxPriceInBinArrays(await onlyY.getBinArrays()),
+    ).toBeNull();
   });
 
   it("increasePositionLength fills the position up to the maximum length", async () => {

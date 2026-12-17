@@ -581,5 +581,34 @@ describe("Limit order, collect fee mode", () => {
         loData,
       );
     });
+
+    it("Cancels bins given in descending order", async () => {
+      const pair = await DLMM.create(rpc, pairKeyCollectFeeInput, opt);
+      const limitOrderKeypair = await generateKeyPairSigner();
+      const binIds = [-2, -1, 0].map((offset) => pair.lbPair.activeId + offset);
+
+      const placeTx = await pair.placeLimitOrder({
+        owner: adminKeypair.address,
+        sender: adminKeypair,
+        payer: adminKeypair,
+        limitOrder: limitOrderKeypair,
+        params: {
+          isAskSide: false,
+          relativeBin: null,
+          bins: binIds.map((id) => ({ id, amount: 10n ** 8n })),
+        },
+      });
+      await sendTransaction(svm, placeTx.instructions, adminKeypair);
+
+      const cancelTx = await pair.cancelLimitOrder({
+        limitOrderPubkey: limitOrderKeypair.address,
+        owner: adminKeypair,
+        rentReceiver: adminKeypair.address,
+        binIds: [...binIds].reverse(),
+      });
+      await sendTransaction(svm, cancelTx.instructions, adminKeypair);
+
+      expect(svm.getAccount(limitOrderKeypair.address).exists).toBe(false);
+    });
   });
 });

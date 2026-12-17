@@ -1,7 +1,11 @@
 import { address } from "@solana/kit";
+import Decimal from "decimal.js";
+import { DLMM } from "../dlmm";
 import {
   getBinArraysRequiredByPositionRange2,
   deriveBinArray,
+  getPriceOfBinByBinId,
+  getQPriceFromId,
 } from "../dlmm/helpers";
 
 describe("getBinArraysRequiredByPositionRange2", () => {
@@ -91,5 +95,43 @@ describe("getBinArraysRequiredByPositionRange2", () => {
       await expectedKey(-2),
       await expectedKey(-1),
     ]);
+  });
+});
+
+describe("getBinIdFromPrice", () => {
+  const binIds = [-5000, -1234, -70, -1, 0, 1, 69, 70, 1234, 5000];
+
+  test.each([1, 10, 25, 100, 250])(
+    "returns the bin id for the exact price of the bin at bin step %i",
+    (binStep) => {
+      for (const id of binIds) {
+        const price = getPriceOfBinByBinId(id, binStep);
+        expect(DLMM.getBinIdFromPrice(price, binStep, true)).toBe(id);
+        expect(DLMM.getBinIdFromPrice(price, binStep, false)).toBe(id);
+      }
+
+      // the Q64 price is only exact enough near price 1
+      for (const id of binIds.filter((id) => Math.abs(id) <= 70)) {
+        const qPrice = new Decimal(getQPriceFromId(id, binStep).toString()).div(
+          new Decimal(2).pow(64),
+        );
+        expect(DLMM.getBinIdFromPrice(qPrice, binStep, true)).toBe(id);
+        expect(DLMM.getBinIdFromPrice(qPrice, binStep, false)).toBe(id);
+      }
+    },
+  );
+
+  test("a price between two bins floors and ceils to the neighbours", () => {
+    const binStep = 25;
+    for (const id of binIds) {
+      const between = getPriceOfBinByBinId(id, binStep)
+        .add(getPriceOfBinByBinId(id + 1, binStep))
+        .div(2);
+      expect(DLMM.getBinIdFromPrice(between, binStep, true)).toBe(id);
+      expect(DLMM.getBinIdFromPrice(between, binStep, false)).toBeCloseTo(
+        id + 1,
+        0,
+      );
+    }
   });
 });
