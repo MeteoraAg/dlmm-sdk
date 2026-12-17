@@ -15,6 +15,7 @@ import Decimal from "decimal.js";
 import type { LiteSVM } from "litesvm";
 import { DLMM } from "../dlmm";
 import {
+  BIN_ARRAY_FEE,
   ConcreteFunctionType,
   LBCLMM_PROGRAM_IDS,
   NATIVE_MINT,
@@ -1161,6 +1162,11 @@ describe("Bug fixes", () => {
     expect(
       quote.positionExtendCost.mul(LAMPORTS_PER_SOL.toString()).toFixed(),
     ).toBe((after.lamports - before.lamports).toString());
+
+    const withinLastBinArray = await dlmm.quoteExtendPosition(0, 999, 1);
+    expect(
+      quote.binArrayCost.sub(withinLastBinArray.binArrayCost).toNumber(),
+    ).toBeCloseTo(BIN_ARRAY_FEE, 8);
 
     const baseRent = svm.minimumBalanceForRentExemption(0n);
     const perPosition =

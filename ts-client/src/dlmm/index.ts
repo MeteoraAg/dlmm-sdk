@@ -2556,7 +2556,7 @@ export class DLMM {
     let activeId = this.lbPair.activeId;
     const sParameters = this.lbPair.parameters;
 
-    const currentTimestamp = Date.now() / 1000;
+    const currentTimestamp = Number(this.clock.unixTimestamp);
     DLMM.updateReference(
       activeId,
       vParameterClone,
@@ -2581,7 +2581,7 @@ export class DLMM {
    * `rewardTwo`, both of which are of type `Decimal`.
    */
   public getEmissionRate(): EmissionRate {
-    const now = Date.now() / 1000;
+    const now = Number(this.clock.unixTimestamp);
     const [rewardOneEmissionRate, rewardTwoEmissionRate] =
       this.lbPair.rewardInfos.map(({ rewardRate, rewardDurationEnd }) =>
         now > Number(rewardDurationEnd) ? undefined : rewardRate,
@@ -3073,7 +3073,7 @@ export class DLMM {
    *
    * @param currentMinBinId - The current minimum bin ID of the position.
    * @param currentMaxBinId - The current maximum bin ID of the position.
-   * @param binCountToExpand - The number of bins to expand the position by.
+   * @param binCountToExpand - The number of bins to add on the upper side of the position.
    * @returns An object containing:
    *   - positionExtendCost: The estimated rent cost in lamports for extending the position.
    *   - binArrayCost: The estimated cost for creating necessary bin arrays.
@@ -3092,7 +3092,9 @@ export class DLMM {
     );
 
     const lowerBinArrayIndex = binIdToBinArrayIndex(currentMinBinId);
-    const upperBinArrayIndex = binIdToBinArrayIndex(currentMaxBinId);
+    const upperBinArrayIndex = binIdToBinArrayIndex(
+      currentMaxBinId + binCountToExpand,
+    );
 
     const binArraysCount = (
       await this.binArraysToBeCreate(lowerBinArrayIndex, upperBinArrayIndex)
@@ -5261,7 +5263,7 @@ export class DLMM {
     binArrays: BinArrayAccount[],
     maxExtraBinArrays: number = 0,
   ): SwapQuoteExactOut {
-    const currentTimestamp = Date.now() / 1000;
+    const currentTimestamp = Number(this.clock.unixTimestamp);
 
     const [inMint, outMint] = swapForY
       ? [this.tokenX.mint, this.tokenY.mint]
@@ -5473,7 +5475,7 @@ export class DLMM {
     isPartialFill?: boolean,
     maxExtraBinArrays: number = 0,
   ): SwapQuote {
-    const currentTimestamp = Date.now() / 1000;
+    const currentTimestamp = Number(this.clock.unixTimestamp);
 
     if (maxExtraBinArrays < 0 || maxExtraBinArrays > MAX_EXTRA_BIN_ARRAYS) {
       throw new DlmmSdkError(

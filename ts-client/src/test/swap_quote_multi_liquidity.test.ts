@@ -34,6 +34,7 @@ import {
 } from "../generated";
 import { createWhitelistOperator, OperatorPermission } from "./helper";
 import {
+  advanceTimeBy,
   createAndFundWallet,
   createMint,
   createSvmRpc,
@@ -431,6 +432,53 @@ describe("Swap quote multi liquidity", () => {
       swapTransaction,
       quoteResult.inAmount,
       quoteResult.outAmount,
+    );
+  });
+
+  it("Swap quote uses the cluster clock for the volatility reference", async () => {
+    const swapX = async (inAmount: bigint) => {
+      await pair.refetchStates();
+      const binArrays = await pair.getBinArrayForSwap(true);
+      const quote = pair.swapQuote(inAmount, true, 0, binArrays);
+      const tx = await pair.swap({
+        inToken: pair.tokenX.mint.address,
+        outToken: pair.tokenY.mint.address,
+        inAmount: quote.consumedInAmount,
+        minOutAmount: quote.minOutAmount,
+        lbPair: pair.pubkey,
+        user: adminKeypair,
+        binArraysPubkey: quote.binArraysPubkey,
+      });
+      return { quote, tx };
+    };
+
+    const depositTx = await pair.initializePositionAndAddLiquidityByStrategy({
+      positionPubKey: await generateKeyPairSigner(),
+      totalXAmount: 0n,
+      totalYAmount: 100n * BigInt(10 ** tokenYDecimal),
+      strategy: {
+        strategyType: StrategyType.Spot,
+        minBinId: activeBinId - 10,
+        maxBinId: activeBinId - 1,
+      },
+      user: adminKeypair,
+      slippage: 0,
+    });
+    await sendTransaction(svm, depositTx.instructions, adminKeypair);
+
+    const first = await swapX(40n * BigInt(10 ** tokenXDecimal));
+    await sendTransaction(svm, first.tx.instructions, adminKeypair);
+    await pair.refetchStates();
+    expect(pair.lbPair.activeId).toBeLessThan(activeBinId);
+
+    // Past the preset decay period, so the volatility reference resets.
+    advanceTimeBy(svm, 700);
+
+    const second = await swapX(5n * BigInt(10 ** tokenXDecimal));
+    await sendAndExpectSwapDeltas(
+      second.tx,
+      second.quote.consumedInAmount,
+      second.quote.outAmount,
     );
   });
 });

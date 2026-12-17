@@ -85,7 +85,7 @@ export function initializeSVM(): LiteSVM {
   for (const presetAddress of PRESET_PARAMETER_ADDRESSES) {
     loadAccountFixture(svm, presetAddress);
   }
-  // The clock starts at timestamp 0; the SDK's swap quotes read Date.now().
+  // The clock starts at timestamp 0.
   const clock = svm.getClock();
   clock.unixTimestamp = BigInt(Math.floor(Date.now() / 1000));
   svm.setClock(clock);
