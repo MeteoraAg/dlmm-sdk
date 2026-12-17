@@ -19,6 +19,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+## @meteora-ag/dlmm [2.0.0]
+
+### Added
+
+- Added a client generated from the program IDL with Codama, exported next to `DLMM`. For each instruction of the program it has a builder and a parser (`get<Name>Instruction`, `parse<Name>Instruction`), for each account a decoder and fetchers (`decode<Name>`, `fetch<Name>`, `fetchAll<Name>`), and for each event a decoder, with the program's errors as `LB_CLMM_ERROR__<NAME>`.
+- Added the types `DlmmRpc`, `ProgramAccount`, `Cluster`, `TAddLiquidityParams` and `TAddLiquidityParamsByStrategy`, the constants `DEFAULT_ADDRESS`, `NATIVE_MINT` and `LAMPORTS_PER_SOL`, and the function `getProgramAddress`.
+
+### Changed
+
+- The SDK is built on `@solana/kit`, which is a peer dependency.
+- The builders no longer add compute budget instructions. The caller sets the compute unit limit on the transaction message.
+- The account and parameter types are the generated ones, under the same names. `Option` fields of decoded accounts are Kit `Option` values.
+
+### Removed
+
+- Removed `createProgram`, `decodeAccount`, `parseLogs`, `getEstimatedComputeUnitIxWithBuffer`, `getEstimatedComputeUnitUsageWithBuffer` and the `ClmmProgram` type.
+- Removed the `program` property of `DLMM`. `DLMM` has `rpc` and `programAddress`.
+- Removed the dependencies `@coral-xyz/anchor`, `@coral-xyz/borsh`, `@solana/web3.js`, `@solana/spl-token`, `@solana/buffer-layout` and `bn.js`.
+
+### Fixed
+
+- `setPairStatus` passes the operator account of the signer, which the program requires. It could not build the instruction before.
+- `isSwapDisabled` compares the current point with the activation point as numbers. It compared their decimal strings before, which gave the wrong answer when the two had a different number of digits.
+- `getTokenDecimals` and `getTokenBalance` read Token 2022 mints and token accounts. They threw for them before.
+- `simulateRebalancePosition` and `simulateRebalancePositionWithBalancedStrategy` count the rent of the bin array bitmap extension only when the rebalance needs the extension. They counted it for every rebalance before.
+
+### Breaking Changes
+
+- Every function that took or returned a type of `@solana/web3.js`, `@coral-xyz/anchor`, `@solana/spl-token` or `bn.js` has a new signature:
+  - `DLMM.create`, `DLMM.createMultiple` and the static readers take a Kit RPC (`DlmmRpc`) in place of a `Connection`. Reads use the default commitment of the RPC.
+  - Keys are an `Address` in place of a `PublicKey`. Values of 64 bits or wider are a `bigint` in place of a `BN`. Values of 32 bits or narrower, such as bin ids, bin step, base factor, fee basis points, `bps` in `removeLiquidity` and `allowedSlippage` in `swapQuote` and `swapQuoteExactOut`, are a `number`.
+  - Mints are the `Account<Mint>` of `@solana-program/token-2022`.
+  - The `derive*` functions are async and take the program address.
+- The builders return `{ instructions }`, the Kit instructions of one transaction, in place of a `Transaction`. A builder that returned `Transaction[]` returns `{ instructions }[]`, and response objects that held transactions or `TransactionInstruction`s hold `{ instructions }` and Kit `Instruction`s. The caller sets the fee payer and the lifetime, signs and sends.
+- A builder parameter whose account signs is a `TransactionSigner`, which the builder attaches to its instructions. Every other key is an `Address`. `positionKeypairGenerator` returns `TransactionSigner`s.
+- `setActivationPoint`, `setPairStatus`, `decreasePositionLength`, `increasePositionLength` and `rebalancePosition` take the signer the program requires: the pool creator, a signer with an operator account, or the position owner. They used to take it from the pair or position state, where it could not sign.
+- `addLiquidityByStrategy`, `addLiquidityByStrategyChunkable`, `addLiquidityByWeight` and `addLiquidityByWeight2` take `TAddLiquidityParamsByStrategy` or `TAddLiquidityParams`, where `positionPubKey` is the `Address` of an existing position. The `initializePosition*` builders take it as a `TransactionSigner`.
+- `placeLimitOrder` takes its `params` as `PlaceLimitOrderParamsArgs`, so `relativeBin` can be `null`, a value or an `Option`.
+- The `DLMM` constructor takes `(pubkey, rpc, programAddress, ...)` in place of `(pubkey, program, ...)`. `Opt.programId` is renamed `programAddress`.
+- `getOrCreateATAInstruction` requires the token program and `payer`, a `TransactionSigner`, and no longer takes `allowOwnerOffCurve`. `unwrapSOLInstruction` is async.
+- `calculateTransferFeeIncludedAmount` and `calculateTransferFeeExcludedAmount` take the epoch as a `bigint`.
+- `getBinArrayInfoForNonContiguousBinIds` and `getRebalanceBinArrayIndexesAndBitmapCoverage` return `null` for the bin array bitmap extension when the bins need none, in place of the program ID. `CreateRebalancePositionParams` takes `rpc` in place of `program`.
+
 ## @meteora-ag/dlmm [1.9.16]
 
 ### Added
