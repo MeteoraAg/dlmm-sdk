@@ -13,7 +13,11 @@ import {
   FEE_PRECISION,
   SCALE_OFFSET,
 } from "../../constants";
-import { getLbPairDecoder, LB_PAIR_DISCRIMINATOR } from "../../../generated";
+import {
+  fetchMaybeBinArray,
+  getLbPairDecoder,
+  LB_PAIR_DISCRIMINATOR,
+} from "../../../generated";
 import {
   Bin,
   ClockLayout,
@@ -30,8 +34,10 @@ import {
   binIdToBinArrayIndex,
   deriveBinArrayBitmapExtension,
   getBinArrayLowerUpperBinId,
+  getBinFromBinArray,
   isOverflowDefaultBinArrayBitmap,
 } from "../binArray";
+import { deriveBinArray } from "../derive";
 import { getTotalFee } from "../fee";
 import { getQPriceBaseFactor, getQPriceFromId } from "../math";
 import { pow } from "../u64xu64_math";
@@ -100,6 +106,10 @@ function toRebalancePositionBinData(
       pricePerToken,
       positionXAmount,
       positionYAmount,
+      positionLiquidity,
+      binXAmount,
+      binYAmount,
+      binLiquidity,
       positionFeeXAmount,
       positionFeeYAmount,
       positionRewardAmount,
@@ -110,6 +120,10 @@ function toRebalancePositionBinData(
         pricePerToken: pricePerToken,
         amountX: BigInt(positionXAmount),
         amountY: BigInt(positionYAmount),
+        liquidityShare: BigInt(positionLiquidity),
+        binAmountX: BigInt(binXAmount),
+        binAmountY: BigInt(binYAmount),
+        binLiquiditySupply: BigInt(binLiquidity),
         claimableRewardAmount: positionRewardAmount.map((amount) =>
           BigInt(amount),
         ),
@@ -120,24 +134,6 @@ function toRebalancePositionBinData(
   );
 }
 
-function getDepositBinIds(activeId: number, deposits: RebalanceWithDeposit[]) {
-  const uniqueBinId = new Set<number>();
-
-  for (const { minDeltaId, maxDeltaId } of deposits) {
-    const minBinId = activeId + minDeltaId;
-    const maxBinId = activeId + maxDeltaId;
-
-    for (let binId = minBinId; binId <= maxBinId; binId++) {
-      uniqueBinId.add(binId);
-    }
-  }
-
-  const binIds = Array.from(uniqueBinId);
-  binIds.sort((a, b) => a - b);
-
-  return binIds;
-}
-
 function findMinMaxBinIdWithLiquidity(
   rebalancePositionBinData: RebalancePositionBinData[],
 ) {
@@ -146,8 +142,7 @@ function findMinMaxBinIdWithLiquidity(
 
   for (const binData of rebalancePositionBinData) {
     if (
-      binData.amountX === 0n &&
-      binData.amountY === 0n &&
+      binData.liquidityShare === 0n &&
       binData.claimableFeeXAmount === 0n &&
       binData.claimableFeeYAmount === 0n &&
       binData.claimableRewardAmount.every((amount) => amount === 0n)
@@ -298,64 +293,146 @@ function getLiquidity(x: bigint, y: bigint, price: bigint) {
   return px + shly;
 }
 
-function computeCompositionFee(
+function getLiquidityShare(
+  inLiquidity: bigint,
+  binLiquidity: bigint,
+  liquiditySupply: bigint,
+) {
+  return (inLiquidity * liquiditySupply) / binLiquidity;
+}
+
+function getPositionAmount(
+  liquidityShare: bigint,
+  binAmount: bigint,
+  liquiditySupply: bigint,
+) {
+  return liquiditySupply === 0n
+    ? 0n
+    : (liquidityShare * binAmount) / liquiditySupply;
+}
+
+function refreshPositionAmounts(binData: RebalancePositionBinData) {
+  binData.amountX = getPositionAmount(
+    binData.liquidityShare,
+    binData.binAmountX,
+    binData.binLiquiditySupply,
+  );
+  binData.amountY = getPositionAmount(
+    binData.liquidityShare,
+    binData.binAmountY,
+    binData.binLiquiditySupply,
+  );
+}
+
+function getDepositBinResult(
   binStep: number,
   sParameters: sParameters,
   vParameters: vParameters,
-  outAmountX: bigint,
-  inAmountX: bigint,
-  outAmountY: bigint,
-  inAmountY: bigint,
-) {
-  if (outAmountX > inAmountX) {
-    const delta = inAmountY - outAmountY;
-    const totalFeeRate = getTotalFee(binStep, sParameters, vParameters);
-    const feeAmount = delta * totalFeeRate;
-    return (feeAmount * (FEE_PRECISION + totalFeeRate)) / FEE_PRECISION ** 2n;
-  }
-  return 0n;
-}
-
-function simulateDepositBin(
   binId: number,
-  binStep: number,
   amountX: bigint,
   amountY: bigint,
-  bin: Bin | null,
+  bin: RebalancePositionBinData,
+  isActiveBin: boolean,
 ) {
-  if (!bin) {
-    return {
-      amountXIntoBin: amountX,
-      amountYIntoBin: amountY,
-    };
-  }
-
   const price = getQPriceFromId(binId, binStep);
   const inLiquidity = getLiquidity(amountX, amountY, price);
-  const binLiquidity = getLiquidity(bin.amountX, bin.amountY, price);
+  const binLiquidity = getLiquidity(bin.binAmountX, bin.binAmountY, price);
+  const supply = bin.binLiquiditySupply;
 
-  if (bin.liquiditySupply === 0n) {
-    return {
-      amountXIntoBin: amountX,
-      amountYIntoBin: amountY,
-    };
+  const liquidityShare =
+    supply === 0n
+      ? inLiquidity
+      : getLiquidityShare(inLiquidity, binLiquidity, supply);
+
+  const noFee = {
+    liquidityShare,
+    amountXDelta: amountX,
+    amountYDelta: amountY,
+  };
+
+  if (supply === 0n || !isActiveBin) {
+    return noFee;
   }
 
-  const liquidityShare = (inLiquidity * bin.liquiditySupply) / binLiquidity;
-  const updatedBinXAmount = bin.amountX + amountX;
-  const updatedBinYAmount = bin.amountY + amountY;
-  const updatedBinSupply = bin.liquiditySupply + liquidityShare;
+  const outAmountX = getPositionAmount(
+    liquidityShare,
+    amountX + bin.binAmountX,
+    supply + liquidityShare,
+  );
+  const outAmountY = getPositionAmount(
+    liquidityShare,
+    amountY + bin.binAmountY,
+    supply + liquidityShare,
+  );
 
-  let amountXIntoBin = liquidityShare * (updatedBinXAmount / updatedBinSupply);
-  let amountYIntoBin = liquidityShare * (updatedBinYAmount / updatedBinSupply);
+  if (outAmountX <= amountX && outAmountY <= amountY) {
+    return noFee;
+  }
 
-  if (amountXIntoBin > amountX) {
+  const swapForY = outAmountY > amountY;
+  const collectOnInputOnly = sParameters.collectFeeMode === 0;
+  const feesOnInput = collectOnInputOnly || !swapForY;
+  const feesOnTokenX = collectOnInputOnly && swapForY;
+
+  const deltaAmount = feesOnTokenX
+    ? absDiff(outAmountX, amountX)
+    : absDiff(outAmountY, amountY);
+  const totalFeeRate = getTotalFee(binStep, sParameters, vParameters);
+  const compositionFee =
+    (deltaAmount * totalFeeRate * (FEE_PRECISION + totalFeeRate)) /
+    FEE_PRECISION ** 2n;
+  const protocolFee =
+    (compositionFee * BigInt(sParameters.protocolShare)) /
+    BigInt(BASIS_POINT_MAX);
+
+  const compositionFeeX = feesOnTokenX ? compositionFee : 0n;
+  const compositionFeeY = feesOnTokenX ? 0n : compositionFee;
+  const protocolFeeX = feesOnTokenX ? protocolFee : 0n;
+  const protocolFeeY = feesOnTokenX ? 0n : protocolFee;
+
+  let userLiquidity: bigint;
+  let updatedBinLiquidity: bigint;
+
+  if (feesOnInput) {
+    userLiquidity = getLiquidity(
+      amountX - compositionFeeX,
+      amountY - compositionFeeY,
+      price,
+    );
+    updatedBinLiquidity = getLiquidity(
+      bin.binAmountX + compositionFeeX - protocolFeeX,
+      bin.binAmountY + compositionFeeY - protocolFeeY,
+      price,
+    );
+  } else {
+    const compositionFeeLiquidity = getLiquidity(
+      compositionFeeX,
+      compositionFeeY,
+      price,
+    );
+    const protocolFeeLiquidity = getLiquidity(
+      protocolFeeX,
+      protocolFeeY,
+      price,
+    );
+    userLiquidity = inLiquidity - compositionFeeLiquidity;
+    updatedBinLiquidity =
+      binLiquidity + compositionFeeLiquidity - protocolFeeLiquidity;
   }
 
   return {
-    amountXIntoBin,
-    amountYIntoBin,
+    liquidityShare: getLiquidityShare(
+      userLiquidity,
+      updatedBinLiquidity,
+      supply,
+    ),
+    amountXDelta: amountX - protocolFeeX,
+    amountYDelta: amountY - protocolFeeY,
   };
+}
+
+function absDiff(a: bigint, b: bigint) {
+  return a > b ? a - b : b - a;
 }
 
 interface SimulateWithdrawResult {
@@ -438,11 +515,21 @@ export class RebalancePosition {
     const lbPair = getLbPairDecoder().decode(lbPairAccount.data);
     const clock = ClockLayout.decode(clockAccount.data);
 
+    const [activeBinArrayAddress] = await deriveBinArray(
+      pairAddress,
+      binIdToBinArrayIndex(lbPair.activeId),
+      lbPairAccount.programAddress,
+    );
+    const activeBinArray = await fetchMaybeBinArray(rpc, activeBinArrayAddress);
+    const activeBin = activeBinArray.exists
+      ? getBinFromBinArray(lbPair.activeId, activeBinArray.data)
+      : null;
+
     return new RebalancePosition(
       positionAddress,
       positionData,
       lbPair,
-      null,
+      activeBin,
       shouldClaimFee,
       shouldClaimReward,
       clock.unixTimestamp,
@@ -451,8 +538,6 @@ export class RebalancePosition {
 
   _simulateDeposit(
     binStep: number,
-    tokenXDecimal: number,
-    tokenYDecimal: number,
     deposits: RebalanceWithDeposit[],
     simulatedWithdrawResult: SimulateWithdrawResult,
   ): {
@@ -463,20 +548,6 @@ export class RebalancePosition {
       simulatedWithdrawResult;
 
     const activeId = this.lbPair.activeId;
-    const depositBinIds = getDepositBinIds(activeId, deposits);
-
-    if (depositBinIds.length > 0) {
-      const depositMinBinId = depositBinIds[0];
-      const depositMaxBinId = depositBinIds[depositBinIds.length - 1];
-
-      this._simulateResize(
-        depositMinBinId,
-        depositMaxBinId,
-        binStep,
-        tokenXDecimal,
-        tokenYDecimal,
-      );
-    }
 
     let totalAmountXDeposited = 0n;
     let totalAmountYDeposited = 0n;
@@ -527,13 +598,18 @@ export class RebalancePosition {
         totalAmountXDeposited = totalAmountXDeposited + amountX;
         totalAmountYDeposited = totalAmountYDeposited + amountY;
 
-        const idx = this.rebalancePositionBinData.findIndex(
-          (data) => data.binId == binId,
-        );
+        if (amountX === 0n && amountY === 0n) {
+          continue;
+        }
 
-        if (binId === activeId) {
-          const vParameters = Object.assign({}, this.lbPair.vParameters);
-          const sParameters = Object.assign({}, this.lbPair.parameters);
+        const binData = this.rebalancePositionBinData.find(
+          (data) => data.binId == binId,
+        )!;
+
+        const isActiveBin = binId === activeId;
+        const vParameters = Object.assign({}, this.lbPair.vParameters);
+        const sParameters = Object.assign({}, this.lbPair.parameters);
+        if (isActiveBin) {
           DLMM.updateReference(
             activeId,
             vParameters,
@@ -541,45 +617,25 @@ export class RebalancePosition {
             Number(this.currentTimestamp),
           );
           DLMM.updateVolatilityAccumulator(vParameters, sParameters, activeId);
-          const { amountXIntoBin, amountYIntoBin } = simulateDepositBin(
-            binId,
-            binStep,
-            amountX,
-            amountY,
-            this.activeBin,
-          );
-          const feeY = computeCompositionFee(
-            binStep,
-            sParameters,
-            vParameters,
-            amountXIntoBin,
-            amountX,
-            amountYIntoBin,
-            amountY,
-          );
-          const feeX = computeCompositionFee(
-            binStep,
-            sParameters,
-            vParameters,
-            amountYIntoBin,
-            amountY,
-            amountXIntoBin,
-            amountX,
-          );
-          const amountXIntoBinExcludeFee = amountXIntoBin - feeX;
-          const amountYIntoBinExcludeFee = amountYIntoBin - feeY;
-          this.rebalancePositionBinData[idx].amountX =
-            this.rebalancePositionBinData[idx].amountX +
-            amountXIntoBinExcludeFee;
-          this.rebalancePositionBinData[idx].amountY =
-            this.rebalancePositionBinData[idx].amountY +
-            amountYIntoBinExcludeFee;
-        } else {
-          this.rebalancePositionBinData[idx].amountX =
-            this.rebalancePositionBinData[idx].amountX + amountX;
-          this.rebalancePositionBinData[idx].amountY =
-            this.rebalancePositionBinData[idx].amountY + amountY;
         }
+
+        const { liquidityShare, amountXDelta, amountYDelta } =
+          getDepositBinResult(
+            binStep,
+            sParameters,
+            vParameters,
+            binId,
+            amountX,
+            amountY,
+            binData,
+            isActiveBin,
+          );
+
+        binData.binAmountX += amountXDelta;
+        binData.binAmountY += amountYDelta;
+        binData.binLiquiditySupply += liquidityShare;
+        binData.liquidityShare += liquidityShare;
+        refreshPositionAmounts(binData);
       }
     }
 
@@ -622,8 +678,7 @@ export class RebalancePosition {
   }
 
   _simulateResize(
-    depositMinBinId: number,
-    depositMaxBinId: number,
+    addBinRange: [number, number] | null,
     binStep: number,
     tokenXDecimal: number,
     tokenYDecimal: number,
@@ -635,70 +690,64 @@ export class RebalancePosition {
       this.rebalancePositionBinData,
     );
 
-    const newMinBinId = Math.min(
-      depositMinBinId,
-      minBinId ?? Number.MAX_SAFE_INTEGER,
-    );
-    const newMaxBinId = Math.max(
-      depositMaxBinId,
-      maxBinId ?? Number.MIN_SAFE_INTEGER,
-    );
+    let newMinBinId: number;
+    let newMaxBinId: number;
 
-    if (newMinBinId < this.lowerBinId) {
-      const binCountToExpand = this.lowerBinId - depositMinBinId;
-      for (let i = 1; i <= binCountToExpand; i++) {
-        const binId = this.lowerBinId - i;
-        const price = getPriceOfBinByBinId(binId, binStep);
-        const adjustedPrice = price.mul(tokenXMultiplier).div(tokenYMultiplier);
-
-        this.rebalancePositionBinData.unshift({
-          binId,
-          price: adjustedPrice.toString(),
-          pricePerToken: adjustedPrice.toString(),
-          amountX: 0n,
-          amountY: 0n,
-          claimableRewardAmount: [0n, 0n],
-          claimableFeeXAmount: 0n,
-          claimableFeeYAmount: 0n,
-        });
-      }
+    if (minBinId == null || maxBinId == null) {
+      [newMinBinId, newMaxBinId] = addBinRange ?? [
+        this.lowerBinId,
+        this.lowerBinId,
+      ];
+    } else if (addBinRange) {
+      newMinBinId = Math.min(minBinId, addBinRange[0]);
+      newMaxBinId = Math.max(maxBinId, addBinRange[1]);
     } else {
-      const binCountToShrink = newMinBinId - this.lowerBinId;
-      for (let i = 1; i <= binCountToShrink; i++) {
-        this.rebalancePositionBinData.shift();
-      }
+      newMinBinId = minBinId;
+      newMaxBinId = maxBinId;
     }
 
-    if (newMaxBinId > this.upperBinId) {
-      const binCountToExpand = newMaxBinId - this.upperBinId;
-      for (let i = 1; i <= binCountToExpand; i++) {
-        const binId = this.upperBinId + i;
-        const price = getPriceOfBinByBinId(binId, binStep);
-        const adjustedPrice = price.mul(tokenXMultiplier).div(tokenYMultiplier);
+    const existingBinData = new Map(
+      this.rebalancePositionBinData.map((binData) => [binData.binId, binData]),
+    );
+    const activeId = this.lbPair.activeId;
 
-        this.rebalancePositionBinData.push({
-          binId,
-          price: adjustedPrice.toString(),
-          pricePerToken: adjustedPrice.toString(),
-          amountX: 0n,
-          amountY: 0n,
-          claimableRewardAmount: [0n, 0n],
-          claimableFeeXAmount: 0n,
-          claimableFeeYAmount: 0n,
-        });
+    const rebalancePositionBinData: RebalancePositionBinData[] = [];
+    for (let binId = newMinBinId; binId <= newMaxBinId; binId++) {
+      const binData = existingBinData.get(binId);
+      if (binData) {
+        rebalancePositionBinData.push(binData);
+        continue;
       }
-    } else {
-      const binCountToShrink = this.upperBinId - newMaxBinId;
-      for (let i = 1; i <= binCountToShrink; i++) {
-        this.rebalancePositionBinData.pop();
-      }
+
+      const price = getPriceOfBinByBinId(binId, binStep);
+      const adjustedPrice = price.mul(tokenXMultiplier).div(tokenYMultiplier);
+      const bin = binId === activeId ? this.activeBin : null;
+
+      rebalancePositionBinData.push({
+        binId,
+        price: adjustedPrice.toString(),
+        pricePerToken: adjustedPrice.toString(),
+        amountX: 0n,
+        amountY: 0n,
+        liquidityShare: 0n,
+        binAmountX: bin?.amountX ?? 0n,
+        binAmountY: bin?.amountY ?? 0n,
+        binLiquiditySupply: bin?.liquiditySupply ?? 0n,
+        claimableRewardAmount: [0n, 0n],
+        claimableFeeXAmount: 0n,
+        claimableFeeYAmount: 0n,
+      });
     }
 
+    this.rebalancePositionBinData = rebalancePositionBinData;
     this.lowerBinId = newMinBinId;
     this.upperBinId = newMaxBinId;
   }
 
-  _simulateWithdraw(withdraws: RebalanceWithWithdraw[]): {
+  _simulateWithdraw(
+    withdraws: RebalanceWithWithdraw[],
+    deposits: RebalanceWithDeposit[],
+  ): {
     result: SimulateWithdrawResult;
     withdrawParams: RebalanceRemoveLiquidityParam[];
   } {
@@ -707,6 +756,47 @@ export class RebalancePosition {
     let rewardsAmountClaimed = [0n, 0n];
 
     const activeId = this.lbPair.activeId;
+
+    const modifiedBinIds = new Set<number>();
+    for (const { minBinId, maxBinId } of withdraws) {
+      for (const binId of binRangeToBinIdArray(
+        minBinId ?? activeId,
+        maxBinId ?? activeId,
+      )) {
+        modifiedBinIds.add(binId);
+      }
+    }
+    for (const { minDeltaId, maxDeltaId } of deposits) {
+      for (const binId of binRangeToBinIdArray(
+        activeId + minDeltaId,
+        activeId + maxDeltaId,
+      )) {
+        modifiedBinIds.add(binId);
+      }
+    }
+
+    for (const binData of this.rebalancePositionBinData) {
+      if (!modifiedBinIds.has(binData.binId)) {
+        continue;
+      }
+
+      if (this.shouldClaimFee) {
+        liquidityAndFeeXWithdrawn =
+          liquidityAndFeeXWithdrawn + binData.claimableFeeXAmount;
+        liquidityAndFeeYWithdrawn =
+          liquidityAndFeeYWithdrawn + binData.claimableFeeYAmount;
+
+        binData.claimableFeeXAmount = 0n;
+        binData.claimableFeeYAmount = 0n;
+      }
+
+      if (this.shouldClaimReward) {
+        for (const [idx, amount] of binData.claimableRewardAmount.entries()) {
+          rewardsAmountClaimed[idx] = rewardsAmountClaimed[idx] + amount;
+          binData.claimableRewardAmount[idx] = 0n;
+        }
+      }
+    }
 
     for (const { minBinId, maxBinId, bps } of withdraws) {
       const fromBinId = minBinId ?? activeId;
@@ -717,47 +807,38 @@ export class RebalancePosition {
       );
 
       for (const binId of binIds) {
-        const idx = this.rebalancePositionBinData.findIndex(
+        const binData = this.rebalancePositionBinData.find(
           (b) => b.binId === binId,
+        )!;
+
+        const shareToRemove =
+          (binData.liquidityShare * BigInt(bps)) / BigInt(BASIS_POINT_MAX);
+
+        if (shareToRemove === 0n) {
+          continue;
+        }
+
+        const amountXWithdrawn = getPositionAmount(
+          shareToRemove,
+          binData.binAmountX,
+          binData.binLiquiditySupply,
         );
-
-        const binData = this.rebalancePositionBinData[idx];
-
-        // 1. Withdraw
-        const amountXWithdrawn =
-          (binData.amountX * BigInt(bps)) / BigInt(BASIS_POINT_MAX);
-        const amountYWithdrawn =
-          (binData.amountY * BigInt(bps)) / BigInt(BASIS_POINT_MAX);
+        const amountYWithdrawn = getPositionAmount(
+          shareToRemove,
+          binData.binAmountY,
+          binData.binLiquiditySupply,
+        );
 
         liquidityAndFeeXWithdrawn =
           liquidityAndFeeXWithdrawn + amountXWithdrawn;
         liquidityAndFeeYWithdrawn =
           liquidityAndFeeYWithdrawn + amountYWithdrawn;
 
-        binData.amountX = binData.amountX - amountXWithdrawn;
-        binData.amountY = binData.amountY - amountYWithdrawn;
-
-        // 2. Claim fee
-        if (this.shouldClaimFee) {
-          liquidityAndFeeXWithdrawn =
-            liquidityAndFeeXWithdrawn + binData.claimableFeeXAmount;
-          liquidityAndFeeYWithdrawn =
-            liquidityAndFeeYWithdrawn + binData.claimableFeeYAmount;
-
-          binData.claimableFeeXAmount = 0n;
-          binData.claimableFeeYAmount = 0n;
-        }
-
-        // 3. Claim reward
-        if (this.shouldClaimReward) {
-          for (const [idx, amount] of binData.claimableRewardAmount.entries()) {
-            rewardsAmountClaimed[idx] = rewardsAmountClaimed[idx] + amount;
-            binData.claimableRewardAmount[idx] = 0n;
-          }
-        }
-
-        // Update state
-        this.rebalancePositionBinData[idx] = binData;
+        binData.binAmountX -= amountXWithdrawn;
+        binData.binAmountY -= amountYWithdrawn;
+        binData.binLiquiditySupply -= shareToRemove;
+        binData.liquidityShare -= shareToRemove;
+        refreshPositionAmounts(binData);
       }
     }
 
@@ -804,13 +885,25 @@ export class RebalancePosition {
       this.upperBinId,
     );
 
-    const { withdrawParams, result: withdrawResult } =
-      this._simulateWithdraw(withdraws);
+    const { withdrawParams, result: withdrawResult } = this._simulateWithdraw(
+      withdraws,
+      deposits,
+    );
 
-    const { depositParams, result: depositResult } = this._simulateDeposit(
+    this._simulateResize(
+      deposits.length > 0
+        ? [
+            activeId + deposits[0].minDeltaId,
+            activeId + deposits[deposits.length - 1].maxDeltaId,
+          ]
+        : null,
       binStep,
       tokenXDecimal,
       tokenYDecimal,
+    );
+
+    const { depositParams, result: depositResult } = this._simulateDeposit(
+      binStep,
       deposits,
       withdrawResult,
     );
@@ -969,6 +1062,14 @@ interface RebalancePositionBinData {
   amountX: bigint;
   /// Amount Y in the bin
   amountY: bigint;
+  /// Liquidity share of the position in the bin
+  liquidityShare: bigint;
+  /// Amount X of all liquidity in the bin
+  binAmountX: bigint;
+  /// Amount Y of all liquidity in the bin
+  binAmountY: bigint;
+  /// Liquidity supply of the bin
+  binLiquiditySupply: bigint;
   /// Claimable reward amount in the bin
   claimableRewardAmount: bigint[];
   /// Claimable fee X amount in the bin
