@@ -1,24 +1,32 @@
-import { Connection, Keypair, PublicKey, Transaction } from "@solana/web3.js";
+import {
+  address,
+  appendTransactionMessageInstructions,
+  createKeyPairSignerFromBytes,
+  createSolanaRpc,
+  createTransactionMessage,
+  getBase64EncodedWireTransaction,
+  getU32Encoder,
+  pipe,
+  setTransactionMessageFeePayerSigner,
+  setTransactionMessageLifetimeUsingBlockhash,
+  signTransactionMessageWithSigners,
+} from "@solana/kit";
 import { DLMM } from "../dlmm";
-import BN from "bn.js";
 import Decimal from "decimal.js";
 import { getBinArraysRequiredByPositionRange } from "../dlmm/helpers";
-import { simulateTransaction } from "@coral-xyz/anchor/dist/cjs/utils/rpc";
 
 async function initializeBinArrayExample() {
-  const funder = Keypair.fromSecretKey(
+  const funder = await createKeyPairSignerFromBytes(
     new Uint8Array(JSON.parse(process.env.WALLET))
   );
 
-  console.log("Connected wallet", funder.publicKey.toBase58());
+  console.log("Connected wallet", funder.address);
 
-  const poolAddress = new PublicKey(
-    "BfxJcifavkCgznhvAtLsBHQpyNwaTMs2cR986qbH4fPh"
-  );
+  const poolAddress = address("BfxJcifavkCgznhvAtLsBHQpyNwaTMs2cR986qbH4fPh");
 
-  let rpc = "https://api.mainnet-beta.solana.com";
-  const connection = new Connection(rpc, "finalized");
-  const dlmmPool = await DLMM.create(connection, poolAddress, {
+  let rpcUrl = "https://api.mainnet-beta.solana.com";
+  const rpc = createSolanaRpc(rpcUrl);
+  const dlmmPool = await DLMM.create(rpc, poolAddress, {
     cluster: "mainnet-beta",
   });
 
@@ -26,48 +34,67 @@ async function initializeBinArrayExample() {
   const toUIPrice = 4.0;
 
   const toLamportMultiplier = new Decimal(
-    10 ** (dlmmPool.tokenX.mint.decimals - dlmmPool.tokenX.mint.decimals)
+    10 **
+      (dlmmPool.tokenX.mint.data.decimals - dlmmPool.tokenX.mint.data.decimals)
   );
 
   const minPricePerLamport = new Decimal(fromUIPrice).mul(toLamportMultiplier);
   const maxPricePerLamport = new Decimal(toUIPrice).mul(toLamportMultiplier);
 
-  const minBinId = new BN(
-    DLMM.getBinIdFromPrice(minPricePerLamport, dlmmPool.lbPair.binStep, false)
+  const minBinId = DLMM.getBinIdFromPrice(
+    minPricePerLamport,
+    dlmmPool.lbPair.binStep,
+    false
   );
 
-  const maxBinId = new BN(
-    DLMM.getBinIdFromPrice(maxPricePerLamport, dlmmPool.lbPair.binStep, false)
+  const maxBinId = DLMM.getBinIdFromPrice(
+    maxPricePerLamport,
+    dlmmPool.lbPair.binStep,
+    false
   );
 
-  const binArraysRequired = getBinArraysRequiredByPositionRange(
+  const binArraysRequired = await getBinArraysRequiredByPositionRange(
     poolAddress,
     minBinId,
     maxBinId,
-    dlmmPool.program.programId
+    dlmmPool.programAddress
   );
 
   console.log(binArraysRequired);
 
   const initializeBinArrayIxs = await dlmmPool.initializeBinArrays(
     binArraysRequired.map((b) => b.index),
-    funder.publicKey
+    funder
   );
 
-  const { blockhash, lastValidBlockHeight } =
-    await connection.getLatestBlockhash();
+  const { value: latestBlockhash } = await rpc.getLatestBlockhash().send();
 
-  const transaction = new Transaction({
-    blockhash,
-    lastValidBlockHeight,
-    feePayer: funder.publicKey,
-  }).add(...initializeBinArrayIxs);
+  const message = pipe(
+    createTransactionMessage({ version: 0 }),
+    (m) => setTransactionMessageFeePayerSigner(funder, m),
+    (m) => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, m),
+    (m) =>
+      appendTransactionMessageInstructions(
+        [
+          {
+            programAddress: address(
+              "ComputeBudget111111111111111111111111111111"
+            ),
+            data: new Uint8Array([2, ...getU32Encoder().encode(1_400_000)]),
+          },
+          ...initializeBinArrayIxs,
+        ],
+        m
+      )
+  );
 
-  transaction.sign(funder);
+  const transaction = await signTransactionMessageWithSigners(message);
 
-  const simulationResult = await simulateTransaction(connection, transaction, [
-    funder,
-  ]);
+  const simulationResult = await rpc
+    .simulateTransaction(getBase64EncodedWireTransaction(transaction), {
+      encoding: "base64",
+    })
+    .send();
 
   console.log(simulationResult);
 }
