@@ -44,22 +44,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `isSwapDisabled` compares the current point with the activation point as numbers. It compared their decimal strings before, which gave the wrong answer when the two had a different number of digits.
 - `getTokenDecimals` and `getTokenBalance` read Token 2022 mints and token accounts. They threw for them before.
 - `simulateRebalancePosition` and `simulateRebalancePositionWithBalancedStrategy` count the rent of the bin array bitmap extension only when the rebalance needs the extension and it does not exist yet. They counted it for every rebalance before.
-- `simulateRebalancePosition` and `simulateRebalancePositionWithBalancedStrategy` follow the program's math: the deposit into the active bin with its composition fee, withdrawals by liquidity share, fee and reward claims on every bin the rebalance changes, and the resize of the position, also after a withdrawal only.
+- `simulateRebalancePosition` and `simulateRebalancePositionWithBalancedStrategy` follow the program's math: the deposit into the active bin with its composition fee, withdrawals by liquidity share, fee and reward claims on every bin the rebalance changes, and the resize of the position, also after a withdrawal only. They read the bins a deposit adds to the position, which other positions may hold liquidity in. They took those bins as empty before.
 - `simulateRebalancePositionWithBalancedStrategy` claims fees only when the position's fee owner is unset or is the owner, which the program requires, and deposits into exactly the position width. It deposited into one bin more than an even width before.
 - `rebalancePosition` passes the reward accounts the program needs to claim rewards. It failed on pairs with an initialized reward before.
 - `rebalancePosition` compares the deposit limit with the amount including the transfer fee and the withdraw limit with the amount excluding it, as the program does, and wraps the most SOL the deposit can take.
-- `rebalancePosition`, `addLiquidityByStrategyChunkable` and `placeLimitOrder` with `relativeBin` also pass the bin arrays the active bin can move to within `maxActiveBinSlippage`, when they exist. The program rejected the transaction when the active bin moved into another bin array before.
-- The Curve strategy builder handles a single ask bin, and the Spot builder divides the Y amount by the number of ask bins.
+- `rebalancePosition` and `addLiquidityByStrategyChunkable` at slippage 100, where the deposit has no limit, wrap the token X the deposit takes when the active bin falls by `maxActiveBinSlippage`. They wrapped the amount at the current active bin before, and the transfer failed when the active bin fell.
+- `rebalancePosition`, `addLiquidityByStrategyChunkable` and `placeLimitOrder` with `relativeBin` also pass the bin arrays the active bin can move to within `maxActiveBinSlippage`, when they exist. This includes the bin arrays that a remove range with an open end can reach. The program rejected the transaction when the active bin moved into another bin array before.
+- `suggestBalancedXParametersFromY` of the Spot, Curve and BidAsk builders counts the ask bins from the bin above the active bin when token X does not take the active bin, so the token X side is worth the token Y amount. Curve and BidAsk counted from the active bin before, and Curve returned twice the amount for a single ask bin.
+- `getAutoFillAmountByRebalancedPosition` returns 0 when the side to fill has no bin in the position. It threw when the active bin was the first bin of the position before.
 - `swapQuoteExactOut` counts a bin when the bin takes input, and adds the rounding of the exact amount out to the protocol fee only when the fee is not on the input, as the program does.
 - `syncWithMarketPrice` passes the bin arrays that hold the active bin and the target bin, and the bitmap extension when either is outside the default bitmap. It could pass a bin array that does not exist or leave out the extension before, and the program rejected the instruction.
 - `canSyncWithMarketPrice` checks what the program checks: no liquidity between the active bin and the target bin. It refused any move while the active bin array held liquidity before.
 - `placeLimitOrder` takes the tokens from the token account of the sender, which the program transfers from. It used the token account of the owner before, which failed when the owner was not the sender.
+- `cancelLimitOrder` sends the bin ids in increasing order, which the program requires.
 - Reading a limit order no longer throws a division by zero when the order's bin has no processed amount left.
 - `initializePositionByOperator` sends the position width it derives the position with, and the token X program for the owner's token X account. It always sent 70 and the token Y program before.
 - `getPosition`, `getPositionsByUserAndLbPair` and the other position readers report the liquidity mining reward the program pays, from the current pair state. They divided the reward accrued since the last update by 15 before.
 - `getLbPairLockInfo` reads only positions and handles pairs without rewards. It threw on pairs with limit orders or a bitmap extension, and on pairs without rewards, before.
 - `removeLiquidity` sent by a position operator pays fees and rewards to the owner's token accounts, which the program requires. `skipUnwrapSOL: true` skips the unwrap.
-- `claimSwapFee`, `claimAllSwapFee` and `claimAllRewardsByPosition` close the owner's wrapped SOL account only when the fees go to the owner. They failed for positions with another fee owner on SOL pairs before.
+- `claimSwapFee`, `claimLMReward` and the other claim builders pay fees to the position's fee owner, or to the owner when there is none, and rewards to the owner, which the program requires when an operator claims. They paid the signer before.
+- `claimSwapFee`, `claimAllSwapFee` and `claimAllRewardsByPosition` close the signer's wrapped SOL account only when the fees go to the signer. They failed for positions with another fee owner on SOL pairs before.
 - `increasePositionLength` extends a position up to the maximum length. It capped the added length at the amount over the maximum before.
 - `seedLiquidity` initializes each bin array once and counts each once in `costBreakdown`.
 - `toAmountBidSide`, `toAmountAskSide` and `toAmountBothSide` use the program's integer math, and `toAmountBothSide` takes the transfer fee off the totals as the program does. `toAmountsBothSideByStrategy` takes `singleSidedX`, which picks the side of the active bin as in the program.
@@ -67,6 +71,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `quoteCreatePosition` and `quoteExtendPosition` quote the rent the program charges. `BIN_ARRAY_BITMAP_FEE` is the rent of the whole extension account, and `calculatePositionSize` includes the account discriminator.
 - `addLiquidityByWeight2` leaves the caller's `xYAmountDistribution` intact. It emptied it before.
 - `getBins` reads a cached upper bin array when the range is inside one bin array.
+- `getBinIdFromPrice` returns the bin's id for a price that is a bin's price. Rounding could return the next bin before.
+- `getMaxPriceInBinArrays` returns the price of the highest bin with token X to buy, ask-side limit orders included, and `null` when there is none. It returned "NaN" when no bin held token X, and divided the bin price by 2^64 - 1, before.
 
 ### Breaking Changes
 
@@ -81,6 +87,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `addLiquidityByStrategy`, `addLiquidityByStrategyChunkable`, `addLiquidityByWeight` and `addLiquidityByWeight2` take `TAddLiquidityParamsByStrategy` or `TAddLiquidityParams`, where `positionPubKey` is the `Address` of an existing position. The `initializePosition*` builders take it as a `TransactionSigner`.
 - `placeLimitOrder` takes its `params` as `PlaceLimitOrderParamsArgs`, so `relativeBin` can be `null`, a value or an `Option`.
 - `placeLimitOrder` takes `owner` as an `Address`, as the owner does not sign. The tokens come from `sender`, and `payer` pays for the accounts the order creates.
+- `getMaxPriceInBinArrays` returns a `Promise<string | null>`.
+- The `RebalancePosition` constructor takes the pair address and the program address after `currentTimestamp`. `RebalancePosition.create` passes them.
 - `canSyncWithMarketPrice` is async and returns a `Promise<boolean>`.
 - `syncWithMarketPrice` no longer throws when there is liquidity between the active bin and the market price bin. The program rejects the instruction instead.
 - The `DLMM` constructor takes `(pubkey, rpc, programAddress, ...)` in place of `(pubkey, program, ...)`. `Opt.programId` is renamed `programAddress`.
