@@ -30,6 +30,7 @@ jobs:
             market_making:
               - "market_making/**"
               - "commons/**"
+              - "idls/**"
               - "Cargo.toml"
               - "Cargo.lock"
 

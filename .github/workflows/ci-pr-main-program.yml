@@ -24,6 +24,7 @@ jobs:
           filters: |
             program:
               - "commons/**"
+              - "idls/**"
               - "artifacts/**"
               - "Cargo.toml"
               - "Cargo.lock"
