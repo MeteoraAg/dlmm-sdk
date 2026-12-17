@@ -14,6 +14,7 @@ import {
   SCALE_OFFSET,
 } from "../../constants";
 import {
+  decodeBinArray,
   fetchMaybeBinArray,
   getLbPairDecoder,
   LB_PAIR_DISCRIMINATOR,
@@ -470,6 +471,8 @@ export class RebalancePosition {
   public rebalancePositionBinData: RebalancePositionBinData[];
   public activeBin: Bin | null;
   public currentTimestamp: bigint;
+  public pairAddress: Address;
+  public programAddress: Address;
 
   constructor(
     positionAddress: Address,
@@ -479,6 +482,8 @@ export class RebalancePosition {
     shouldClaimFee: boolean,
     shouldClaimReward: boolean,
     currentTimestamp: bigint,
+    pairAddress: Address,
+    programAddress: Address,
   ) {
     this.address = positionAddress;
     this.rebalancePositionBinData = toRebalancePositionBinData(positionData);
@@ -490,6 +495,8 @@ export class RebalancePosition {
     this.owner = positionData.owner;
     this.activeBin = activeBin;
     this.currentTimestamp = currentTimestamp;
+    this.pairAddress = pairAddress;
+    this.programAddress = programAddress;
   }
 
   static async create(
@@ -533,6 +540,8 @@ export class RebalancePosition {
       shouldClaimFee,
       shouldClaimReward,
       clock.unixTimestamp,
+      pairAddress,
+      lbPairAccount.programAddress,
     );
   }
 
@@ -677,11 +686,59 @@ export class RebalancePosition {
     };
   }
 
+  async _fetchBinsOutsidePosition(
+    rpc: DlmmRpc,
+    addBinRange: [number, number],
+  ): Promise<Map<number, Bin>> {
+    const covered = new Set(
+      this.rebalancePositionBinData.map((binData) => binData.binId),
+    );
+    const binIds: number[] = [];
+    for (
+      let binId = Math.min(this.lowerBinId, addBinRange[0]);
+      binId <= Math.max(this.upperBinId, addBinRange[1]);
+      binId++
+    ) {
+      if (!covered.has(binId) && binId !== this.lbPair.activeId) {
+        binIds.push(binId);
+      }
+    }
+
+    const binArrayIndexes = [
+      ...new Set(binIds.map((binId) => binIdToBinArrayIndex(binId))),
+    ];
+    const binArrayAddresses = await Promise.all(
+      binArrayIndexes.map(
+        async (index) =>
+          (
+            await deriveBinArray(this.pairAddress, index, this.programAddress)
+          )[0],
+      ),
+    );
+    const accounts = await fetchEncodedAccounts(rpc, binArrayAddresses);
+    const binArrays = new Map(
+      accounts.map((account, i) => [
+        binArrayIndexes[i],
+        account.exists ? decodeBinArray(account).data : null,
+      ]),
+    );
+
+    const bins = new Map<number, Bin>();
+    for (const binId of binIds) {
+      const binArray = binArrays.get(binIdToBinArrayIndex(binId));
+      if (binArray) {
+        bins.set(binId, getBinFromBinArray(binId, binArray));
+      }
+    }
+    return bins;
+  }
+
   _simulateResize(
     addBinRange: [number, number] | null,
     binStep: number,
     tokenXDecimal: number,
     tokenYDecimal: number,
+    binsOutsidePosition: Map<number, Bin> = new Map(),
   ) {
     const tokenXMultiplier = new Decimal(10 ** tokenXDecimal);
     const tokenYMultiplier = new Decimal(10 ** tokenYDecimal);
@@ -721,7 +778,8 @@ export class RebalancePosition {
 
       const price = getPriceOfBinByBinId(binId, binStep);
       const adjustedPrice = price.mul(tokenXMultiplier).div(tokenYMultiplier);
-      const bin = binId === activeId ? this.activeBin : null;
+      const bin =
+        binId === activeId ? this.activeBin : binsOutsidePosition.get(binId);
 
       rebalancePositionBinData.push({
         binId,
@@ -890,16 +948,22 @@ export class RebalancePosition {
       deposits,
     );
 
-    this._simulateResize(
+    const addBinRange: [number, number] | null =
       deposits.length > 0
         ? [
             activeId + deposits[0].minDeltaId,
             activeId + deposits[deposits.length - 1].maxDeltaId,
           ]
-        : null,
+        : null;
+
+    this._simulateResize(
+      addBinRange,
       binStep,
       tokenXDecimal,
       tokenYDecimal,
+      addBinRange
+        ? await this._fetchBinsOutsidePosition(rpc, addBinRange)
+        : undefined,
     );
 
     const { depositParams, result: depositResult } = this._simulateDeposit(
@@ -1145,11 +1209,11 @@ export async function getRebalanceBinArrayIndexesAndBitmapCoverage(
   removes.forEach((value) => {
     let minBinId = value.minBinId;
     if (minBinId == null) {
-      minBinId = activeId;
+      minBinId = activeId - maxActiveBinSlippage;
     }
     let maxBinId = value.maxBinId;
     if (maxBinId == null) {
-      maxBinId = activeId;
+      maxBinId = activeId + maxActiveBinSlippage;
     }
     let binArrayIndex = binIdToBinArrayIndex(minBinId);
     const upperBinId = maxBinId;

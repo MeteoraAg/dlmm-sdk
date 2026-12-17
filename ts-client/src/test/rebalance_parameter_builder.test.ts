@@ -4,7 +4,9 @@ import { getQPriceFromId } from "../dlmm/helpers/math";
 import {
   AmountIntoBin,
   buildLiquidityStrategyParameters,
+  getAutoFillAmountByRebalancedPosition,
   getLiquidityStrategyParameterBuilder,
+  RebalancePosition,
   suggestBalancedXParametersFromY,
   suggestBalancedYParametersFromX,
   toAmountIntoBins,
@@ -161,6 +163,88 @@ describe("Rebalance liquidity parameter builder", () => {
       expect(build(defaultAddress, owner)).toBe(true);
       expect(build(owner, owner)).toBe(true);
       expect(build(other, owner)).toBe(false);
+    });
+  });
+
+  describe("Balanced ask side suggestion", () => {
+    for (const strategyType of [
+      StrategyType.Spot,
+      StrategyType.Curve,
+      StrategyType.BidAsk,
+    ]) {
+      for (const favorXInActiveBin of [false, true]) {
+        for (const [minDeltaId, maxDeltaId] of [
+          [-5, 10],
+          [0, 10],
+          [1, 10],
+          [3, 10],
+          [1, 1],
+          [1, 2],
+        ]) {
+          it(`quotes the ask bins at the Y amount, strategy ${StrategyType[strategyType]}, favorXInActiveBin ${favorXInActiveBin}, delta ids ${minDeltaId} to ${maxDeltaId}`, () => {
+            const amountY = 1_000_000n;
+            const { base, delta } = getLiquidityStrategyParameterBuilder(
+              strategyType
+            ).suggestBalancedXParametersFromY(
+              activeId,
+              binStep,
+              favorXInActiveBin,
+              minDeltaId,
+              maxDeltaId,
+              amountY
+            );
+
+            const askStart = Math.max(minDeltaId, favorXInActiveBin ? 0 : 1);
+            const askBinCount = maxDeltaId - askStart + 1;
+            let quote = 0n;
+            for (let m = askStart; m <= maxDeltaId; m++) {
+              quote += base + delta * BigInt(m);
+            }
+            const diff = quote > amountY ? quote - amountY : amountY - quote;
+            // delta_x is truncated, which loses less than one unit per bin and step
+            expect(diff <= BigInt((askBinCount * (askBinCount + 1)) / 2)).toBeTruthy();
+          });
+        }
+      }
+    }
+  });
+
+  describe("Auto fill amount", () => {
+    const binData = (binId: number, amountX: bigint, amountY: bigint) => ({
+      binId,
+      price: "1",
+      amountX,
+      amountY,
+    });
+
+    it("does not throw when the active bin is the first bin of the position", () => {
+      const position = {
+        lbPair: { activeId, binStep },
+        rebalancePositionBinData: [
+          binData(activeId, 1_000_000n, 0n),
+          binData(activeId + 1, 1_000_000n, 0n),
+        ],
+        totalAmounts: () => [2_000_000n, 0n],
+      } as unknown as RebalancePosition;
+
+      expect(
+        getAutoFillAmountByRebalancedPosition(position, StrategyType.Spot)
+      ).toEqual({ amount: 0n, isBidSide: true });
+    });
+
+    it("returns zero when the position has no bin above the active bin and Y is in excess", () => {
+      const position = {
+        lbPair: { activeId, binStep },
+        rebalancePositionBinData: [
+          binData(activeId - 1, 0n, 1_000_000n),
+          binData(activeId, 0n, 1_000_000n),
+        ],
+        totalAmounts: () => [0n, 2_000_000n],
+      } as unknown as RebalancePosition;
+
+      expect(
+        getAutoFillAmountByRebalancedPosition(position, StrategyType.Spot)
+      ).toEqual({ amount: 0n, isBidSide: false });
     });
   });
 

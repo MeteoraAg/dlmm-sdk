@@ -301,6 +301,7 @@ import {
   RebalancePosition,
   RebalanceWithDeposit,
   RebalanceWithWithdraw,
+  toAmountIntoBins,
 } from "./helpers/rebalance";
 import { RebalanceStrategyBuilder } from "./helpers/rebalance/strategy";
 import { BalancedStrategyBuilder } from "./helpers/rebalance/strategy/balanced";
@@ -8119,7 +8120,25 @@ export class DLMM {
         owner,
         userTokenX,
         maxDepositXAmount === U64_MAX
-          ? simulationResult.actualAmountXDeposited
+          ? calculateTransferFeeIncludedAmount(
+              depositParams.reduce((total, add) => {
+                const negate = (flag: number, value: number | bigint) =>
+                  add.bitFlag & flag ? -BigInt(value) : BigInt(value);
+                return toAmountIntoBins(
+                  activeId - maxActiveBinSlippage,
+                  add.minDeltaId,
+                  add.maxDeltaId,
+                  negate(0b100, add.deltaX),
+                  negate(0b1000, add.deltaY),
+                  negate(0b1, add.x0),
+                  negate(0b10, add.y0),
+                  this.lbPair.binStep,
+                  add.favorXInActiveId,
+                ).reduce((sum, bin) => sum + bin.amountX, total);
+              }, 0n),
+              this.tokenX.mint,
+              this.clock.epoch,
+            ).amount
           : maxDepositXAmount,
       );
       preInstructions.push(...wrapSOLIx);

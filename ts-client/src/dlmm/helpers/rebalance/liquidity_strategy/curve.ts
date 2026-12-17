@@ -208,19 +208,23 @@ export class CurveStrategyParameterBuilder
     amountY: bigint
   ): BidAskParameters & { amountX: bigint } {
     // p(m) = (1+b)^-(active_id + m)
-    // active_id = x0 * p(0)
-    // active_id + 1= (x0 + delta_x) * p(1)
-    // ...
-    // active_id + max_delta_id =  (x0 + max_delta_id * delta_x) * p(max_delta_id)
-    // Total quote = x0 + (x0 + delta_x) + ... + (x0 + max_delta_id * delta_x)
-    // = x0 * (max_delta_id + 1) + delta_x * (1+2+...+max_delta_id)
+    // Ask bins are m = s..M, n = M - s + 1, s = max(min_delta_id, favor_x ? 0 : 1)
+    // Quote value of bin m = x0 + m * delta_x
     //
-    // set delta_x = -x0 / max_delta_id
-    // Total quote  = x0 * (max_delta_id + 1) - x0 * (1+2+...+max_delta_id) / max_delta_id = x0 * (max_delta_id + 1) / 2
-    // x0 = total_amount_y * 2 / (max_delta_id + 1)
+    // set delta_x = -x0 / M so the last ask bin is zero
+    // Total quote = x0 * (n - n * (s + M) / (2 * M)) = x0 * n * (M - s) / (2 * M)
+    // x0 = total_amount_y * 2 * M / (n * (M - s))
+    // n = 1: x0 = total_amount_y, delta_x = 0
 
-    const x0 = (amountY * 2n) / BigInt(maxDeltaId + 1);
-    const deltaX = maxDeltaId === 0 ? 0n : -x0 / BigInt(maxDeltaId);
+    const askStartDeltaId = Math.max(minDeltaId, favorXInActiveBin ? 0 : 1);
+    const askBinCount = maxDeltaId - askStartDeltaId + 1;
+
+    const x0 =
+      askBinCount === 1
+        ? amountY
+        : (amountY * 2n * BigInt(maxDeltaId)) /
+          (BigInt(askBinCount) * BigInt(maxDeltaId - askStartDeltaId));
+    const deltaX = askBinCount === 1 ? 0n : -x0 / BigInt(maxDeltaId);
 
     const totalAmountX = toAmountIntoBins(
       activeId,

@@ -152,18 +152,17 @@ export function getAutoFillAmountByRebalancedPosition(
 
   if (liquidityInAskSide > liquidityInBidSide) {
     const minBinId = rebalancePosition.rebalancePositionBinData[0].binId;
-    let maxBinId: number;
+    const maxBinId =
+      activeIdIndex == -1
+        ? rebalancePosition.rebalancePositionBinData[
+            rebalancePosition.rebalancePositionBinData.length - 1
+          ].binId
+        : favorXInActiveBin
+          ? lbPair.activeId - 1
+          : lbPair.activeId;
 
-    if (activeIdIndex == -1) {
-      maxBinId =
-        rebalancePosition.rebalancePositionBinData[
-          rebalancePosition.rebalancePositionBinData.length - 1
-        ].binId;
-    } else {
-      maxBinId =
-        rebalancePosition.rebalancePositionBinData[
-          favorXInActiveBin ? activeIdIndex - 1 : activeIdIndex
-        ].binId;
+    if (maxBinId < minBinId) {
+      return { amount: 0n, isBidSide: true };
     }
 
     const minDeltaId = minBinId - lbPair.activeId;
@@ -190,14 +189,15 @@ export function getAutoFillAmountByRebalancedPosition(
         rebalancePosition.rebalancePositionBinData.length - 1
       ].binId;
 
-    let minBinId: number;
-    if (activeIdIndex == -1) {
-      minBinId = rebalancePosition.rebalancePositionBinData[0].binId;
-    } else {
-      minBinId =
-        rebalancePosition.rebalancePositionBinData[
-          favorXInActiveBin ? activeIdIndex - 1 : activeIdIndex
-        ].binId;
+    const minBinId =
+      activeIdIndex == -1
+        ? rebalancePosition.rebalancePositionBinData[0].binId
+        : favorXInActiveBin
+          ? lbPair.activeId
+          : lbPair.activeId + 1;
+
+    if (minBinId > maxBinId) {
+      return { amount: 0n, isBidSide: false };
     }
 
     const minDeltaId = minBinId - lbPair.activeId;

@@ -251,15 +251,18 @@ export class BidAskStrategyParameterBuilder implements LiquidityStrategyParamete
     maxDeltaId: number,
     amountY: bigint,
   ): BidAskParameters & { amountX: bigint } {
-    // sum(amounts) = x0 * (p(m1)+..+p(m2)) + delta_x * (m1 * p(m1) + ... + m2 * p(m2))
-    // default formula is, set x0 = -m1 * delta_x
-    // set x0 = -m1 * delta_x + e where e = delta_x
-    // Total quote = delta_x * (1 + 2 + ... + max_delta_id)
-    // delta_x = total_quote / (1 + 2 + ... + max_delta_id)
+    // Ask bins are m = s..M, n = M - s + 1, s = max(min_delta_id, favor_x ? 0 : 1)
+    // Quote value of bin m = x0 + m * delta_x
+    // set x0 = (1 - s) * delta_x so the quote value of bin m is delta_x * (m - s + 1)
+    // Total quote = delta_x * (1 + 2 + ... + n) = delta_x * n * (n + 1) / 2
+    // delta_x = total_quote / (n * (n + 1) / 2)
 
-    const deltaX = amountY / BigInt(((maxDeltaId + 1) * (maxDeltaId + 2)) / 2);
+    const askStartDeltaId = Math.max(minDeltaId, favorXInActiveBin ? 0 : 1);
+    const askBinCount = maxDeltaId - askStartDeltaId + 1;
 
-    const x0 = BigInt(-minDeltaId) * deltaX + deltaX;
+    const deltaX = amountY / BigInt((askBinCount * (askBinCount + 1)) / 2);
+
+    const x0 = BigInt(1 - askStartDeltaId) * deltaX;
 
     const totalAmountX = toAmountIntoBins(
       activeId,

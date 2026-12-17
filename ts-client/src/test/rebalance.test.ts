@@ -1526,7 +1526,7 @@ describe("Rebalance", () => {
     );
 
     const { initBinArrayInstructions, rebalancePositionInstruction } =
-      await dlmm.rebalancePosition(simulation, 10, adminKeypair, undefined, 70);
+      await dlmm.rebalancePosition(simulation, 70, adminKeypair);
     const windowOnly = await Promise.all(
       [-1n, 1n].map(
         async (index) =>
@@ -1548,6 +1548,106 @@ describe("Rebalance", () => {
     for (const address of windowOnly) {
       expect(svm.getAccount(address).exists).toBe(false);
     }
+  });
+
+  it("Rebalance wraps enough SOL when the active bin falls and the max deposit is unbounded", async () => {
+    const dlmm = await createPool(NATIVE_MINT, USDC, 30);
+    const activeId = dlmm.lbPair.activeId;
+    await createPositionWithSpot(
+      dlmm,
+      activeId - 20,
+      activeId + 20,
+      10_000_000_000n,
+    );
+    const positionKeypair = await generateKeyPairSigner();
+    const initPositionTx = await dlmm.createEmptyPosition({
+      positionPubKey: positionKeypair,
+      user: adminKeypair,
+      minBinId: activeId - 30,
+      maxBinId: activeId + 30,
+    });
+    await sendTransaction(svm, initPositionTx.instructions, adminKeypair);
+    const position = positionKeypair.address;
+    const { positionData } = await dlmm.getPosition(position);
+    const spot = getLiquidityStrategyParameterBuilder(StrategyType.Spot);
+    const deposit = {
+      ...buildLiquidityStrategyParameters(
+        1_000_000_000n,
+        0n,
+        1,
+        10,
+        dlmm.lbPair.binStep,
+        false,
+        activeId,
+        spot,
+      ),
+      minDeltaId: 1,
+      maxDeltaId: 10,
+      favorXInActiveBin: false,
+    };
+    const simulation = await dlmm.simulateRebalancePosition(
+      position,
+      positionData,
+      true,
+      true,
+      [deposit],
+      [],
+    );
+
+    const trader = await createAndFundWallet(svm);
+    await swap(svm, true, 1_500_000_000n, dlmm, trader);
+    await dlmm.refetchStates();
+    expect(dlmm.lbPair.activeId).toBeLessThan(activeId);
+
+    const { initBinArrayInstructions, rebalancePositionInstruction } =
+      await dlmm.rebalancePosition(
+        simulation,
+        10,
+        adminKeypair,
+        undefined,
+        100,
+      );
+    for (const ix of initBinArrayInstructions) {
+      await sendTransaction(svm, [ix], adminKeypair);
+    }
+    await sendTransaction(svm, rebalancePositionInstruction, adminKeypair);
+  });
+
+  it("Rebalance passes the existing bin arrays that a remove with open ends can reach", async () => {
+    const dlmm = await createPool(NATIVE_MINT, USDC, 30);
+    const activeId = dlmm.lbPair.activeId;
+    const [lowerBinId, upperBinId] = [activeId - 20, activeId + 20];
+    const position = await createPositionWithSpot(
+      dlmm,
+      lowerBinId,
+      upperBinId,
+      10_000_000_000n,
+    );
+    await createPositionWithSpot(dlmm, 80, 90, 1_000_000n);
+    const nextBinArray = (await deriveBinArray(dlmm.pubkey, 1n, programId))[0];
+    expect(svm.getAccount(nextBinArray).exists).toBe(true);
+
+    const { positionData } = await dlmm.getPosition(position);
+    const simulation = await dlmm.simulateRebalancePosition(
+      position,
+      positionData,
+      true,
+      true,
+      [],
+      [{ minBinId: activeId, maxBinId: activeId, bps: BASIS_POINT_MAX }],
+    );
+    simulation.simulationResult.withdrawParams[0].maxBinId = null;
+
+    const { rebalancePositionInstruction } = await dlmm.rebalancePosition(
+      simulation,
+      40,
+      adminKeypair,
+    );
+    const addresses = rebalancePositionInstruction.flatMap((ix) =>
+      (ix.accounts ?? []).map((account) => account.address),
+    );
+    expect(addresses).toContain(nextBinArray);
+    await sendTransaction(svm, rebalancePositionInstruction, adminKeypair);
   });
 });
 
@@ -1711,7 +1811,7 @@ describe("Rebalance simulation matches the program", () => {
       (getAccountLamports(positionAddress) - lamportsBefore).toString(),
     ).toBe(simulationResult.rentalCostLamports.toString());
 
-    return { before, after };
+    return { before, after, rebalancePosition };
   }
 
   beforeAll(() => {
@@ -1829,6 +1929,51 @@ describe("Rebalance simulation matches the program", () => {
     );
     expect(after.positionData.lowerBinId).toBe(activeId + 40);
     expect(after.positionData.upperBinId).toBe(activeId + 45);
+  });
+
+  it("Deposit into bins outside the position that other positions already hold", async () => {
+    let dlmm = await createPool(0, 0);
+    const activeId = dlmm.lbPair.activeId;
+
+    const seed = await createPosition(dlmm, activeId - 10, activeId + 10);
+    await rebalance(
+      dlmm,
+      seed,
+      [spotDeposit(dlmm, 1_000_000_000n, 1_000_000_000n, -10, 10)],
+      [],
+    );
+    await swap(svm, true, 600_000_000n, dlmm, adminKeypair);
+    await swap(svm, false, 560_000_000n, dlmm, adminKeypair);
+    dlmm = await DLMM.create(rpc, dlmm.pubkey, opt);
+
+    const position = await createPosition(
+      dlmm,
+      dlmm.lbPair.activeId + 20,
+      dlmm.lbPair.activeId + 89,
+    );
+    const { after, rebalancePosition } = await rebalance(
+      dlmm,
+      position,
+      [spotDeposit(dlmm, 0n, 5_000_000n, -8, -2)],
+      [],
+    );
+    expect(
+      rebalancePosition.rebalancePositionBinData.map((bin) =>
+        bin.liquidityShare.toString(),
+      ),
+    ).toEqual(
+      after.positionData.positionBinData.map((bin) => bin.positionLiquidity),
+    );
+
+    const deposited = after.positionData.positionBinData.filter(
+      (bin) => BigInt(bin.positionLiquidity) > 0n,
+    );
+    expect(deposited.length).toBe(7);
+    expect(
+      deposited.some(
+        (bin) => BigInt(bin.binLiquidity) !== BigInt(bin.binYAmount) << 64n,
+      ),
+    ).toBe(true);
   });
 });
 

@@ -755,6 +755,22 @@ export async function chunkDepositWithRebalanceEndpoint(
       dlmm.clock.epoch,
     ).amount;
 
+    const maxTotalXAmount = calculateTransferFeeIncludedAmount(
+      toAmountIntoBins(
+        dlmm.lbPair.activeId - maxActiveBinSlippage,
+        minDeltaId,
+        maxDeltaId,
+        deltaX,
+        deltaY,
+        x0,
+        y0,
+        dlmm.lbPair.binStep,
+        strategy.singleSidedX,
+      ).reduce((sum, bin) => sum + bin.amountX, 0n),
+      dlmm.tokenX.mint,
+      dlmm.clock.epoch,
+    ).amount;
+
     const maxDepositXAmount = getSlippageMaxAmount(
       totalXAmountIncludeTransferFee,
       slippagePercentage,
@@ -843,7 +859,7 @@ export async function chunkDepositWithRebalanceEndpoint(
       const wrapSOLIx = wrapSOLInstruction(
         owner,
         userTokenX,
-        maxDepositXAmount === U64_MAX ? totalXAmount : maxDepositXAmount,
+        maxDepositXAmount === U64_MAX ? maxTotalXAmount : maxDepositXAmount,
       );
 
       if (!isParallel) {
