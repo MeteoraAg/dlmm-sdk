@@ -1363,6 +1363,33 @@ describe("Rebalance", () => {
     expect(binsWithX).toEqual([activeId + 1]);
   });
 
+  it("Rebalance rejects a negative active bin slippage", async () => {
+    const dlmm = await DLMM.create(rpc, lbPairPubkey, {
+      cluster: "localhost",
+    });
+    const activeId = dlmm.lbPair.activeId;
+    const position = await createPositionWithSpot(
+      dlmm,
+      activeId - 10,
+      activeId + 10,
+      100_000_000n,
+    );
+    const { positionData } = await dlmm.getPosition(position);
+    const simulation = await dlmm.simulateRebalancePositionWithBalancedStrategy(
+      position,
+      positionData,
+      StrategyType.Spot,
+      0n,
+      0n,
+      0,
+      0,
+    );
+
+    await expect(
+      dlmm.rebalancePosition(simulation, -100, adminKeypair),
+    ).rejects.toThrow("expected number to be in the range [0, 65535]");
+  }, 10_000);
+
   it("Rebalance slippage arguments account for the token 2022 transfer fee", async () => {
     const badgeOperator = await generateKeyPairSigner();
     svm.airdrop(badgeOperator.address, lamports(10n * LAMPORTS_PER_SOL));

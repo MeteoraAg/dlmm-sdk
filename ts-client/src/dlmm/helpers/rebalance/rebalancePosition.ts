@@ -34,7 +34,6 @@ import {
 import {
   binIdToBinArrayIndex,
   deriveBinArrayBitmapExtension,
-  getBinArrayLowerUpperBinId,
   getBinFromBinArray,
   isOverflowDefaultBinArrayBitmap,
 } from "../binArray";
@@ -1198,54 +1197,30 @@ export async function getRebalanceBinArrayIndexesAndBitmapCoverage(
   binArrayIndexes: bigint[];
   binArrayBitmap: Address | null;
 }> {
-  let indexMap: Map<number, boolean> = new Map();
-  removes.forEach((value) => {
-    let minBinId = value.minBinId;
-    if (minBinId == null) {
-      minBinId = activeId - maxActiveBinSlippage;
+  const indexMap: Map<number, boolean> = new Map();
+  const addBinArrayIndexes = (minBinId: number, maxBinId: number) => {
+    const upperIndex = binIdToBinArrayIndex(maxBinId);
+    for (
+      let index = binIdToBinArrayIndex(minBinId);
+      index <= upperIndex;
+      index++
+    ) {
+      indexMap.set(Number(index), true);
     }
-    let maxBinId = value.maxBinId;
-    if (maxBinId == null) {
-      maxBinId = activeId + maxActiveBinSlippage;
-    }
-    let binArrayIndex = binIdToBinArrayIndex(minBinId);
-    const upperBinId = maxBinId;
-    while (true) {
-      indexMap.set(Number(binArrayIndex), true);
-      const [binArrayLowerBinId, binArrayUpperBinId] =
-        getBinArrayLowerUpperBinId(binArrayIndex);
+  };
 
-      if (
-        upperBinId >= binArrayLowerBinId &&
-        upperBinId <= binArrayUpperBinId
-      ) {
-        break;
-      } else {
-        binArrayIndex = binArrayIndex + 1n;
-      }
-    }
+  removes.forEach((value) => {
+    addBinArrayIndexes(
+      value.minBinId ?? activeId - maxActiveBinSlippage,
+      value.maxBinId ?? activeId + maxActiveBinSlippage,
+    );
   });
 
   adds.forEach((value) => {
-    const minBinId = activeId - maxActiveBinSlippage + value.minDeltaId;
-    const maxBinId = activeId + maxActiveBinSlippage + value.maxDeltaId;
-
-    let binArrayIndex = binIdToBinArrayIndex(minBinId);
-    const upperBinId = maxBinId;
-    while (true) {
-      indexMap.set(Number(binArrayIndex), true);
-      const [binArrayLowerBinId, binArrayUpperBinId] =
-        getBinArrayLowerUpperBinId(binArrayIndex);
-
-      if (
-        upperBinId >= binArrayLowerBinId &&
-        upperBinId <= binArrayUpperBinId
-      ) {
-        break;
-      } else {
-        binArrayIndex = binArrayIndex + 1n;
-      }
-    }
+    addBinArrayIndexes(
+      activeId - maxActiveBinSlippage + value.minDeltaId,
+      activeId + maxActiveBinSlippage + value.maxDeltaId,
+    );
   });
 
   const binArrayIndexes = Array.from(indexMap.keys()).map((idx) => BigInt(idx));
