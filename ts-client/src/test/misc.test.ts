@@ -1,6 +1,12 @@
-import { address } from "@solana/kit";
+import {
+  address,
+  SOLANA_ERROR__INSTRUCTION_ERROR__CUSTOM,
+  SolanaError,
+} from "@solana/kit";
 import Decimal from "decimal.js";
 import { DLMM } from "../dlmm";
+import { DLMMError } from "../dlmm/error";
+import { LB_CLMM_PROGRAM_ADDRESS } from "../generated/programs/lbClmm";
 import {
   getBinArraysRequiredByPositionRange2,
   deriveBinArray,
@@ -133,5 +139,33 @@ describe("getBinIdFromPrice", () => {
         0,
       );
     }
+  });
+});
+
+describe("DLMMError", () => {
+  const customError = (code: number, index: number) =>
+    new SolanaError(SOLANA_ERROR__INSTRUCTION_ERROR__CUSTOM, { code, index });
+
+  const message = {
+    instructions: [
+      { programAddress: address("11111111111111111111111111111111") },
+      { programAddress: LB_CLMM_PROGRAM_ADDRESS },
+    ],
+  };
+
+  test("decodes a numeric code", () => {
+    expect(new DLMMError(6000).errorCode).toBe(6000);
+  });
+
+  test("decodes an error of a DLMM instruction", () => {
+    const error = new DLMMError(customError(6000, 1), message);
+    expect(error.errorCode).toBe(6000);
+    expect(error.errorName).toBe(new DLMMError(6000).errorName);
+  });
+
+  test("keeps the defaults for an error of another program", () => {
+    const error = new DLMMError(customError(6000, 0), message);
+    expect(error.errorCode).toBe(0);
+    expect(error.errorName).toBe("Something went wrong");
   });
 });

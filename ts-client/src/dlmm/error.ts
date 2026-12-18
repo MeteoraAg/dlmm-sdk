@@ -1,8 +1,7 @@
 import IDL from "./idl/idl.json";
-import {
-  isSolanaError,
-  SOLANA_ERROR__INSTRUCTION_ERROR__CUSTOM,
-} from "@solana/kit";
+import { isLbClmmError } from "../generated/errors/lbClmm";
+
+type TransactionMessageLike = Parameters<typeof isLbClmmError>[1];
 
 type Codes = (typeof IDL.errors)[number]["code"];
 
@@ -12,13 +11,18 @@ export class DLMMError extends Error {
   public errorName: string;
   public errorMessage: string;
 
-  constructor(error: object | Codes) {
+  constructor(code: Codes);
+  constructor(error: object, transactionMessage: TransactionMessageLike);
+  constructor(
+    error: object | Codes,
+    transactionMessage?: TransactionMessageLike
+  ) {
     let _errorCode = 0;
     let _errorName = "Something went wrong";
     let _errorMessage = "Something went wrong";
 
     if (error instanceof Error) {
-      if (isSolanaError(error, SOLANA_ERROR__INSTRUCTION_ERROR__CUSTOM)) {
+      if (transactionMessage && isLbClmmError(error, transactionMessage)) {
         const idlError = IDL.errors.find(
           (err) => err.code === error.context.code
         );
