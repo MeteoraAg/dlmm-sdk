@@ -1,17 +1,31 @@
 import {
   address,
   AccountRole,
+  appendTransactionMessageInstructions,
   assertAccountExists,
+  compressTransactionMessageUsingAddressLookupTables,
+  createTransactionMessage,
   generateKeyPairSigner,
   getAddressEncoder,
   getArrayEncoder,
+  getCompiledTransactionMessageDecoder,
   getProgramDerivedAddress,
   getStructEncoder,
   getU32Encoder,
   getU64Encoder,
+  getTransactionSize,
   getU8Encoder,
   lamports,
+  LEGACY_TRANSACTION_SIZE_LIMIT,
+  pipe,
+  setTransactionMessageComputeUnitLimit,
+  setTransactionMessageFeePayerSigner,
+  setTransactionMessageLifetimeUsingBlockhash,
+  setTransactionMessageLoadedAccountsDataSizeLimit,
+  signTransactionMessageWithSigners,
   type Address,
+  type Instruction,
+  type TransactionSigner,
 } from "@solana/kit";
 import { SYSTEM_PROGRAM_ADDRESS } from "@solana-program/system";
 import {
@@ -21,7 +35,7 @@ import {
 } from "@solana-program/token-2022";
 import { randomInt } from "crypto";
 import Decimal from "decimal.js";
-import type { LiteSVM } from "litesvm";
+import { FailedTransactionMetadata, type LiteSVM } from "litesvm";
 import { DLMM } from "../dlmm";
 import {
   BASIS_POINT_MAX,
@@ -54,6 +68,7 @@ import {
   getInitializeTokenBadgeInstruction,
 } from "../generated";
 import {
+  advanceSlotsBy,
   advanceTimeBy,
   createExtraAccountMetaListAndCounter,
   createSvmRpc,
@@ -1605,6 +1620,53 @@ describe("SDK token2022 test", () => {
         expect(consumedTokenY <= totalYAmount).toBeTruthy();
       });
 
+      async function sendVersion0TransactionWithLookupTable(
+        instructions: readonly Instruction[],
+        payer: TransactionSigner,
+        lookupTableAddress: Address,
+        lookupTableAddresses: Address[],
+      ) {
+        const message = pipe(
+          createTransactionMessage({ version: 0 }),
+          (m) => setTransactionMessageFeePayerSigner(payer, m),
+          (m) =>
+            setTransactionMessageLifetimeUsingBlockhash(
+              { blockhash: svm.latestBlockhash(), lastValidBlockHeight: 0n },
+              m,
+            ),
+          (m) => setTransactionMessageComputeUnitLimit(1_400_000, m),
+          (m) =>
+            setTransactionMessageLoadedAccountsDataSizeLimit(
+              64 * 1024 * 1024,
+              m,
+            ),
+          (m) => appendTransactionMessageInstructions(instructions, m),
+          (m) =>
+            compressTransactionMessageUsingAddressLookupTables(m, {
+              [lookupTableAddress]: lookupTableAddresses,
+            }),
+        );
+        const transaction = await signTransactionMessageWithSigners(message);
+
+        const compiled = getCompiledTransactionMessageDecoder().decode(
+          transaction.messageBytes,
+        );
+        expect(compiled.version).toBe(0);
+        expect(
+          "addressTableLookups" in compiled &&
+            compiled.addressTableLookups?.map((l) => l.lookupTableAddress),
+        ).toEqual([lookupTableAddress]);
+        expect(getTransactionSize(transaction)).toBeLessThanOrEqual(
+          LEGACY_TRANSACTION_SIZE_LIMIT,
+        );
+
+        const result = svm.sendTransaction(transaction);
+        svm.expireBlockhash();
+        if (result instanceof FailedTransactionMetadata) {
+          throw new Error(result.meta().prettyLogs());
+        }
+      }
+
       it("Initialize multiple extended position and add liquidity to strategy 2", async () => {
         const dlmm = await DLMM.create(rpc, pairKey, opt);
 
@@ -1621,6 +1683,15 @@ describe("SDK token2022 test", () => {
             getU64Encoder().encode(recentSlot),
           ],
         });
+
+        const lookupTableAddresses = [
+          TOKEN_PROGRAM_ADDRESS,
+          TOKEN_2022_PROGRAM_ADDRESS,
+          SYSTEM_PROGRAM_ADDRESS,
+          (await deriveEventAuthority(dlmm.programAddress))[0],
+          MEMO_PROGRAM_ID,
+          NATIVE_MINT,
+        ];
 
         const altAccounts = [
           { address: altAddress, role: AccountRole.WRITABLE },
@@ -1660,14 +1731,7 @@ describe("SDK token2022 test", () => {
             ],
           ]).encode({
             discriminator: 2,
-            addresses: [
-              TOKEN_PROGRAM_ADDRESS,
-              TOKEN_2022_PROGRAM_ADDRESS,
-              SYSTEM_PROGRAM_ADDRESS,
-              (await deriveEventAuthority(dlmm.programAddress))[0],
-              MEMO_PROGRAM_ID,
-              NATIVE_MINT,
-            ],
+            addresses: lookupTableAddresses,
           }),
         };
 
@@ -1676,6 +1740,7 @@ describe("SDK token2022 test", () => {
           [initALTIx, extendInstruction],
           adminKeypair,
         );
+        advanceSlotsBy(svm, 1);
 
         const totalXAmount = 1_000_000_000n;
         const totalYAmount = 1_000_000_000n;
@@ -1721,7 +1786,12 @@ describe("SDK token2022 test", () => {
 
         for (const { transactionInstructions } of instructionsByPositions) {
           for (const ixs of transactionInstructions) {
-            await sendTransaction(svm, ixs, adminKeypair);
+            await sendVersion0TransactionWithLookupTable(
+              ixs,
+              adminKeypair,
+              altAddress,
+              lookupTableAddresses,
+            );
           }
         }
 
