@@ -1,5 +1,6 @@
-import { BN } from "@coral-xyz/anchor";
-import { Mint } from "@solana/spl-token";
+import type { Account } from "@solana/kit";
+import type { Mint } from "@solana-program/token-2022";
+import { StrategyType as ProgramStrategyTypeEnum } from "../../generated";
 import {
   Clock,
   ProgramStrategyParameter,
@@ -166,6 +167,7 @@ function toWeightBidAsk(
  * @param mintX The mint info of X token. Get from DLMM instance.
  * @param mintY The mint info of Y token. Get from DLMM instance.
  * @param clock The clock info. Get from DLMM instance.
+ * @param singleSidedX Whether the strategy parameters favour the ask side. Must match the value passed to `toStrategyParameters`.
  * @returns The distribution of liquidity.
  */
 export function toAmountsBothSideByStrategy(
@@ -173,20 +175,21 @@ export function toAmountsBothSideByStrategy(
   binStep: number,
   minBinId: number,
   maxBinId: number,
-  amountX: BN,
-  amountY: BN,
-  amountXInActiveBin: BN,
-  amountYInActiveBin: BN,
+  amountX: bigint,
+  amountY: bigint,
+  amountXInActiveBin: bigint,
+  amountYInActiveBin: bigint,
   strategyType: StrategyType,
-  mintX: Mint,
-  mintY: Mint,
-  clock: Clock
+  mintX: Account<Mint>,
+  mintY: Account<Mint>,
+  clock: Clock,
+  singleSidedX = false
 ): {
   binId: number;
-  amountX: BN;
-  amountY: BN;
+  amountX: bigint;
+  amountY: bigint;
 }[] {
-  const isSingleSideX = amountY.isZero();
+  const isSingleSideX = singleSidedX;
   switch (strategyType) {
     case StrategyType.Spot: {
       if (activeId < minBinId || activeId > maxBinId) {
@@ -219,7 +222,7 @@ export function toAmountsBothSideByStrategy(
           for (let bin of amounts) {
             amountsInBin.push({
               binId: bin.binId,
-              amountX: new BN(0),
+              amountX: 0n,
               amountY: bin.amount,
             });
           }
@@ -238,7 +241,7 @@ export function toAmountsBothSideByStrategy(
             amountsInBin.push({
               binId: bin.binId,
               amountX: bin.amount,
-              amountY: new BN(0),
+              amountY: 0n,
             });
           }
         }
@@ -255,7 +258,7 @@ export function toAmountsBothSideByStrategy(
           for (let bin of amountsIntoBidSide) {
             amountsInBin.push({
               binId: bin.binId,
-              amountX: new BN(0),
+              amountX: 0n,
               amountY: bin.amount,
             });
           }
@@ -274,7 +277,7 @@ export function toAmountsBothSideByStrategy(
             amountsInBin.push({
               binId: bin.binId,
               amountX: bin.amount,
-              amountY: new BN(0),
+              amountY: 0n,
             });
           }
         }
@@ -329,7 +332,7 @@ export function toAmountsBothSideByStrategy(
           for (let bin of amounts) {
             amountsInBin.push({
               binId: bin.binId,
-              amountX: new BN(0),
+              amountX: 0n,
               amountY: bin.amount,
             });
           }
@@ -348,7 +351,7 @@ export function toAmountsBothSideByStrategy(
             amountsInBin.push({
               binId: bin.binId,
               amountX: bin.amount,
-              amountY: new BN(0),
+              amountY: 0n,
             });
           }
         }
@@ -365,7 +368,7 @@ export function toAmountsBothSideByStrategy(
           for (let bin of amountsIntoBidSide) {
             amountsInBin.push({
               binId: bin.binId,
-              amountX: new BN(0),
+              amountX: 0n,
               amountY: bin.amount,
             });
           }
@@ -384,7 +387,7 @@ export function toAmountsBothSideByStrategy(
             amountsInBin.push({
               binId: bin.binId,
               amountX: bin.amount,
-              amountY: new BN(0),
+              amountY: 0n,
             });
           }
         }
@@ -439,7 +442,7 @@ export function toAmountsBothSideByStrategy(
           for (let bin of amounts) {
             amountsInBin.push({
               binId: bin.binId,
-              amountX: new BN(0),
+              amountX: 0n,
               amountY: bin.amount,
             });
           }
@@ -458,7 +461,7 @@ export function toAmountsBothSideByStrategy(
             amountsInBin.push({
               binId: bin.binId,
               amountX: bin.amount,
-              amountY: new BN(0),
+              amountY: 0n,
             });
           }
         }
@@ -475,7 +478,7 @@ export function toAmountsBothSideByStrategy(
           for (let bin of amountsIntoBidSide) {
             amountsInBin.push({
               binId: bin.binId,
-              amountX: new BN(0),
+              amountX: 0n,
               amountY: bin.amount,
             });
           }
@@ -494,7 +497,7 @@ export function toAmountsBothSideByStrategy(
             amountsInBin.push({
               binId: bin.binId,
               amountX: bin.amount,
-              amountY: new BN(0),
+              amountY: 0n,
             });
           }
         }
@@ -508,13 +511,13 @@ export function toAmountsBothSideByStrategy(
 export function autoFillYByStrategy(
   activeId: number,
   binStep: number,
-  amountX: BN,
-  amountXInActiveBin: BN,
-  amountYInActiveBin: BN,
+  amountX: bigint,
+  amountXInActiveBin: bigint,
+  amountYInActiveBin: bigint,
   minBinId: number,
   maxBinId: number,
   strategyType: StrategyType
-): BN {
+): bigint {
   switch (strategyType) {
     case StrategyType.Spot: {
       let weights = toWeightSpotBalanced(minBinId, maxBinId);
@@ -556,13 +559,13 @@ export function autoFillYByStrategy(
 export function autoFillXByStrategy(
   activeId: number,
   binStep: number,
-  amountY: BN,
-  amountXInActiveBin: BN,
-  amountYInActiveBin: BN,
+  amountY: bigint,
+  amountXInActiveBin: bigint,
+  amountYInActiveBin: bigint,
   minBinId: number,
   maxBinId: number,
   strategyType: StrategyType
-): BN {
+): bigint {
   switch (strategyType) {
     case StrategyType.Spot: {
       let weights = toWeightSpotBalanced(minBinId, maxBinId);
@@ -607,7 +610,7 @@ export function toStrategyParameters({
   singleSidedX,
 }: StrategyParameters): ProgramStrategyParameter {
   // Favor ask = 1
-  const parameteres = new Array<number>(64).fill(0);
+  const parameteres = new Uint8Array(64);
   const favorSide = singleSidedX ? 1 : 0;
   parameteres[0] = favorSide;
 
@@ -616,7 +619,7 @@ export function toStrategyParameters({
       return {
         minBinId,
         maxBinId,
-        strategyType: { spotImBalanced: {} },
+        strategyType: ProgramStrategyTypeEnum.SpotImBalanced,
         parameteres,
       };
     }
@@ -624,7 +627,7 @@ export function toStrategyParameters({
       return {
         minBinId,
         maxBinId,
-        strategyType: { curveImBalanced: {} },
+        strategyType: ProgramStrategyTypeEnum.CurveImBalanced,
         parameteres,
       };
     }
@@ -632,7 +635,7 @@ export function toStrategyParameters({
       return {
         minBinId,
         maxBinId,
-        strategyType: { bidAskImBalanced: {} },
+        strategyType: ProgramStrategyTypeEnum.BidAskImBalanced,
         parameteres,
       };
     }

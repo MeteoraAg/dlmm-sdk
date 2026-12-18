@@ -20,23 +20,124 @@ Discord: https://discord.com/channels/841152225564950528/864859354335412224
 1. Install deps
 
 ```
-npm i @meteora-ag/dlmm @coral-xyz/anchor @solana/web3.js
+npm i @meteora-ag/dlmm @solana/kit
 ```
+
+`@solana/kit` is a peer dependency. `@coral-xyz/anchor` and `@solana/web3.js` are no longer needed.
 
 2. Initialize DLMM instance
 
 ```ts
 import DLMM from '@meteora-ag/dlmm'
+import { address, createSolanaRpc } from '@solana/kit'
 
-const USDC_USDT_POOL = new PublicKey('ARwi1S4DaiTG5DX7S4M4ZsrXqpMD1MrTmbu9ue2tpmEq') // You can get your desired pool address from the API https://dlmm-api.meteora.ag/pair/all
-const dlmmPool = await DLMM.create(connection, USDC_USDT_POOL);
+const rpc = createSolanaRpc('https://api.mainnet-beta.solana.com')
+
+const USDC_USDT_POOL = address('ARwi1S4DaiTG5DX7S4M4ZsrXqpMD1MrTmbu9ue2tpmEq') // You can get your desired pool address from the API https://dlmm-api.meteora.ag/pair/all
+const dlmmPool = await DLMM.create(rpc, USDC_USDT_POOL);
 
 // If you need to create multiple, can consider using `createMultiple`
-const dlmmPool = await DLMM.createMultiple(connection, [USDC_USDT_POOL, ...]);
+const dlmmPool = await DLMM.createMultiple(rpc, [USDC_USDT_POOL, ...]);
 
 ```
 
-3. To interact with the AmmImpl
+3. Sending a transaction
+
+The SDK builds instructions and leaves the transaction to the caller. The builders return `{ instructions }` (or an array of them), and the signers a builder takes ride on its instructions. This helper puts the instructions in a version 0 transaction message, signs with the fee payer and with every signer the instructions carry, and sends it. The examples below use it as `send`, for instance `await send(tx.instructions, user)` with the `tx` returned by a builder.
+
+```ts
+import {
+  appendTransactionMessageInstructions,
+  assertIsTransactionWithBlockhashLifetime,
+  createSolanaRpcSubscriptions,
+  createTransactionMessage,
+  pipe,
+  sendAndConfirmTransactionFactory,
+  setTransactionMessageComputeUnitLimit,
+  setTransactionMessageFeePayerSigner,
+  setTransactionMessageLifetimeUsingBlockhash,
+  signTransactionMessageWithSigners,
+  type Instruction,
+  type TransactionSigner,
+} from '@solana/kit'
+
+const rpcSubscriptions = createSolanaRpcSubscriptions(
+  'wss://api.mainnet-beta.solana.com',
+);
+const sendAndConfirm = sendAndConfirmTransactionFactory({
+  rpc,
+  rpcSubscriptions,
+});
+
+async function send(
+  instructions: Instruction[],
+  feePayer: TransactionSigner,
+  computeUnitLimit = 400_000,
+) {
+  const { value: latestBlockhash } = await rpc.getLatestBlockhash().send();
+  const message = pipe(
+    createTransactionMessage({ version: 0 }),
+    (m) => setTransactionMessageFeePayerSigner(feePayer, m),
+    (m) => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, m),
+    (m) => appendTransactionMessageInstructions(instructions, m),
+    (m) => setTransactionMessageComputeUnitLimit(computeUnitLimit, m),
+  );
+  const transaction = await signTransactionMessageWithSigners(message);
+  assertIsTransactionWithBlockhashLifetime(transaction);
+  await sendAndConfirm(transaction, { commitment: 'confirmed' });
+}
+```
+
+The transaction version is the caller's choice: the builders return the same instructions for every version, and the helper above sends them as version 0. A version 1 transaction has no default limits. Its compute unit limit and its loaded accounts data size limit are zero until the message sets them, and it fails with `MaxLoadedAccountsDataSizeExceeded` when they are left out. This variant of the helper takes both from a simulation. It uses the imports and `sendAndConfirm` of the helper above.
+
+```ts
+import {
+  estimateResourceLimitsFactory,
+  setTransactionMessageLoadedAccountsDataSizeLimit,
+} from '@solana/kit'
+
+const estimateResourceLimits = estimateResourceLimitsFactory({ rpc });
+
+async function send(instructions: Instruction[], feePayer: TransactionSigner) {
+  const { value: latestBlockhash } = await rpc.getLatestBlockhash().send();
+  const message = pipe(
+    createTransactionMessage({ version: 1 }),
+    (m) => setTransactionMessageFeePayerSigner(feePayer, m),
+    (m) => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, m),
+    (m) => appendTransactionMessageInstructions(instructions, m),
+  );
+  const { computeUnitLimit, loadedAccountsDataSizeLimit } =
+    await estimateResourceLimits(message);
+  const transaction = await signTransactionMessageWithSigners(
+    pipe(
+      message,
+      (m) =>
+        setTransactionMessageComputeUnitLimit(
+          Math.min(Math.ceil(computeUnitLimit * 1.2), 1_400_000),
+          m,
+        ),
+      (m) =>
+        setTransactionMessageLoadedAccountsDataSizeLimit(
+          Math.ceil(loadedAccountsDataSizeLimit / 32_768) * 32_768,
+          m,
+        ),
+    ),
+  );
+  assertIsTransactionWithBlockhashLifetime(transaction);
+  await sendAndConfirm(transaction, { commitment: 'confirmed' });
+}
+```
+
+Notes
+
+- Any signer can be the fee payer. It need not be a signer of the instructions.
+- The SDK adds no compute budget instructions. The caller sets the compute unit limit, as `send` does. The version 0 helper takes it as `computeUnitLimit`, which defaults to 400,000. Raise it for a transaction that needs more.
+- The version 1 helper sets the compute unit limit 20% over what the simulation used, up to the maximum of 1,400,000, because an instruction such as a swap can cost more by the time it lands. It rounds the loaded accounts data size up to the next 32 KiB, which leaves room for an account that is created or grows after the simulation.
+- On version 1 the limits and the priority fee are fields of the message, and compute budget instructions do nothing. The priority fee is a total in lamports, set with `setTransactionMessagePriorityFeeLamports`. On version 0 it is a price per compute unit, set with `setTransactionMessageComputeUnitPrice`.
+- A version 1 transaction holds up to 4,096 bytes and 64 accounts, and cannot use address lookup tables.
+- A wallet that does not support version 1 rejects the signing request. `getTransaction` returns a version 1 transaction only when `maxSupportedTransactionVersion` is `1`.
+
+4. To interact with the AmmImpl
 
 - Get Active Bin
 
@@ -55,7 +156,7 @@ const TOTAL_RANGE_INTERVAL = 10; // 10 bins on each side of the active bin
 const minBinId = activeBin.binId - TOTAL_RANGE_INTERVAL;
 const maxBinId = activeBin.binId + TOTAL_RANGE_INTERVAL;
 
-const totalXAmount = new BN(100 * 10 ** baseMint.decimals);
+const totalXAmount = BigInt(100 * 10 ** baseMint.decimals);
 const totalYAmount = autoFillYByStrategy(
   activeBin.binId,
   dlmmPool.lbPair.binStep,
@@ -66,13 +167,13 @@ const totalYAmount = autoFillYByStrategy(
   maxBinId,
   StrategyType.Spot, // can be StrategyType.Spot, StrategyType.BidAsk, StrategyType.Curve
 );
-const newBalancePosition = new Keypair();
+const newBalancePosition = await generateKeyPairSigner();
 
 // Create Position
 const createPositionTx =
   await dlmmPool.initializePositionAndAddLiquidityByStrategy({
-    positionPubKey: newBalancePosition.publicKey,
-    user: user.publicKey,
+    positionPubKey: newBalancePosition,
+    user,
     totalXAmount,
     totalYAmount,
     strategy: {
@@ -83,10 +184,9 @@ const createPositionTx =
   });
 
 try {
-  const createBalancePositionTxHash = await sendAndConfirmTransaction(
-    connection,
-    createPositionTx,
-    [user, newBalancePosition],
+  const createBalancePositionTxHash = await send(
+    createPositionTx.instructions,
+    user,
   );
 } catch (error) {}
 ```
@@ -98,15 +198,15 @@ const TOTAL_RANGE_INTERVAL = 10; // 10 bins on each side of the active bin
 const minBinId = activeBin.binId - TOTAL_RANGE_INTERVAL;
 const maxBinId = activeBin.binId + TOTAL_RANGE_INTERVAL;
 
-const totalXAmount = new BN(100 * 10 ** baseMint.decimals);
-const totalYAmount = new BN(0.5 * 10 ** 9); // SOL
-const newImbalancePosition = new Keypair();
+const totalXAmount = BigInt(100 * 10 ** baseMint.decimals);
+const totalYAmount = BigInt(0.5 * 10 ** 9); // SOL
+const newImbalancePosition = await generateKeyPairSigner();
 
 // Create Position
 const createPositionTx =
   await dlmmPool.initializePositionAndAddLiquidityByStrategy({
-    positionPubKey: newImbalancePosition.publicKey,
-    user: user.publicKey,
+    positionPubKey: newImbalancePosition,
+    user,
     totalXAmount,
     totalYAmount,
     strategy: {
@@ -117,10 +217,9 @@ const createPositionTx =
   });
 
 try {
-  const createBalancePositionTxHash = await sendAndConfirmTransaction(
-    connection,
-    createPositionTx,
-    [user, newImbalancePosition],
+  const createBalancePositionTxHash = await send(
+    createPositionTx.instructions,
+    user,
   );
 } catch (error) {}
 ```
@@ -132,15 +231,15 @@ const TOTAL_RANGE_INTERVAL = 10; // 10 bins on each side of the active bin
 const minBinId = activeBin.binId;
 const maxBinId = activeBin.binId + TOTAL_RANGE_INTERVAL * 2;
 
-const totalXAmount = new BN(100 * 10 ** baseMint.decimals);
-const totalYAmount = new BN(0);
-const newOneSidePosition = new Keypair();
+const totalXAmount = BigInt(100 * 10 ** baseMint.decimals);
+const totalYAmount = 0n;
+const newOneSidePosition = await generateKeyPairSigner();
 
 // Create Position
 const createPositionTx =
   await dlmmPool.initializePositionAndAddLiquidityByStrategy({
-    positionPubKey: newOneSidePosition.publicKey,
-    user: user.publicKey,
+    positionPubKey: newOneSidePosition,
+    user,
     totalXAmount,
     totalYAmount,
     strategy: {
@@ -151,10 +250,9 @@ const createPositionTx =
   });
 
 try {
-  const createOneSidePositionTxHash = await sendAndConfirmTransaction(
-    connection,
-    createPositionTx,
-    [user, newOneSidePosition],
+  const createOneSidePositionTxHash = await send(
+    createPositionTx.instructions,
+    user,
   );
 } catch (error) {}
 ```
@@ -163,7 +261,7 @@ try {
 
 ```ts
 const { userPositions } = await dlmmPool.getPositionsByUserAndLbPair(
-  user.publicKey,
+  user.address,
 );
 const binData = userPositions[0].positionData.positionBinData;
 ```
@@ -175,7 +273,7 @@ const TOTAL_RANGE_INTERVAL = 10; // 10 bins on each side of the active bin
 const minBinId = activeBin.binId - TOTAL_RANGE_INTERVAL;
 const maxBinId = activeBin.binId + TOTAL_RANGE_INTERVAL;
 
-const totalXAmount = new BN(100 * 10 ** baseMint.decimals);
+const totalXAmount = BigInt(100 * 10 ** baseMint.decimals);
 const totalYAmount = autoFillYByStrategy(
   activeBin.binId,
   dlmmPool.lbPair.binStep,
@@ -189,8 +287,8 @@ const totalYAmount = autoFillYByStrategy(
 
 // Add Liquidity to existing position
 const addLiquidityTx = await dlmmPool.addLiquidityByStrategy({
-  positionPubKey: newBalancePosition.publicKey,
-  user: user.publicKey,
+  positionPubKey: newBalancePosition.address,
+  user,
   totalXAmount,
   totalYAmount,
   strategy: {
@@ -201,19 +299,15 @@ const addLiquidityTx = await dlmmPool.addLiquidityByStrategy({
 });
 
 try {
-  const addLiquidityTxHash = await sendAndConfirmTransaction(
-    connection,
-    addLiquidityTx,
-    [user],
-  );
+  const addLiquidityTxHash = await send(addLiquidityTx.instructions, user);
 } catch (error) {}
 ```
 
 - Remove Liquidity
 
 ```ts
-const userPosition = userPositions.find(({ publicKey }) =>
-  publicKey.equals(newBalancePosition.publicKey),
+const userPosition = userPositions.find(
+  ({ publicKey }) => publicKey === newBalancePosition.address,
 );
 // Remove Liquidity
 const binIdsToRemove = userPosition.positionData.positionBinData.map(
@@ -221,25 +315,16 @@ const binIdsToRemove = userPosition.positionData.positionBinData.map(
 );
 const removeLiquidityTx = await dlmmPool.removeLiquidity({
   position: userPosition.publicKey,
-  user: user.publicKey,
+  user,
   fromBinId: binIdsToRemove[0],
   toBinId: binIdsToRemove[binIdsToRemove.length - 1],
-  liquiditiesBpsToRemove: new Array(binIdsToRemove.length).fill(
-    new BN(100 * 100),
-  ), // 100% (range from 0 to 100)
+  bps: 100 * 100, // 100% (range from 0 to 100 * 100)
   shouldClaimAndClose: true, // should claim swap fee and close position together
 });
 
 try {
-  for (let tx of Array.isArray(removeLiquidityTx)
-    ? removeLiquidityTx
-    : [removeLiquidityTx]) {
-    const removeBalanceLiquidityTxHash = await sendAndConfirmTransaction(
-      connection,
-      tx,
-      [user],
-      { skipPreflight: false, preflightCommitment: "singleGossip" },
-    );
+  for (let tx of removeLiquidityTx) {
+    const removeBalanceLiquidityTxHash = await send(tx.instructions, user);
   }
 } catch (error) {}
 ```
@@ -249,17 +334,13 @@ try {
 ```ts
 async function claimFee(dlmmPool: DLMM) {
   const claimFeeTxs = await dlmmPool.claimAllSwapFee({
-    owner: user.publicKey,
+    owner: user,
     positions: userPositions,
   });
 
   try {
     for (const claimFeeTx of claimFeeTxs) {
-      const claimFeeTxHash = await sendAndConfirmTransaction(
-        connection,
-        claimFeeTx,
-        [user],
-      );
+      const claimFeeTxHash = await send(claimFeeTx.instructions, user);
     }
   } catch (error) {}
 }
@@ -269,24 +350,19 @@ async function claimFee(dlmmPool: DLMM) {
 
 ```ts
 const closePositionTx = await dlmmPool.closePosition({
-  owner: user.publicKey,
-  position: newBalancePosition.publicKey,
+  owner: user,
+  position: userPosition,
 });
 
 try {
-  const closePositionTxHash = await sendAndConfirmTransaction(
-    connection,
-    closePositionTx,
-    [user],
-    { skipPreflight: false, preflightCommitment: "singleGossip" },
-  );
+  const closePositionTxHash = await send(closePositionTx.instructions, user);
 } catch (error) {}
 ```
 
 - Swap
 
 ```ts
-const swapAmount = new BN(0.1 * 10 ** 9);
+const swapAmount = BigInt(0.1 * 10 ** 9);
 // Swap quote
 const swapYtoX = true;
 const binArrays = await dlmmPool.getBinArrayForSwap(swapYtoX);
@@ -294,7 +370,7 @@ const binArrays = await dlmmPool.getBinArrayForSwap(swapYtoX);
 const swapQuote = await dlmmPool.swapQuote(
   swapAmount,
   swapYtoX,
-  new BN(1),
+  1,
   binArrays,
 );
 
@@ -304,17 +380,21 @@ const swapTx = await dlmmPool.swap({
   binArraysPubkey: swapQuote.binArraysPubkey,
   inAmount: swapAmount,
   lbPair: dlmmPool.pubkey,
-  user: user.publicKey,
+  user,
   minOutAmount: swapQuote.minOutAmount,
   outToken: dlmmPool.tokenY.publicKey,
 });
 
 try {
-  const swapTxHash = await sendAndConfirmTransaction(connection, swapTx, [
-    user,
-  ]);
+  const swapTxHash = await send(swapTx.instructions, user);
 } catch (error) {}
 ```
+
+## Generated client
+
+The package also exports the client generated from the program IDL with [Codama](https://github.com/codama-idl/codama): `get<Name>Instruction` and `get<Name>InstructionAsync` build an instruction, `fetch<Name>` and `decode<Name>` read an account, and the program's error codes are exported with it. It covers every instruction, account and event of the program, including what `DLMM` does not wrap.
+
+The generated `fetch<Name>` and `decode<Name>` functions do not check the owner or the discriminator of the account. `<NAME>_DISCRIMINATOR` is exported for that check.
 
 ## Static functions
 
@@ -348,17 +428,17 @@ try {
 | `getPriceOfBinByBinId`                        | Get the price of a bin based on its bin ID                                                                                    | `string`                                                                                           |
 | `getBinIdFromPrice`                           | get bin ID based on a given price and a boolean flag indicating whether to round down or up.                                  | `number`                                                                                           |
 | `getPositionsByUserAndLbPair`                 | Retrieves positions by user and LB pair, including active bin and user positions.                                             | `Promise<{ activeBin: { binId: any; price: string; }; userPositions: Array<Position>;}>`           |
-| `initializePositionAndAddLiquidityByStrategy` | Initializes a position and adds liquidity                                                                                     | `Promise<Transaction\|Transaction[]>`                                                              |
-| `addLiquidityByStrategy`                      | Add liquidity to existing position                                                                                            | `Promise<Transaction\|Transaction[]>`                                                              |
-| `removeLiquidity`                             | function is used to remove liquidity from a position, with the option to claim rewards and close the position.                | `Promise<Transaction\|Transaction[]>`                                                              |
-| `closePosition`                               | Closes a position                                                                                                             | `Promise<Transaction\|Transaction[]>`                                                              |
+| `initializePositionAndAddLiquidityByStrategy` | Initializes a position and adds liquidity                                                                                     | `Promise<{ instructions: Instruction[] }>` |
+| `addLiquidityByStrategy`                      | Add liquidity to existing position                                                                                            | `Promise<{ instructions: Instruction[] }>` |
+| `removeLiquidity`                             | function is used to remove liquidity from a position, with the option to claim rewards and close the position.                | `Promise<{ instructions: Instruction[] }[]>` |
+| `closePosition`                               | Closes a position                                                                                                             | `Promise<{ instructions: Instruction[] }>` |
 | `swapQuote`                                   | Quote for a swap                                                                                                              | `SwapQuote`                                                                                        |
-| `swap`                                        | Swap token within the LbPair                                                                                                  | `Promise<Transaction>`                                                                             |
-| `claimLMReward`                               | Claim rewards for a specific position owned by a specific owner                                                               | `Promise<Transaction>`                                                                             |
-| `claimAllLMRewards`                           | Claim all liquidity mining rewards for a given owner and their positions.                                                     | `Promise<Transaction[]>`                                                                           |
-| `claimSwapFee`                                | Claim swap fees for a specific position owned by a specific owner                                                             | `Promise<Transaction>`                                                                             |
-| `claimAllSwapFee`                             | Claim swap fees for multiple positions owned by a specific owner                                                              | `Promise<Transaction>`                                                                             |
-| `claimAllRewards`                             | Claim swap fees and LM rewards for multiple positions owned by a specific owner                                               | `Promise<Transaction[]>`                                                                           |
-| `syncWithMarketPrice`                         | Sync the pool current active bin to match nearest market price bin                                                            | `Promise<Transaction>`                                                                             |
-| `getPairPubkeyIfExists`                       | Get existing pool address given parameter, if not return null                                                                 | `Promise<PublicKey                                                                       \| null>` |
+| `swap`                                        | Swap token within the LbPair                                                                                                  | `Promise<{ instructions: Instruction[] }>`                                                                             |
+| `claimLMReward`                               | Claim rewards for a specific position owned by a specific owner                                                               | `Promise<{ instructions: Instruction[] }[]>` |
+| `claimAllLMRewards`                           | Claim all liquidity mining rewards for a given owner and their positions.                                                     | `Promise<{ instructions: Instruction[] }[]>`                                                                           |
+| `claimSwapFee`                                | Claim swap fees for a specific position owned by a specific owner                                                             | `Promise<{ instructions: Instruction[] }[]>` |
+| `claimAllSwapFee`                             | Claim swap fees for multiple positions owned by a specific owner                                                              | `Promise<{ instructions: Instruction[] }[]>` |
+| `claimAllRewards`                             | Claim swap fees and LM rewards for multiple positions owned by a specific owner                                               | `Promise<{ instructions: Instruction[] }[]>`                                                                           |
+| `syncWithMarketPrice`                         | Sync the pool current active bin to match nearest market price bin                                                            | `Promise<{ instructions: Instruction[] }>`                                                                             |
+| `getPairPubkeyIfExists`                       | Get existing pool address given parameter, if not return null                                                                 | `Promise<Address \| null>` |
 | `getMaxPriceInBinArrays`                      | Get max price of the last bin that has liquidity given bin arrays                                                             | `Promise<string                                                                       \| null>`    |

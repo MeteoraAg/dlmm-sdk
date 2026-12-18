@@ -1,26 +1,13 @@
-import { Wallet } from "@coral-xyz/anchor";
 import {
-  createInitializeMintInstruction,
-  createInitializeTransferFeeConfigInstruction,
-  createInitializeTransferHookInstruction,
-  ExtensionType,
-  getExtraAccountMetaAddress,
-  getMintLen,
-  TOKEN_2022_PROGRAM_ID,
-  unpackMint,
-} from "@solana/spl-token";
-import {
-  Connection,
-  Keypair,
-  LAMPORTS_PER_SOL,
-  PublicKey,
-  sendAndConfirmTransaction,
-  SystemProgram,
-  Transaction,
-  TransactionInstruction,
-} from "@solana/web3.js";
-import { BN } from "bn.js";
-import fs from "fs";
+  fetchEncodedAccount,
+  fetchEncodedAccounts,
+  generateKeyPairSigner,
+  type Address,
+  type Rpc,
+  type SolanaRpcApi,
+} from "@solana/kit";
+import { decodeMint } from "@solana-program/token-2022";
+import type { LiteSVM } from "litesvm";
 import {
   calculateTransferFeeExcludedAmount,
   calculateTransferFeeIncludedAmount,
@@ -29,196 +16,117 @@ import {
 } from "../dlmm/helpers/token_2022";
 import {
   createExtraAccountMetaListAndCounter,
+  createSvmRpc,
+  createToken2022Mint,
   deriveCounter,
-} from "./external/helper";
-import {
-  createTransferHookCounterProgram,
-  TRANSFER_HOOK_COUNTER_PROGRAM_ID,
-} from "./external/program";
+  deriveExtraAccountMetaList,
+  initializeSVM,
+  LOCAL_ADMIN_KEYPAIR,
+  TRANSFER_HOOK_COUNTER_PROGRAM_ADDRESS,
+} from "./helpers";
 
-const connection = new Connection("http://127.0.0.1:8899", "confirmed");
+const keypair = LOCAL_ADMIN_KEYPAIR;
 
-const keypairBuffer = fs.readFileSync(
-  "../keys/localnet/admin-bossj3JvwiNK7pvjr149DqdtJxf2gdygbcmEPTkb2F1.json",
-  "utf-8",
-);
-const keypair = Keypair.fromSecretKey(
-  new Uint8Array(JSON.parse(keypairBuffer)),
-);
+const BTCKeypair = await generateKeyPairSigner();
+const USDCKeypair = await generateKeyPairSigner();
 
-const BTCKeypair = Keypair.generate();
-const USDCKeypair = Keypair.generate();
-
-const BTCWithTransferHook: PublicKey = BTCKeypair.publicKey;
-const USDCWithTransferFeeAndHook: PublicKey = USDCKeypair.publicKey;
+const BTCWithTransferHook: Address = BTCKeypair.address;
+const USDCWithTransferFeeAndHook: Address = USDCKeypair.address;
 
 const transferFeeBps = 500; // 5%
 const maxFee = BigInt(100_000);
 
-async function createMintWithExtensions(
-  owner: Keypair,
-  mintKeypair: Keypair,
-  extensionWithIx: {
-    createIx: TransactionInstruction;
-    extensionType: ExtensionType;
-  }[],
-  decimals: number,
-) {
-  const extensions = extensionWithIx.map((e) => e.extensionType);
-  const mintLen = getMintLen(extensions);
-  const minLamports =
-    await connection.getMinimumBalanceForRentExemption(mintLen);
-
-  const transaction = new Transaction().add(
-    SystemProgram.createAccount({
-      fromPubkey: keypair.publicKey,
-      newAccountPubkey: mintKeypair.publicKey,
-      space: mintLen,
-      lamports: minLamports,
-      programId: TOKEN_2022_PROGRAM_ID,
-    }),
-  );
-
-  for (const { createIx } of extensionWithIx) {
-    transaction.add(createIx);
-  }
-
-  transaction.add(
-    createInitializeMintInstruction(
-      mintKeypair.publicKey,
-      decimals,
-      owner.publicKey,
-      null,
-      TOKEN_2022_PROGRAM_ID,
-    ),
-  );
-
-  await sendAndConfirmTransaction(
-    connection,
-    transaction,
-    [keypair, mintKeypair],
-    {
-      commitment: "confirmed",
-    },
-  );
-}
+let svm: LiteSVM;
+let rpc: Rpc<SolanaRpcApi>;
 
 describe("Token 2022 helper test", () => {
   beforeAll(async () => {
-    const signature = await connection.requestAirdrop(
-      keypair.publicKey,
-      10 * LAMPORTS_PER_SOL,
-    );
-    await connection.confirmTransaction(signature, "confirmed");
+    svm = initializeSVM();
+    rpc = createSvmRpc(svm);
 
-    const transferHookCounterProgram = createTransferHookCounterProgram(
-      new Wallet(keypair),
-      TRANSFER_HOOK_COUNTER_PROGRAM_ID,
-      connection,
-    );
-
-    await createMintWithExtensions(
+    await createToken2022Mint(
+      svm,
       keypair,
-      USDCKeypair,
       [
         {
-          createIx: createInitializeTransferHookInstruction(
-            USDCKeypair.publicKey,
-            keypair.publicKey,
-            TRANSFER_HOOK_COUNTER_PROGRAM_ID,
-            TOKEN_2022_PROGRAM_ID,
-          ),
-          extensionType: ExtensionType.TransferHook,
+          type: "TransferHook",
+          programAddress: TRANSFER_HOOK_COUNTER_PROGRAM_ADDRESS,
         },
         {
-          createIx: createInitializeTransferFeeConfigInstruction(
-            USDCKeypair.publicKey,
-            keypair.publicKey,
-            null,
-            transferFeeBps,
-            maxFee,
-            TOKEN_2022_PROGRAM_ID,
-          ),
-          extensionType: ExtensionType.TransferFeeConfig,
+          type: "TransferFeeConfig",
+          transferFeeBasisPoints: transferFeeBps,
+          maximumFee: maxFee,
         },
       ],
       6,
+      USDCKeypair,
     ).then(() => {
       return createExtraAccountMetaListAndCounter(
-        connection,
+        svm,
         keypair,
-        transferHookCounterProgram,
         USDCWithTransferFeeAndHook,
       );
     });
 
-    await createMintWithExtensions(
+    await createToken2022Mint(
+      svm,
       keypair,
-      BTCKeypair,
       [
         {
-          createIx: createInitializeTransferHookInstruction(
-            BTCKeypair.publicKey,
-            keypair.publicKey,
-            TRANSFER_HOOK_COUNTER_PROGRAM_ID,
-            TOKEN_2022_PROGRAM_ID,
-          ),
-          extensionType: ExtensionType.TransferHook,
+          type: "TransferHook",
+          programAddress: TRANSFER_HOOK_COUNTER_PROGRAM_ADDRESS,
         },
       ],
       6,
+      BTCKeypair,
     ).then(() => {
       return createExtraAccountMetaListAndCounter(
-        connection,
+        svm,
         keypair,
-        transferHookCounterProgram,
         BTCWithTransferHook,
       );
     });
   });
 
   it("getExtraAccountMetasForTransferHook return correct accounts", async () => {
-    const mintAccount = await connection.getAccountInfo(
+    const mintAccount = await fetchEncodedAccount(
+      rpc,
       USDCWithTransferFeeAndHook,
     );
+    if (!mintAccount.exists) throw new Error("Mint account not found");
 
     const extraAccountMetas = await getExtraAccountMetasForTransferHook(
-      connection,
+      rpc,
       USDCWithTransferFeeAndHook,
       mintAccount,
     );
 
-    const counterPda = deriveCounter(
-      USDCWithTransferFeeAndHook,
-      TRANSFER_HOOK_COUNTER_PROGRAM_ID,
-    );
+    const counterPda = await deriveCounter(USDCWithTransferFeeAndHook);
 
     expect(extraAccountMetas.length).toBe(3);
 
-    const account0 = extraAccountMetas[0].pubkey.toBase58();
-    expect(account0).toBe(counterPda.toBase58());
+    const account0 = extraAccountMetas[0].address;
+    expect(account0).toBe(counterPda);
 
-    const account1 = extraAccountMetas[1].pubkey.toBase58();
-    expect(account1).toBe(TRANSFER_HOOK_COUNTER_PROGRAM_ID.toBase58());
+    const account1 = extraAccountMetas[1].address;
+    expect(account1).toBe(TRANSFER_HOOK_COUNTER_PROGRAM_ADDRESS);
 
-    const account2 = extraAccountMetas[2].pubkey.toBase58();
+    const account2 = extraAccountMetas[2].address;
     expect(account2).toBe(
-      getExtraAccountMetaAddress(
-        USDCWithTransferFeeAndHook,
-        TRANSFER_HOOK_COUNTER_PROGRAM_ID,
-      ).toBase58(),
+      await deriveExtraAccountMetaList(USDCWithTransferFeeAndHook),
     );
   });
 
   it("getMultipleMintsExtraAccountMetasForTransferHook return correct accounts", async () => {
-    const [usdcMintAccount, btcMintAccount] =
-      await connection.getMultipleAccountsInfo([
-        USDCWithTransferFeeAndHook,
-        BTCWithTransferHook,
-      ]);
+    const [usdcMintAccount, btcMintAccount] = await fetchEncodedAccounts(rpc, [
+      USDCWithTransferFeeAndHook,
+      BTCWithTransferHook,
+    ]);
+    if (!usdcMintAccount.exists || !btcMintAccount.exists)
+      throw new Error("Mint account not found");
 
     const multipleMintsExtraAccountMetas =
-      await getMultipleMintsExtraAccountMetasForTransferHook(connection, [
+      await getMultipleMintsExtraAccountMetasForTransferHook(rpc, [
         {
           mintAddress: USDCWithTransferFeeAndHook,
           mintAccountInfo: usdcMintAccount,
@@ -231,74 +139,58 @@ describe("Token 2022 helper test", () => {
 
     for (const [mintAddress, accounts] of multipleMintsExtraAccountMetas) {
       expect(accounts.length).toBe(3);
-      const mintKey = new PublicKey(mintAddress);
+      const mintKey = mintAddress as Address;
 
-      const counterPda = deriveCounter(
-        mintKey,
-        TRANSFER_HOOK_COUNTER_PROGRAM_ID,
-      );
+      const counterPda = await deriveCounter(mintKey);
 
-      const account0 = accounts[0].pubkey.toBase58();
-      expect(account0).toBe(counterPda.toBase58());
+      const account0 = accounts[0].address;
+      expect(account0).toBe(counterPda);
 
-      const account1 = accounts[1].pubkey.toBase58();
-      expect(account1).toBe(TRANSFER_HOOK_COUNTER_PROGRAM_ID.toBase58());
+      const account1 = accounts[1].address;
+      expect(account1).toBe(TRANSFER_HOOK_COUNTER_PROGRAM_ADDRESS);
 
-      const account2 = accounts[2].pubkey.toBase58();
-      expect(account2).toBe(
-        getExtraAccountMetaAddress(
-          mintKey,
-          TRANSFER_HOOK_COUNTER_PROGRAM_ID,
-        ).toBase58(),
-      );
+      const account2 = accounts[2].address;
+      expect(account2).toBe(await deriveExtraAccountMetaList(mintKey));
     }
   });
 
   it("calculateTransferFeeIncludedAmount return more value than original value", async () => {
-    const usdcMintAccount = await connection.getAccountInfo(
+    const usdcMintAccount = await fetchEncodedAccount(
+      rpc,
       USDCWithTransferFeeAndHook,
     );
+    if (!usdcMintAccount.exists) throw new Error("Mint account not found");
 
-    const mint = unpackMint(
-      USDCWithTransferFeeAndHook,
-      usdcMintAccount,
-      usdcMintAccount.owner,
-    );
+    const mint = decodeMint(usdcMintAccount);
 
-    const transferFeeExcludedAmount = new BN(100_000);
+    const transferFeeExcludedAmount = 100_000n;
 
     const transferFeeIncludedAmount = calculateTransferFeeIncludedAmount(
       transferFeeExcludedAmount,
       mint,
-      0,
+      0n,
     ).amount;
 
-    expect(
-      transferFeeIncludedAmount.gt(transferFeeExcludedAmount),
-    ).toBeTruthy();
+    expect(transferFeeIncludedAmount > transferFeeExcludedAmount).toBeTruthy();
   });
 
   it("calculateTransferFeeExcludedAmount return less value than original value", async () => {
-    const usdcMintAccount = await connection.getAccountInfo(
+    const usdcMintAccount = await fetchEncodedAccount(
+      rpc,
       USDCWithTransferFeeAndHook,
     );
+    if (!usdcMintAccount.exists) throw new Error("Mint account not found");
 
-    const mint = unpackMint(
-      USDCWithTransferFeeAndHook,
-      usdcMintAccount,
-      usdcMintAccount.owner,
-    );
+    const mint = decodeMint(usdcMintAccount);
 
-    const transferFeeIncludedAmount = new BN(100_000);
+    const transferFeeIncludedAmount = 100_000n;
 
     const transferFeeExcludedAmount = calculateTransferFeeExcludedAmount(
       transferFeeIncludedAmount,
       mint,
-      0,
+      0n,
     ).amount;
 
-    expect(
-      transferFeeIncludedAmount.gt(transferFeeExcludedAmount),
-    ).toBeTruthy();
+    expect(transferFeeIncludedAmount > transferFeeExcludedAmount).toBeTruthy();
   });
 });

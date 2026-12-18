@@ -1,26 +1,11 @@
-import { BN } from "@coral-xyz/anchor";
 import {
-  createInitializeMintInstruction,
-  createInitializeTransferFeeConfigInstruction,
-  createMint,
-  ExtensionType,
-  getMintLen,
-  Mint,
-  TOKEN_2022_PROGRAM_ID,
-  TOKEN_PROGRAM_ID,
-  unpackMint,
-} from "@solana/spl-token";
-import {
-  Connection,
-  Keypair,
-  LAMPORTS_PER_SOL,
-  sendAndConfirmTransaction,
-  SystemProgram,
-  SYSVAR_CLOCK_PUBKEY,
-  Transaction,
-} from "@solana/web3.js";
+  address,
+  assertAccountsExist,
+  fetchEncodedAccounts,
+  type Account,
+} from "@solana/kit";
+import { decodeMint, type Mint } from "@solana-program/token-2022";
 import babar from "babar";
-import fs from "fs";
 import {
   calculateBidAskDistribution,
   calculateNormalDistribution,
@@ -29,11 +14,22 @@ import {
   toWeightDistribution,
 } from "../dlmm/helpers";
 import { Clock, ClockLayout, StrategyType } from "../dlmm/types";
+import {
+  createMint,
+  createSvmRpc,
+  createToken2022Mint,
+  initializeSVM,
+  LOCAL_ADMIN_KEYPAIR,
+} from "./helpers";
+
+const SYSVAR_CLOCK_ADDRESS = address(
+  "SysvarC1ock11111111111111111111111111111111"
+);
 
 interface Distribution {
   binId: number;
-  xAmountBpsOfTotal;
-  yAmountBpsOfTotal;
+  xAmountBpsOfTotal: number;
+  yAmountBpsOfTotal: number;
 }
 
 expect.extend({
@@ -51,146 +47,95 @@ expect.extend({
 function debugDistributionChart(distributions: Distribution[]) {
   const bars = [];
   for (const dist of distributions) {
-    bars.push([
-      dist.binId,
-      dist.xAmountBpsOfTotal.add(dist.yAmountBpsOfTotal).toNumber(),
-    ]);
+    bars.push([dist.binId, dist.xAmountBpsOfTotal + dist.yAmountBpsOfTotal]);
   }
   console.log(babar(bars));
 }
 
-const connection = new Connection("http://127.0.0.1:8899", "confirmed");
-
-const keypairBuffer = fs.readFileSync(
-  "../keys/localnet/admin-bossj3JvwiNK7pvjr149DqdtJxf2gdygbcmEPTkb2F1.json",
-  "utf-8"
-);
-const keypair = Keypair.fromSecretKey(
-  new Uint8Array(JSON.parse(keypairBuffer))
-);
+const keypair = LOCAL_ADMIN_KEYPAIR;
 
 describe("calculate_distribution", () => {
-  const mint = Keypair.generate();
-  const mintWithTransferFee = Keypair.generate();
-
-  let mintAccount: Mint = null;
-  let mintWithTransferFeeAccount: Mint = null;
+  let mintAccount: Account<Mint> = null;
+  let mintWithTransferFeeAccount: Account<Mint> = null;
   let clock: Clock;
 
   beforeAll(async () => {
+    const svm = initializeSVM();
+    const rpc = createSvmRpc(svm);
     const decimal = 6;
-    await connection.requestAirdrop(keypair.publicKey, 10 * LAMPORTS_PER_SOL);
     // 1. Create mint
-    await createMint(
-      connection,
-      keypair,
-      keypair.publicKey,
-      null,
-      decimal,
-      mint,
-      {
-        commitment: "confirmed",
-      },
-      TOKEN_PROGRAM_ID
-    );
+    const mint = await createMint(svm, keypair, decimal);
 
     // 2. Create mint with transfer fee
-    const extensions = [ExtensionType.TransferFeeConfig];
-    const mintLen = getMintLen(extensions);
     const feeBasisPoint = 5000;
     const maxFee = BigInt(100_000 * 10 ** decimal);
-    const minLamports =
-      await connection.getMinimumBalanceForRentExemption(mintLen);
-    const transaction = new Transaction()
-      .add(
-        SystemProgram.createAccount({
-          fromPubkey: keypair.publicKey,
-          newAccountPubkey: mintWithTransferFee.publicKey,
-          space: mintLen,
-          lamports: minLamports,
-          programId: TOKEN_2022_PROGRAM_ID,
-        })
-      )
-      .add(
-        createInitializeTransferFeeConfigInstruction(
-          mintWithTransferFee.publicKey,
-          keypair.publicKey,
-          keypair.publicKey,
-          feeBasisPoint,
-          maxFee,
-          TOKEN_2022_PROGRAM_ID
-        )
-      )
-      .add(
-        createInitializeMintInstruction(
-          mintWithTransferFee.publicKey,
-          decimal,
-          keypair.publicKey,
-          null,
-          TOKEN_2022_PROGRAM_ID
-        )
-      );
-
-    await sendAndConfirmTransaction(
-      connection,
-      transaction,
-      [keypair, mintWithTransferFee],
-      {
-        commitment: "confirmed",
-      }
+    const mintWithTransferFee = await createToken2022Mint(
+      svm,
+      keypair,
+      [
+        {
+          type: "TransferFeeConfig",
+          transferFeeBasisPoints: feeBasisPoint,
+          maximumFee: maxFee,
+        },
+      ],
+      decimal
     );
 
-    const accounts = await connection.getMultipleAccountsInfo(
-      [mint.publicKey, mintWithTransferFee.publicKey, SYSVAR_CLOCK_PUBKEY],
-      {
-        commitment: "confirmed",
-      }
-    );
+    const accounts = await fetchEncodedAccounts(rpc, [
+      mint,
+      mintWithTransferFee,
+      SYSVAR_CLOCK_ADDRESS,
+    ]);
 
-    mintAccount = unpackMint(mint.publicKey, accounts[0], TOKEN_PROGRAM_ID);
-    mintWithTransferFeeAccount = unpackMint(
-      mintWithTransferFee.publicKey,
-      accounts[1],
-      TOKEN_2022_PROGRAM_ID
-    );
+    assertAccountsExist(accounts);
+
+    mintAccount = decodeMint(accounts[0]);
+    mintWithTransferFeeAccount = decodeMint(accounts[1]);
     clock = ClockLayout.decode(accounts[2].data) as Clock;
   });
 
   describe("consists of only 1 bin id", () => {
     describe("when the deposit bin at the left of the active bin", () => {
-      const binIds = [-10000];
-      const activeBin = -3333;
+      test("should return the distribution", () => {
+        const binIds = [-10000];
+        const activeBin = -3333;
 
-      const distributions = calculateNormalDistribution(activeBin, binIds);
+        const distributions = calculateNormalDistribution(activeBin, binIds);
 
-      expect(distributions.length).toBe(1);
-      expect(distributions[0].binId).toBe(binIds[0]);
-      expect(distributions[0].xAmountBpsOfTotal.toNumber()).toBe(0);
-      expect(distributions[0].yAmountBpsOfTotal.toNumber()).toBe(10000);
+        expect(distributions.length).toBe(1);
+        expect(distributions[0].binId).toBe(binIds[0]);
+        expect(distributions[0].xAmountBpsOfTotal).toBe(0);
+        expect(distributions[0].yAmountBpsOfTotal).toBe(10000);
+      });
     });
 
     describe("when the deposit bin at the right of the active bin", () => {
-      const binIds = [-2222];
-      const activeBin = -3333;
+      test("should return the distribution", () => {
+        const binIds = [-2222];
+        const activeBin = -3333;
 
-      const distributions = calculateNormalDistribution(activeBin, binIds);
+        const distributions = calculateNormalDistribution(activeBin, binIds);
 
-      expect(distributions.length).toBe(1);
-      expect(distributions[0].binId).toBe(binIds[0]);
-      expect(distributions[0].xAmountBpsOfTotal.toNumber()).toBe(10000);
-      expect(distributions[0].yAmountBpsOfTotal.toNumber()).toBe(0);
+        expect(distributions.length).toBe(1);
+        expect(distributions[0].binId).toBe(binIds[0]);
+        expect(distributions[0].xAmountBpsOfTotal).toBe(10000);
+        expect(distributions[0].yAmountBpsOfTotal).toBe(0);
+      });
     });
 
     describe("when the deposit bin is the active bin", () => {
-      const binIds = [-3333];
-      const activeBin = -3333;
+      test("should return the distribution", () => {
+        const binIds = [-3333];
+        const activeBin = -3333;
 
-      const distributions = calculateNormalDistribution(activeBin, binIds);
+        const distributions = calculateNormalDistribution(activeBin, binIds);
 
-      expect(distributions.length).toBe(1);
-      expect(distributions[0].binId).toBe(binIds[0]);
-      expect(distributions[0].xAmountBpsOfTotal.toNumber()).toBe(10000);
-      expect(distributions[0].yAmountBpsOfTotal.toNumber()).toBe(10000);
+        expect(distributions.length).toBe(1);
+        expect(distributions[0].binId).toBe(binIds[0]);
+        expect(distributions[0].xAmountBpsOfTotal).toBe(10000);
+        expect(distributions[0].yAmountBpsOfTotal).toBe(10000);
+      });
     });
   });
 
@@ -205,43 +150,43 @@ describe("calculate_distribution", () => {
       const xNonActiveBinPct = Math.floor(10_000 / 2.5);
 
       expect(distributions[0].binId).toBe(1);
-      expect(distributions[0].yAmountBpsOfTotal.toNumber()).toBe(
+      expect(distributions[0].yAmountBpsOfTotal).toBe(
         yNonActiveBinPct
       );
-      expect(distributions[0].xAmountBpsOfTotal.toNumber()).toBe(0);
+      expect(distributions[0].xAmountBpsOfTotal).toBe(0);
 
       expect(distributions[1].binId).toBe(2);
-      expect(distributions[1].yAmountBpsOfTotal.toNumber()).toBe(
+      expect(distributions[1].yAmountBpsOfTotal).toBe(
         yNonActiveBinPct
       );
-      expect(distributions[1].xAmountBpsOfTotal.toNumber()).toBe(0);
+      expect(distributions[1].xAmountBpsOfTotal).toBe(0);
 
       expect(distributions[2].binId).toBe(3);
-      expect(distributions[2].yAmountBpsOfTotal.toNumber()).toBe(
+      expect(distributions[2].yAmountBpsOfTotal).toBe(
         Math.floor(yNonActiveBinPct * 0.5)
       );
-      expect(distributions[2].xAmountBpsOfTotal.toNumber()).toBe(
+      expect(distributions[2].xAmountBpsOfTotal).toBe(
         Math.floor(xNonActiveBinPct * 0.5)
       );
 
       expect(distributions[3].binId).toBe(4);
-      expect(distributions[3].yAmountBpsOfTotal.toNumber()).toBe(0);
-      expect(distributions[3].xAmountBpsOfTotal.toNumber()).toBe(
+      expect(distributions[3].yAmountBpsOfTotal).toBe(0);
+      expect(distributions[3].xAmountBpsOfTotal).toBe(
         xNonActiveBinPct
       );
 
       expect(distributions[4].binId).toBe(5);
-      expect(distributions[4].yAmountBpsOfTotal.toNumber()).toBe(0);
-      expect(distributions[4].xAmountBpsOfTotal.toNumber()).toBe(
+      expect(distributions[4].yAmountBpsOfTotal).toBe(0);
+      expect(distributions[4].xAmountBpsOfTotal).toBe(
         xNonActiveBinPct
       );
 
       const xTokenTotalBps = distributions.reduce(
-        (acc, d) => acc + d.xAmountBpsOfTotal.toNumber(),
+        (acc, d) => acc + d.xAmountBpsOfTotal,
         0
       );
       const yTokenTotalBps = distributions.reduce(
-        (acc, d) => acc + d.yAmountBpsOfTotal.toNumber(),
+        (acc, d) => acc + d.yAmountBpsOfTotal,
         0
       );
 
@@ -259,46 +204,46 @@ describe("calculate_distribution", () => {
       const xNonActiveBinPct = Math.floor(10_000 / 1.5);
 
       expect(distributions[0].binId).toBe(1);
-      expect(distributions[0].yAmountBpsOfTotal.toNumber()).toBe(
+      expect(distributions[0].yAmountBpsOfTotal).toBe(
         yNonActiveBinPct
       );
-      expect(distributions[0].xAmountBpsOfTotal.toNumber()).toBe(0);
+      expect(distributions[0].xAmountBpsOfTotal).toBe(0);
 
       expect(distributions[1].binId).toBe(2);
-      expect(distributions[1].yAmountBpsOfTotal.toNumber()).toBe(
+      expect(distributions[1].yAmountBpsOfTotal).toBe(
         yNonActiveBinPct
       );
-      expect(distributions[1].xAmountBpsOfTotal.toNumber()).toBe(0);
+      expect(distributions[1].xAmountBpsOfTotal).toBe(0);
 
       expect(distributions[2].binId).toBe(3);
-      expect(distributions[2].yAmountBpsOfTotal.toNumber()).toBe(
+      expect(distributions[2].yAmountBpsOfTotal).toBe(
         yNonActiveBinPct
       );
-      expect(distributions[2].xAmountBpsOfTotal.toNumber()).toBe(0);
+      expect(distributions[2].xAmountBpsOfTotal).toBe(0);
 
       expect(distributions[3].binId).toBe(4);
       // Precision loss added to active bin
-      expect(distributions[3].yAmountBpsOfTotal.toNumber()).toBeCloseTo(
+      expect(distributions[3].yAmountBpsOfTotal).toBeCloseTo(
         Math.floor(yNonActiveBinPct * 0.5),
         1
       );
-      expect(distributions[3].xAmountBpsOfTotal.toNumber()).toBeCloseTo(
+      expect(distributions[3].xAmountBpsOfTotal).toBeCloseTo(
         Math.floor(xNonActiveBinPct * 0.5),
         1
       );
 
       expect(distributions[4].binId).toBe(5);
-      expect(distributions[4].yAmountBpsOfTotal.toNumber()).toBe(0);
-      expect(distributions[4].xAmountBpsOfTotal.toNumber()).toBe(
+      expect(distributions[4].yAmountBpsOfTotal).toBe(0);
+      expect(distributions[4].xAmountBpsOfTotal).toBe(
         xNonActiveBinPct
       );
 
       const xTokenTotalBps = distributions.reduce(
-        (acc, d) => acc + d.xAmountBpsOfTotal.toNumber(),
+        (acc, d) => acc + d.xAmountBpsOfTotal,
         0
       );
       const yTokenTotalBps = distributions.reduce(
-        (acc, d) => acc + d.yAmountBpsOfTotal.toNumber(),
+        (acc, d) => acc + d.yAmountBpsOfTotal,
         0
       );
 
@@ -315,41 +260,41 @@ describe("calculate_distribution", () => {
       const yNonActiveBinPct = Math.floor(10_000 / 5);
 
       expect(distributions[0].binId).toBe(1);
-      expect(distributions[0].yAmountBpsOfTotal.toNumber()).toBe(
+      expect(distributions[0].yAmountBpsOfTotal).toBe(
         yNonActiveBinPct
       );
-      expect(distributions[0].xAmountBpsOfTotal.toNumber()).toBe(0);
+      expect(distributions[0].xAmountBpsOfTotal).toBe(0);
 
       expect(distributions[1].binId).toBe(2);
-      expect(distributions[1].yAmountBpsOfTotal.toNumber()).toBe(
+      expect(distributions[1].yAmountBpsOfTotal).toBe(
         yNonActiveBinPct
       );
-      expect(distributions[1].xAmountBpsOfTotal.toNumber()).toBe(0);
+      expect(distributions[1].xAmountBpsOfTotal).toBe(0);
 
       expect(distributions[2].binId).toBe(3);
-      expect(distributions[2].yAmountBpsOfTotal.toNumber()).toBe(
+      expect(distributions[2].yAmountBpsOfTotal).toBe(
         yNonActiveBinPct
       );
-      expect(distributions[2].xAmountBpsOfTotal.toNumber()).toBe(0);
+      expect(distributions[2].xAmountBpsOfTotal).toBe(0);
 
       expect(distributions[3].binId).toBe(4);
-      expect(distributions[3].yAmountBpsOfTotal.toNumber()).toBe(
+      expect(distributions[3].yAmountBpsOfTotal).toBe(
         yNonActiveBinPct
       );
-      expect(distributions[3].xAmountBpsOfTotal.toNumber()).toBe(0);
+      expect(distributions[3].xAmountBpsOfTotal).toBe(0);
 
       expect(distributions[4].binId).toBe(5);
-      expect(distributions[4].yAmountBpsOfTotal.toNumber()).toBe(
+      expect(distributions[4].yAmountBpsOfTotal).toBe(
         yNonActiveBinPct
       );
-      expect(distributions[4].xAmountBpsOfTotal.toNumber()).toBe(0);
+      expect(distributions[4].xAmountBpsOfTotal).toBe(0);
 
       const xTokenTotalBps = distributions.reduce(
-        (acc, d) => acc + d.xAmountBpsOfTotal.toNumber(),
+        (acc, d) => acc + d.xAmountBpsOfTotal,
         0
       );
       const yTokenTotalBps = distributions.reduce(
-        (acc, d) => acc + d.yAmountBpsOfTotal.toNumber(),
+        (acc, d) => acc + d.yAmountBpsOfTotal,
         0
       );
 
@@ -366,41 +311,41 @@ describe("calculate_distribution", () => {
       const xNonActiveBinPct = Math.floor(10_000 / 5);
 
       expect(distributions[0].binId).toBe(5);
-      expect(distributions[0].yAmountBpsOfTotal.toNumber()).toBe(0);
-      expect(distributions[0].xAmountBpsOfTotal.toNumber()).toBe(
+      expect(distributions[0].yAmountBpsOfTotal).toBe(0);
+      expect(distributions[0].xAmountBpsOfTotal).toBe(
         xNonActiveBinPct
       );
 
       expect(distributions[1].binId).toBe(6);
-      expect(distributions[1].yAmountBpsOfTotal.toNumber()).toBe(0);
-      expect(distributions[1].xAmountBpsOfTotal.toNumber()).toBe(
+      expect(distributions[1].yAmountBpsOfTotal).toBe(0);
+      expect(distributions[1].xAmountBpsOfTotal).toBe(
         xNonActiveBinPct
       );
 
       expect(distributions[2].binId).toBe(7);
-      expect(distributions[2].yAmountBpsOfTotal.toNumber()).toBe(0);
-      expect(distributions[2].xAmountBpsOfTotal.toNumber()).toBe(
+      expect(distributions[2].yAmountBpsOfTotal).toBe(0);
+      expect(distributions[2].xAmountBpsOfTotal).toBe(
         xNonActiveBinPct
       );
 
       expect(distributions[3].binId).toBe(8);
-      expect(distributions[3].yAmountBpsOfTotal.toNumber()).toBe(0);
-      expect(distributions[3].xAmountBpsOfTotal.toNumber()).toBe(
+      expect(distributions[3].yAmountBpsOfTotal).toBe(0);
+      expect(distributions[3].xAmountBpsOfTotal).toBe(
         xNonActiveBinPct
       );
 
       expect(distributions[4].binId).toBe(9);
-      expect(distributions[4].yAmountBpsOfTotal.toNumber()).toBe(0);
-      expect(distributions[4].xAmountBpsOfTotal.toNumber()).toBe(
+      expect(distributions[4].yAmountBpsOfTotal).toBe(0);
+      expect(distributions[4].xAmountBpsOfTotal).toBe(
         xNonActiveBinPct
       );
 
       const xTokenTotalBps = distributions.reduce(
-        (acc, d) => acc + d.xAmountBpsOfTotal.toNumber(),
+        (acc, d) => acc + d.xAmountBpsOfTotal,
         0
       );
       const yTokenTotalBps = distributions.reduce(
-        (acc, d) => acc + d.yAmountBpsOfTotal.toNumber(),
+        (acc, d) => acc + d.yAmountBpsOfTotal,
         0
       );
 
@@ -421,24 +366,24 @@ describe("calculate_distribution", () => {
       for (const dist of distributions) {
         const { binId, xAmountBpsOfTotal, yAmountBpsOfTotal } = dist;
         if (binId < activeBin) {
-          expect(xAmountBpsOfTotal.isZero()).toBeTruthy();
-          expect(yAmountBpsOfTotal.isZero()).toBeFalsy();
+          expect(xAmountBpsOfTotal === 0).toBeTruthy();
+          expect(yAmountBpsOfTotal === 0).toBeFalsy();
           if (beforeYBps != undefined) {
             // The bps should be increasing
-            expect(beforeYBps < yAmountBpsOfTotal.toNumber()).toBeTruthy();
+            expect(beforeYBps < yAmountBpsOfTotal).toBeTruthy();
           }
-          beforeYBps = yAmountBpsOfTotal.toNumber();
+          beforeYBps = yAmountBpsOfTotal;
         } else if (binId == activeBin) {
-          expect(xAmountBpsOfTotal.isZero()).toBeFalsy();
-          expect(yAmountBpsOfTotal.isZero()).toBeFalsy();
+          expect(xAmountBpsOfTotal === 0).toBeFalsy();
+          expect(yAmountBpsOfTotal === 0).toBeFalsy();
         } else {
-          expect(xAmountBpsOfTotal.isZero()).toBeFalsy();
-          expect(yAmountBpsOfTotal.isZero()).toBeTruthy();
+          expect(xAmountBpsOfTotal === 0).toBeFalsy();
+          expect(yAmountBpsOfTotal === 0).toBeTruthy();
           if (beforeXBps != undefined) {
             // The bps should be decreasing
-            expect(beforeXBps > xAmountBpsOfTotal.toNumber()).toBeTruthy();
+            expect(beforeXBps > xAmountBpsOfTotal).toBeTruthy();
           }
-          beforeXBps = xAmountBpsOfTotal.toNumber();
+          beforeXBps = xAmountBpsOfTotal;
         }
       }
     }
@@ -455,11 +400,11 @@ describe("calculate_distribution", () => {
       expect(distributions.length).toBe(binIds.length);
 
       const xTokenTotalBps = distributions.reduce(
-        (acc, d) => acc + d.xAmountBpsOfTotal.toNumber(),
+        (acc, d) => acc + d.xAmountBpsOfTotal,
         0
       );
       const yTokenTotalBps = distributions.reduce(
-        (acc, d) => acc + d.yAmountBpsOfTotal.toNumber(),
+        (acc, d) => acc + d.yAmountBpsOfTotal,
         0
       );
 
@@ -482,11 +427,11 @@ describe("calculate_distribution", () => {
       expect(distributions.length).toBe(binIds.length);
 
       const xTokenTotalBps = distributions.reduce(
-        (acc, d) => acc + d.xAmountBpsOfTotal.toNumber(),
+        (acc, d) => acc + d.xAmountBpsOfTotal,
         0
       );
       const yTokenTotalBps = distributions.reduce(
-        (acc, d) => acc + d.yAmountBpsOfTotal.toNumber(),
+        (acc, d) => acc + d.yAmountBpsOfTotal,
         0
       );
 
@@ -507,11 +452,11 @@ describe("calculate_distribution", () => {
       const distributions = calculateNormalDistribution(activeBin, binIds);
 
       const xTokenTotalBps = distributions.reduce(
-        (acc, d) => acc + d.xAmountBpsOfTotal.toNumber(),
+        (acc, d) => acc + d.xAmountBpsOfTotal,
         0
       );
       const yTokenTotalBps = distributions.reduce(
-        (acc, d) => acc + d.yAmountBpsOfTotal.toNumber(),
+        (acc, d) => acc + d.yAmountBpsOfTotal,
         0
       );
 
@@ -530,11 +475,11 @@ describe("calculate_distribution", () => {
       expect(distributions.length).toBe(binIds.length);
 
       const xTokenTotalBps = distributions.reduce(
-        (acc, d) => acc + d.xAmountBpsOfTotal.toNumber(),
+        (acc, d) => acc + d.xAmountBpsOfTotal,
         0
       );
       const yTokenTotalBps = distributions.reduce(
-        (acc, d) => acc + d.yAmountBpsOfTotal.toNumber(),
+        (acc, d) => acc + d.yAmountBpsOfTotal,
         0
       );
 
@@ -553,11 +498,11 @@ describe("calculate_distribution", () => {
       expect(distributions.length).toBe(binIds.length);
 
       const xTokenTotalBps = distributions.reduce(
-        (acc, d) => acc + d.xAmountBpsOfTotal.toNumber(),
+        (acc, d) => acc + d.xAmountBpsOfTotal,
         0
       );
       const yTokenTotalBps = distributions.reduce(
-        (acc, d) => acc + d.yAmountBpsOfTotal.toNumber(),
+        (acc, d) => acc + d.yAmountBpsOfTotal,
         0
       );
 
@@ -581,24 +526,24 @@ describe("calculate_distribution", () => {
       for (const dist of distributions) {
         const { binId, xAmountBpsOfTotal, yAmountBpsOfTotal } = dist;
         if (binId < activeBin) {
-          expect(xAmountBpsOfTotal.isZero()).toBeTruthy();
-          expect(yAmountBpsOfTotal.isZero()).toBeFalsy();
+          expect(xAmountBpsOfTotal === 0).toBeTruthy();
+          expect(yAmountBpsOfTotal === 0).toBeFalsy();
           if (beforeYBps != undefined) {
             // The bps should be decreasing
-            expect(beforeYBps > yAmountBpsOfTotal.toNumber()).toBeTruthy();
+            expect(beforeYBps > yAmountBpsOfTotal).toBeTruthy();
           }
-          beforeYBps = yAmountBpsOfTotal.toNumber();
+          beforeYBps = yAmountBpsOfTotal;
         } else if (binId == activeBin) {
-          expect(xAmountBpsOfTotal.isZero()).toBeFalsy();
-          expect(yAmountBpsOfTotal.isZero()).toBeFalsy();
+          expect(xAmountBpsOfTotal === 0).toBeFalsy();
+          expect(yAmountBpsOfTotal === 0).toBeFalsy();
         } else {
-          expect(xAmountBpsOfTotal.isZero()).toBeFalsy();
-          expect(yAmountBpsOfTotal.isZero()).toBeTruthy();
+          expect(xAmountBpsOfTotal === 0).toBeFalsy();
+          expect(yAmountBpsOfTotal === 0).toBeTruthy();
           if (beforeXBps != undefined) {
             // The bps should be increasing
-            expect(beforeXBps < xAmountBpsOfTotal.toNumber()).toBeTruthy();
+            expect(beforeXBps < xAmountBpsOfTotal).toBeTruthy();
           }
-          beforeXBps = xAmountBpsOfTotal.toNumber();
+          beforeXBps = xAmountBpsOfTotal;
         }
       }
     }
@@ -615,11 +560,11 @@ describe("calculate_distribution", () => {
       expect(distributions.length).toBe(binIds.length);
 
       const xTokenTotalBps = distributions.reduce(
-        (acc, d) => acc + d.xAmountBpsOfTotal.toNumber(),
+        (acc, d) => acc + d.xAmountBpsOfTotal,
         0
       );
       const yTokenTotalBps = distributions.reduce(
-        (acc, d) => acc + d.yAmountBpsOfTotal.toNumber(),
+        (acc, d) => acc + d.yAmountBpsOfTotal,
         0
       );
 
@@ -642,11 +587,11 @@ describe("calculate_distribution", () => {
       expect(distributions.length).toBe(binIds.length);
 
       const xTokenTotalBps = distributions.reduce(
-        (acc, d) => acc + d.xAmountBpsOfTotal.toNumber(),
+        (acc, d) => acc + d.xAmountBpsOfTotal,
         0
       );
       const yTokenTotalBps = distributions.reduce(
-        (acc, d) => acc + d.yAmountBpsOfTotal.toNumber(),
+        (acc, d) => acc + d.yAmountBpsOfTotal,
         0
       );
 
@@ -669,11 +614,11 @@ describe("calculate_distribution", () => {
       expect(distributions.length).toBe(binIds.length);
 
       const xTokenTotalBps = distributions.reduce(
-        (acc, d) => acc + d.xAmountBpsOfTotal.toNumber(),
+        (acc, d) => acc + d.xAmountBpsOfTotal,
         0
       );
       const yTokenTotalBps = distributions.reduce(
-        (acc, d) => acc + d.yAmountBpsOfTotal.toNumber(),
+        (acc, d) => acc + d.yAmountBpsOfTotal,
         0
       );
 
@@ -692,11 +637,11 @@ describe("calculate_distribution", () => {
       expect(distributions.length).toBe(binIds.length);
 
       const xTokenTotalBps = distributions.reduce(
-        (acc, d) => acc + d.xAmountBpsOfTotal.toNumber(),
+        (acc, d) => acc + d.xAmountBpsOfTotal,
         0
       );
       const yTokenTotalBps = distributions.reduce(
-        (acc, d) => acc + d.yAmountBpsOfTotal.toNumber(),
+        (acc, d) => acc + d.yAmountBpsOfTotal,
         0
       );
 
@@ -715,11 +660,11 @@ describe("calculate_distribution", () => {
       expect(distributions.length).toBe(binIds.length);
 
       const xTokenTotalBps = distributions.reduce(
-        (acc, d) => acc + d.xAmountBpsOfTotal.toNumber(),
+        (acc, d) => acc + d.xAmountBpsOfTotal,
         0
       );
       const yTokenTotalBps = distributions.reduce(
-        (acc, d) => acc + d.yAmountBpsOfTotal.toNumber(),
+        (acc, d) => acc + d.yAmountBpsOfTotal,
         0
       );
 
@@ -739,8 +684,8 @@ describe("calculate_distribution", () => {
       const distributions = calculateSpotDistribution(activeBin, binIds);
 
       let weightDistribution = toWeightDistribution(
-        new BN(1000000000),
-        new BN(57000000),
+        1000000000n,
+        57000000n,
         distributions,
         8
       );
@@ -757,7 +702,7 @@ describe("calculate_distribution", () => {
       let minBinId = 20;
       let maxBinId = 70;
       let binStep = 10;
-      let amount = new BN(10000);
+      let amount = 10000n;
 
       // 1. Without transfer fee
       let amountInBins = toAmountsBothSideByStrategy(
@@ -767,8 +712,8 @@ describe("calculate_distribution", () => {
         maxBinId,
         amount,
         amount,
-        new BN(0),
-        new BN(0),
+        0n,
+        0n,
         StrategyType.Spot,
         mintAccount,
         mintAccount,
@@ -776,19 +721,19 @@ describe("calculate_distribution", () => {
       );
 
       let totalAmountX = amountInBins.reduce((total, { amountX }) => {
-        return total.add(amountX);
-      }, new BN(0));
+        return total + amountX;
+      }, 0n);
 
       let totalAmountY = amountInBins.reduce((total, { amountY }) => {
-        return total.add(amountY);
-      }, new BN(0));
+        return total + amountY;
+      }, 0n);
 
       // Precision loss
-      let diff = amount.sub(totalAmountX);
-      expect(diff.lt(new BN(30))).toBeTruthy();
+      let diff = amount - totalAmountX;
+      expect(diff < 30n).toBeTruthy();
 
-      diff = amount.sub(totalAmountY);
-      expect(diff.lt(new BN(30))).toBeTruthy();
+      diff = amount - totalAmountY;
+      expect(diff < 30n).toBeTruthy();
 
       // 2. With transfer fee
       amountInBins = toAmountsBothSideByStrategy(
@@ -798,8 +743,8 @@ describe("calculate_distribution", () => {
         maxBinId,
         amount,
         amount,
-        new BN(0),
-        new BN(0),
+        0n,
+        0n,
         StrategyType.Spot,
         mintWithTransferFeeAccount,
         mintAccount,
@@ -807,17 +752,17 @@ describe("calculate_distribution", () => {
       );
 
       totalAmountX = amountInBins.reduce((total, { amountX }) => {
-        return total.add(amountX);
-      }, new BN(0));
+        return total + amountX;
+      }, 0n);
 
       totalAmountY = amountInBins.reduce((total, { amountY }) => {
-        return total.add(amountY);
-      }, new BN(0));
+        return total + amountY;
+      }, 0n);
 
-      expect(totalAmountX.lt(amount.div(new BN(2)))).toBeTruthy();
+      expect(totalAmountX < amount / 2n).toBeTruthy();
 
-      diff = amount.sub(totalAmountY);
-      expect(diff.lt(new BN(30))).toBeTruthy();
+      diff = amount - totalAmountY;
+      expect(diff < 30n).toBeTruthy();
     });
   });
 });

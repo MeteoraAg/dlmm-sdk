@@ -1,12 +1,27 @@
-import { BN } from "@coral-xyz/anchor";
-import { AccountMeta, Connection, PublicKey } from "@solana/web3.js";
+import {
+  AccountRole,
+  getAddressEncoder,
+  getI32Encoder,
+  getI64Encoder,
+  getProgramDerivedAddress,
+  getU16Encoder,
+  getU32Encoder,
+  getU64Encoder,
+  type AccountMeta,
+  type Address,
+} from "@solana/kit";
 import { DLMM } from "..";
 import { ILM_BASE } from "../constants";
 
+const addressEncoder = getAddressEncoder();
+
 /** private */
-function sortTokenMints(tokenX: PublicKey, tokenY: PublicKey) {
+function sortTokenMints(tokenX: Address, tokenY: Address) {
+  const tokenXBytes = addressEncoder.encode(tokenX);
+  const tokenYBytes = addressEncoder.encode(tokenY);
+  const index = tokenXBytes.findIndex((byte, i) => byte !== tokenYBytes[i]);
   const [minKey, maxKey] =
-    tokenX.toBuffer().compare(tokenY.toBuffer()) == 1
+    index !== -1 && tokenXBytes[index] > tokenYBytes[index]
       ? [tokenY, tokenX]
       : [tokenX, tokenY];
   return [minKey, maxKey];
@@ -14,77 +29,78 @@ function sortTokenMints(tokenX: PublicKey, tokenY: PublicKey) {
 /** private */
 
 export function derivePresetParameterWithIndex(
-  index: BN,
-  programId: PublicKey,
+  index: number,
+  programAddress: Address,
 ) {
-  return PublicKey.findProgramAddressSync(
-    [
-      Buffer.from("preset_parameter2"),
-      new Uint8Array(index.toArrayLike(Buffer, "le", 2)),
-    ],
-    programId,
-  );
+  return getProgramDerivedAddress({
+    programAddress,
+    seeds: ["preset_parameter2", getU16Encoder().encode(index)],
+  });
 }
 
 export function deriveLbPairWithPresetParamWithIndexKey(
-  presetParameterKey: PublicKey,
-  tokenX: PublicKey,
-  tokenY: PublicKey,
-  programId: PublicKey,
+  presetParameterKey: Address,
+  tokenX: Address,
+  tokenY: Address,
+  programAddress: Address,
 ) {
   const [minKey, maxKey] = sortTokenMints(tokenX, tokenY);
-  return PublicKey.findProgramAddressSync(
-    [presetParameterKey.toBuffer(), minKey.toBuffer(), maxKey.toBuffer()],
-    programId,
-  );
+  return getProgramDerivedAddress({
+    programAddress,
+    seeds: [
+      addressEncoder.encode(presetParameterKey),
+      addressEncoder.encode(minKey),
+      addressEncoder.encode(maxKey),
+    ],
+  });
 }
 
 /**
  *
  * @deprecated Use derivePresetParameter2
  */
-export function derivePresetParameter(binStep: BN, programId: PublicKey) {
-  return PublicKey.findProgramAddressSync(
-    [
-      Buffer.from("preset_parameter"),
-      new Uint8Array(binStep.toArrayLike(Buffer, "le", 2)),
-    ],
-    programId,
-  );
+export function derivePresetParameter(
+  binStep: number,
+  programAddress: Address,
+) {
+  return getProgramDerivedAddress({
+    programAddress,
+    seeds: ["preset_parameter", getU16Encoder().encode(binStep)],
+  });
 }
 
 export function derivePresetParameter2(
-  binStep: BN,
-  baseFactor: BN,
-  programId: PublicKey,
+  binStep: number,
+  baseFactor: number,
+  programAddress: Address,
 ) {
-  return PublicKey.findProgramAddressSync(
-    [
-      Buffer.from("preset_parameter"),
-      new Uint8Array(binStep.toArrayLike(Buffer, "le", 2)),
-      new Uint8Array(baseFactor.toArrayLike(Buffer, "le", 2)),
+  return getProgramDerivedAddress({
+    programAddress,
+    seeds: [
+      "preset_parameter",
+      getU16Encoder().encode(binStep),
+      getU16Encoder().encode(baseFactor),
     ],
-    programId,
-  );
+  });
 }
 
 export function deriveLbPair2(
-  tokenX: PublicKey,
-  tokenY: PublicKey,
-  binStep: BN,
-  baseFactor: BN,
-  programId: PublicKey,
+  tokenX: Address,
+  tokenY: Address,
+  binStep: number,
+  baseFactor: number,
+  programAddress: Address,
 ) {
   const [minKey, maxKey] = sortTokenMints(tokenX, tokenY);
-  return PublicKey.findProgramAddressSync(
-    [
-      minKey.toBuffer(),
-      maxKey.toBuffer(),
-      new Uint8Array(binStep.toArrayLike(Buffer, "le", 2)),
-      new Uint8Array(baseFactor.toArrayLike(Buffer, "le", 2)),
+  return getProgramDerivedAddress({
+    programAddress,
+    seeds: [
+      addressEncoder.encode(minKey),
+      addressEncoder.encode(maxKey),
+      getU16Encoder().encode(binStep),
+      getU16Encoder().encode(baseFactor),
     ],
-    programId,
-  );
+  });
 }
 
 /**
@@ -93,158 +109,151 @@ export function deriveLbPair2(
  */
 
 export function deriveLbPair(
-  tokenX: PublicKey,
-  tokenY: PublicKey,
-  binStep: BN,
-  programId: PublicKey,
+  tokenX: Address,
+  tokenY: Address,
+  binStep: number,
+  programAddress: Address,
 ) {
   const [minKey, maxKey] = sortTokenMints(tokenX, tokenY);
-  return PublicKey.findProgramAddressSync(
-    [
-      minKey.toBuffer(),
-      maxKey.toBuffer(),
-      new Uint8Array(binStep.toArrayLike(Buffer, "le", 2)),
+  return getProgramDerivedAddress({
+    programAddress,
+    seeds: [
+      addressEncoder.encode(minKey),
+      addressEncoder.encode(maxKey),
+      getU16Encoder().encode(binStep),
     ],
-    programId,
-  );
+  });
 }
 
 export function deriveCustomizablePermissionlessLbPair(
-  tokenX: PublicKey,
-  tokenY: PublicKey,
-  programId: PublicKey,
+  tokenX: Address,
+  tokenY: Address,
+  programAddress: Address,
 ) {
   const [minKey, maxKey] = sortTokenMints(tokenX, tokenY);
-  return PublicKey.findProgramAddressSync(
-    [ILM_BASE.toBuffer(), minKey.toBuffer(), maxKey.toBuffer()],
-    programId,
-  );
+  return getProgramDerivedAddress({
+    programAddress,
+    seeds: [
+      addressEncoder.encode(ILM_BASE),
+      addressEncoder.encode(minKey),
+      addressEncoder.encode(maxKey),
+    ],
+  });
 }
 
 export function derivePermissionLbPair(
-  baseKey: PublicKey,
-  tokenX: PublicKey,
-  tokenY: PublicKey,
-  binStep: BN,
-  programId: PublicKey,
+  baseKey: Address,
+  tokenX: Address,
+  tokenY: Address,
+  binStep: number,
+  programAddress: Address,
 ) {
   const [minKey, maxKey] = sortTokenMints(tokenX, tokenY);
-  return PublicKey.findProgramAddressSync(
-    [
-      baseKey.toBuffer(),
-      minKey.toBuffer(),
-      maxKey.toBuffer(),
-      new Uint8Array(binStep.toArrayLike(Buffer, "le", 2)),
+  return getProgramDerivedAddress({
+    programAddress,
+    seeds: [
+      addressEncoder.encode(baseKey),
+      addressEncoder.encode(minKey),
+      addressEncoder.encode(maxKey),
+      getU16Encoder().encode(binStep),
     ],
-    programId,
-  );
+  });
 }
 
-export function deriveOracle(lbPair: PublicKey, programId: PublicKey) {
-  return PublicKey.findProgramAddressSync(
-    [Buffer.from("oracle"), lbPair.toBytes()],
-    programId,
-  );
+export function deriveOracle(lbPair: Address, programAddress: Address) {
+  return getProgramDerivedAddress({
+    programAddress,
+    seeds: ["oracle", addressEncoder.encode(lbPair)],
+  });
 }
 
 export function derivePosition(
-  lbPair: PublicKey,
-  base: PublicKey,
-  lowerBinId: BN,
-  width: BN,
-  programId: PublicKey,
+  lbPair: Address,
+  base: Address,
+  lowerBinId: number,
+  width: number,
+  programAddress: Address,
 ) {
-  let lowerBinIdBytes: Uint8Array;
-  if (lowerBinId.isNeg()) {
-    lowerBinIdBytes = new Uint8Array(
-      lowerBinId.toTwos(32).toArrayLike(Buffer, "le", 4),
-    );
-  } else {
-    lowerBinIdBytes = new Uint8Array(lowerBinId.toArrayLike(Buffer, "le", 4));
-  }
-  return PublicKey.findProgramAddressSync(
-    [
-      Buffer.from("position"),
-      lbPair.toBuffer(),
-      base.toBuffer(),
-      lowerBinIdBytes,
-      new Uint8Array(width.toArrayLike(Buffer, "le", 4)),
+  return getProgramDerivedAddress({
+    programAddress,
+    seeds: [
+      "position",
+      addressEncoder.encode(lbPair),
+      addressEncoder.encode(base),
+      getI32Encoder().encode(lowerBinId),
+      getU32Encoder().encode(width),
     ],
-    programId,
-  );
+  });
 }
 
 export function deriveBinArray(
-  lbPair: PublicKey,
-  index: BN,
-  programId: PublicKey,
+  lbPair: Address,
+  index: bigint,
+  programAddress: Address,
 ) {
-  let binArrayBytes: Uint8Array;
-  if (index.isNeg()) {
-    binArrayBytes = new Uint8Array(
-      index.toTwos(64).toArrayLike(Buffer, "le", 8),
-    );
-  } else {
-    binArrayBytes = new Uint8Array(index.toArrayLike(Buffer, "le", 8));
-  }
-  return PublicKey.findProgramAddressSync(
-    [Buffer.from("bin_array"), lbPair.toBytes(), binArrayBytes],
-    programId,
-  );
+  return getProgramDerivedAddress({
+    programAddress,
+    seeds: [
+      "bin_array",
+      addressEncoder.encode(lbPair),
+      getI64Encoder().encode(index),
+    ],
+  });
 }
 
 export function deriveReserve(
-  token: PublicKey,
-  lbPair: PublicKey,
-  programId: PublicKey,
+  token: Address,
+  lbPair: Address,
+  programAddress: Address,
 ) {
-  return PublicKey.findProgramAddressSync(
-    [lbPair.toBuffer(), token.toBuffer()],
-    programId,
-  );
+  return getProgramDerivedAddress({
+    programAddress,
+    seeds: [addressEncoder.encode(lbPair), addressEncoder.encode(token)],
+  });
 }
 
-export function deriveTokenBadge(mint: PublicKey, programId: PublicKey) {
-  return PublicKey.findProgramAddressSync(
-    [Buffer.from("token_badge"), mint.toBuffer()],
-    programId,
-  );
+export function deriveTokenBadge(mint: Address, programAddress: Address) {
+  return getProgramDerivedAddress({
+    programAddress,
+    seeds: ["token_badge", addressEncoder.encode(mint)],
+  });
 }
 
-export function deriveEventAuthority(programId: PublicKey) {
-  return PublicKey.findProgramAddressSync(
-    [Buffer.from("__event_authority")],
-    programId,
-  );
+export function deriveEventAuthority(programAddress: Address) {
+  return getProgramDerivedAddress({
+    programAddress,
+    seeds: ["__event_authority"],
+  });
 }
 
 export function deriveRewardVault(
-  lbPair: PublicKey,
-  rewardIndex: BN,
-  programId: PublicKey,
+  lbPair: Address,
+  rewardIndex: bigint,
+  programAddress: Address,
 ) {
-  return PublicKey.findProgramAddressSync(
-    [lbPair.toBuffer(), rewardIndex.toArrayLike(Buffer, "le", 8)],
-    programId,
-  );
+  return getProgramDerivedAddress({
+    programAddress,
+    seeds: [addressEncoder.encode(lbPair), getU64Encoder().encode(rewardIndex)],
+  });
 }
 
 export function derivePlaceHolderAccountMeta(
-  programId: PublicKey,
+  programAddress: Address,
 ): AccountMeta {
   return {
-    pubkey: programId,
-    isWritable: false,
-    isSigner: false,
+    address: programAddress,
+    role: AccountRole.READONLY,
   };
 }
 
-export function deriveOperator(
-  whitelistedSigner: PublicKey,
-  programId: PublicKey,
+export async function deriveOperator(
+  whitelistedSigner: Address,
+  programAddress: Address,
 ) {
-  return PublicKey.findProgramAddressSync(
-    [Buffer.from("operator"), whitelistedSigner.toBuffer()],
-    programId,
+  return (
+    await getProgramDerivedAddress({
+      programAddress,
+      seeds: ["operator", addressEncoder.encode(whitelistedSigner)],
+    })
   )[0];
 }
