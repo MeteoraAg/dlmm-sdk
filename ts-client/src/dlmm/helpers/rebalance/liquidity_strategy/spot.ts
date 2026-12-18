@@ -147,7 +147,13 @@ export class SpotStrategyParameterBuilder
     // x0 = total_amount_y / ask_bin_count
 
     const askStartDeltaId = Math.max(minDeltaId, favorXInActiveBin ? 0 : 1);
-    const x0 = amountY / BigInt(maxDeltaId - askStartDeltaId + 1);
+    const askBinCount = maxDeltaId - askStartDeltaId + 1;
+
+    if (askBinCount <= 0) {
+      return { base: 0n, delta: 0n, amountX: 0n };
+    }
+
+    const x0 = amountY / BigInt(askBinCount);
 
     const totalAmountX = toAmountIntoBins(
       activeId,

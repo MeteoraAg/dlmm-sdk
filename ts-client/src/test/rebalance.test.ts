@@ -1327,6 +1327,42 @@ describe("Rebalance", () => {
     await sendTransaction(svm, rebalancePositionInstruction, adminKeypair);
   });
 
+  it("Balanced curve strategy puts the token X of a 4 bin position into the single ask bin", async () => {
+    const dlmm = await DLMM.create(rpc, lbPairPubkey, {
+      cluster: "localhost",
+    });
+    const activeId = dlmm.lbPair.activeId;
+    const position = await createPositionWithSpot(
+      dlmm,
+      activeId - 2,
+      activeId + 1,
+      100_000_000n,
+    );
+    const { positionData } = await dlmm.getPosition(position);
+    const simulation = await dlmm.simulateRebalancePositionWithBalancedStrategy(
+      position,
+      positionData,
+      StrategyType.Curve,
+      0n,
+      0n,
+      0,
+      0,
+    );
+
+    const { initBinArrayInstructions, rebalancePositionInstruction } =
+      await dlmm.rebalancePosition(simulation, 0, adminKeypair);
+    for (const ix of initBinArrayInstructions) {
+      await sendTransaction(svm, [ix], adminKeypair);
+    }
+    await sendTransaction(svm, rebalancePositionInstruction, adminKeypair);
+
+    const after = await dlmm.getPosition(position);
+    const binsWithX = after.positionData.positionBinData
+      .filter((bin) => BigInt(bin.positionXAmount) > 0n)
+      .map((bin) => bin.binId);
+    expect(binsWithX).toEqual([activeId + 1]);
+  });
+
   it("Rebalance slippage arguments account for the token 2022 transfer fee", async () => {
     const badgeOperator = await generateKeyPairSigner();
     svm.airdrop(badgeOperator.address, lamports(10n * LAMPORTS_PER_SOL));

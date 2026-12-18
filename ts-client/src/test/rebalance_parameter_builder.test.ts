@@ -198,9 +198,93 @@ describe("Rebalance liquidity parameter builder", () => {
       expect(claimed.x0 > unclaimed.x0).toBe(true);
       expect(claimed.y0 > unclaimed.y0).toBe(true);
     });
+
+    for (const strategyType of [
+      StrategyType.Spot,
+      StrategyType.Curve,
+      StrategyType.BidAsk,
+    ]) {
+      for (const favorXIfImbalance of [false, true]) {
+        for (const favorXInActiveBin of [false, true]) {
+          it(`stays within the amounts for position widths 1 to 8, strategy ${StrategyType[strategyType]}, favorXIfImbalance ${favorXIfImbalance}, favorXInActiveBin ${favorXInActiveBin}`, () => {
+            for (let width = 1; width <= 8; width++) {
+              for (const [amountX, amountY] of [
+                [1_000_000n, 0n],
+                [0n, 1_000_000n],
+                [1_000_000n, 1_000_000n],
+              ]) {
+                const { deposits } = new BalancedStrategyBuilder(
+                  activeId,
+                  binStep,
+                  {
+                    lowerBinId: 0,
+                    upperBinId: width - 1,
+                    totalXAmount: "0",
+                    totalYAmount: "0",
+                    feeX: 0n,
+                    feeY: 0n,
+                  } as unknown as PositionData,
+                  amountX,
+                  amountY,
+                  0,
+                  0,
+                  strategyType,
+                  favorXIfImbalance,
+                  favorXInActiveBin
+                ).buildRebalanceStrategyParameters();
+
+                const { minDeltaId, maxDeltaId, x0, y0, deltaX, deltaY } =
+                  deposits[0];
+                const amountInBins = toAmountIntoBins(
+                  activeId,
+                  minDeltaId,
+                  maxDeltaId,
+                  deltaX,
+                  deltaY,
+                  x0,
+                  y0,
+                  binStep,
+                  favorXInActiveBin
+                );
+                const totalX = amountInBins.reduce((a, b) => a + b.amountX, 0n);
+                const totalY = amountInBins.reduce((a, b) => a + b.amountY, 0n);
+                expect(totalX <= amountX).toBeTruthy();
+                expect(totalY <= amountY).toBeTruthy();
+              }
+            }
+          });
+        }
+      }
+    }
   });
 
   describe("Balanced ask side suggestion", () => {
+    for (const strategyType of [
+      StrategyType.Spot,
+      StrategyType.Curve,
+      StrategyType.BidAsk,
+    ]) {
+      for (const [favorXInActiveBin, minDeltaId, maxDeltaId] of [
+        [false, -5, 0],
+        [true, -5, -1],
+      ] as const) {
+        it(`returns zero for a range without an ask bin, strategy ${StrategyType[strategyType]}, favorXInActiveBin ${favorXInActiveBin}, delta ids ${minDeltaId} to ${maxDeltaId}`, () => {
+          expect(
+            getLiquidityStrategyParameterBuilder(
+              strategyType
+            ).suggestBalancedXParametersFromY(
+              activeId,
+              binStep,
+              favorXInActiveBin,
+              minDeltaId,
+              maxDeltaId,
+              1_000_000n
+            )
+          ).toEqual({ base: 0n, delta: 0n, amountX: 0n });
+        });
+      }
+    }
+
     for (const strategyType of [
       StrategyType.Spot,
       StrategyType.Curve,

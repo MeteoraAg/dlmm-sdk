@@ -260,6 +260,10 @@ export class BidAskStrategyParameterBuilder implements LiquidityStrategyParamete
     const askStartDeltaId = Math.max(minDeltaId, favorXInActiveBin ? 0 : 1);
     const askBinCount = maxDeltaId - askStartDeltaId + 1;
 
+    if (askBinCount <= 0) {
+      return { base: 0n, delta: 0n, amountX: 0n };
+    }
+
     const deltaX = amountY / BigInt((askBinCount * (askBinCount + 1)) / 2);
 
     const x0 = BigInt(1 - askStartDeltaId) * deltaX;
