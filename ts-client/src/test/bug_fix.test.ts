@@ -36,7 +36,12 @@ import {
   wrapPosition,
 } from "../dlmm/helpers";
 import { pow } from "../dlmm/helpers/u64xu64_math";
-import { ActivationType, ResizeSide, StrategyType } from "../dlmm/types";
+import {
+  ActivationType,
+  type BinLiquidity,
+  ResizeSide,
+  StrategyType,
+} from "../dlmm/types";
 import {
   decodeBinArray,
   fetchLbPair,
@@ -673,7 +678,7 @@ describe("Bug fixes", () => {
       if (!account.exists) throw new Error("bin array missing");
       const binArray = decodeBinArray(account).data;
 
-      const bins = await (dlmm as any).getBins(
+      const bins: BinLiquidity[] = await (dlmm as any).getBins(
         dlmm.pubkey,
         0,
         10,
@@ -682,7 +687,7 @@ describe("Bug fixes", () => {
         undefined,
         binArray,
       );
-      expect(bins.some((bin: any) => bin.xAmount !== "0")).toBe(true);
+      expect(bins.some((bin) => bin.xAmount !== 0n)).toBe(true);
 
       const missing = await (dlmm as any).binArraysToBeCreate(-1n, 1n);
       const expected = await Promise.all(
