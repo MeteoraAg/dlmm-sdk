@@ -1,4 +1,5 @@
 import {
+  assertAccountExists,
   fetchEncodedAccount,
   generateKeyPairSigner,
   lamports,
@@ -32,6 +33,7 @@ import {
   getBinArrayLowerUpperBinId,
   getPriceOfBinByBinId,
   getQPriceFromId,
+  getTokenDecimals,
   toAmountsBothSideByStrategy,
   wrapPosition,
 } from "../dlmm/helpers";
@@ -1320,5 +1322,51 @@ describe("Bug fixes", () => {
     const { positions } = await dlmm.getLbPairLockInfo();
     expect(positions.map((p) => p.positionAddress)).toEqual([position.address]);
     expect(BigInt(positions[0].tokenXAmount) > 0n).toBe(true);
+  });
+
+  it("getTokenDecimals reads a mint and rejects an account that is not a mint", async () => {
+    const user = await createAndFundWallet(svm);
+    const splMint = await createMint(svm, LOCAL_ADMIN_KEYPAIR, 6);
+    const token2022Mint = await createToken2022Mint(
+      svm,
+      LOCAL_ADMIN_KEYPAIR,
+      [
+        {
+          type: "TransferFeeConfig",
+          transferFeeBasisPoints: 100,
+          maximumFee: 10n ** 18n,
+        },
+      ],
+      9,
+    );
+    expect(await getTokenDecimals(rpc, splMint)).toBe(6);
+    expect(await getTokenDecimals(rpc, token2022Mint)).toBe(9);
+
+    for (const [mint, tokenProgram] of [
+      [splMint, TOKEN_PROGRAM_ADDRESS],
+      [token2022Mint, TOKEN_2022_PROGRAM_ADDRESS],
+    ]) {
+      const tokenAccount = await getOrCreateAssociatedTokenAccount(
+        svm,
+        user,
+        mint,
+        user.address,
+        tokenProgram,
+      );
+      await expect(getTokenDecimals(rpc, tokenAccount)).rejects.toThrow(
+        "is not a token mint",
+      );
+    }
+    const splMintAccount = svm.getAccount(splMint);
+    assertAccountExists(splMintAccount);
+    const foreignMint = (await generateKeyPairSigner()).address;
+    svm.setAccount({
+      ...splMintAccount,
+      address: foreignMint,
+      programAddress: LBCLMM_PROGRAM_IDS["localhost"],
+    });
+    await expect(getTokenDecimals(rpc, foreignMint)).rejects.toThrow(
+      "is not a token mint",
+    );
   });
 });

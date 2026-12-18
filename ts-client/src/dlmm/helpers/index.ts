@@ -21,7 +21,10 @@ import {
   getCreateAssociatedTokenIdempotentInstruction,
   getMintDecoder,
   getMintSize,
+  getMultisigSize,
   getSyncNativeInstructionDataEncoder,
+  getTokenSize,
+  TOKEN_2022_PROGRAM_ADDRESS,
   TOKEN_PROGRAM_ADDRESS,
 } from "@solana-program/token-2022";
 import { DLMM } from "..";
@@ -140,9 +143,35 @@ export async function chunkedFetchMultipleBinArrayBitmapExtensionAccount(
   return accounts;
 }
 
-export async function getTokenDecimals(rpc: DlmmRpc, mint: Address) {
+const ACCOUNT_TYPE_MINT = 1;
+
+// A mint is the base layout alone or, with Token 2022 extensions, the base
+// layout padded to the size of a token account, then the account type.
+function isMint(account: EncodedAccount): boolean {
+  const { data, programAddress } = account;
+  if (
+    programAddress !== TOKEN_PROGRAM_ADDRESS &&
+    programAddress !== TOKEN_2022_PROGRAM_ADDRESS
+  ) {
+    return false;
+  }
+  return (
+    data.length === getMintSize() ||
+    (data.length > getTokenSize() &&
+      data.length !== getMultisigSize() &&
+      data[getTokenSize()] === ACCOUNT_TYPE_MINT)
+  );
+}
+
+export async function getTokenDecimals(
+  rpc: DlmmRpc,
+  mint: Address,
+): Promise<number> {
   const account = await fetchEncodedAccount(rpc, mint);
   assertAccountExists(account);
+  if (!isMint(account)) {
+    throw new Error(`Account ${mint} is not a token mint`);
+  }
   const token = getMintDecoder().decode(
     account.data.subarray(0, getMintSize()),
   );
