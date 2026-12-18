@@ -52,6 +52,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `rebalancePosition`, `addLiquidityByStrategyChunkable` and `placeLimitOrder` with `relativeBin` also pass the bin arrays the active bin can move to within `maxActiveBinSlippage`, when they exist. This includes the bin arrays that a remove range with an open end can reach. The program rejected the transaction when the active bin moved into another bin array before.
 - `simulateRebalancePosition` keeps the open end of a withdraw range, a `minBinId` or `maxBinId` of `null`, so the program resolves it with the active bin when the rebalance runs. It replaced the open end with the active bin at simulation before.
 - `suggestBalancedXParametersFromY` of the Spot, Curve and BidAsk builders counts the ask bins from the bin above the active bin when token X does not take the active bin, so the token X side is worth the token Y amount. Curve and BidAsk counted from the active bin before, and Curve returned twice the amount for a single ask bin.
+- The Curve strategy puts all of token X into the bin when its ask side is a single bin above the active bin. It threw a division by zero before, for example in `simulateRebalancePositionWithBalancedStrategy` on a position of 3 or 4 bins.
 - `getAutoFillAmountByRebalancedPosition` returns 0 when the side to fill has no bin in the position. It threw when the active bin was the first bin of the position before.
 - `swapQuoteExactOut` counts a bin when the bin takes input, and adds the rounding of the exact amount out to the protocol fee only when the fee is not on the input, as the program does.
 - `syncWithMarketPrice` passes the bin arrays that hold the active bin and the target bin, and the bitmap extension when either is outside the default bitmap. It could pass a bin array that does not exist or leave out the extension before, and the program rejected the instruction.
@@ -93,6 +94,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `getMaxPriceInBinArrays` returns a `Promise<string | null>`.
 - The `RebalancePosition` constructor takes the pair address and the program address after `currentTimestamp`. `RebalancePosition.create` passes them.
 - `simulateRebalancePosition` throws for a withdraw range with both `minBinId` and `maxBinId` `null`, which the program rejects. It withdrew from the active bin before.
+- `DLMMError` takes the transaction message as a second argument with the error of a failed transaction, and names the error only when the instruction that failed is a DLMM instruction. `new DLMMError(code)` is unchanged.
 - `canSyncWithMarketPrice` is async and returns a `Promise<boolean>`.
 - `syncWithMarketPrice` no longer throws when there is liquidity between the active bin and the market price bin. The program rejects the instruction instead.
 - The `DLMM` constructor takes `(pubkey, rpc, programAddress, ...)` in place of `(pubkey, program, ...)`. `Opt.programId` is renamed `programAddress`.
