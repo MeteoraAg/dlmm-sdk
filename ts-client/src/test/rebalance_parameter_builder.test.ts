@@ -164,6 +164,40 @@ describe("Rebalance liquidity parameter builder", () => {
       expect(build(owner, owner)).toBe(true);
       expect(build(other, owner)).toBe(false);
     });
+
+    it("budgets the fees only when it claims them", () => {
+      const defaultAddress = "11111111111111111111111111111111";
+      const owner = "So11111111111111111111111111111111111111112";
+      const other = "SysvarC1ock11111111111111111111111111111111";
+      const build = (feeOwner: string, fee: bigint) =>
+        new BalancedStrategyBuilder(
+          activeId,
+          binStep,
+          {
+            lowerBinId: 0,
+            upperBinId: 69,
+            totalXAmount: "1000000",
+            totalYAmount: "1000000",
+            feeX: fee,
+            feeY: fee,
+            feeOwner,
+            owner,
+          } as unknown as PositionData,
+          0n,
+          0n,
+          0,
+          0,
+          StrategyType.Spot
+        ).buildRebalanceStrategyParameters();
+
+      expect(build(other, 500_000n).deposits).toEqual(
+        build(other, 0n).deposits
+      );
+      const claimed = build(owner, 500_000n).deposits[0];
+      const unclaimed = build(owner, 0n).deposits[0];
+      expect(claimed.x0 > unclaimed.x0).toBe(true);
+      expect(claimed.y0 > unclaimed.y0).toBe(true);
+    });
   });
 
   describe("Balanced ask side suggestion", () => {

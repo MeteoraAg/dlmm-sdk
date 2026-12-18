@@ -1079,40 +1079,33 @@ function validateAndSortRebalanceWithdraw(
   withdraws: RebalanceWithWithdraw[],
   activeId: number,
 ) {
-  const filledWithdraws: RebalanceWithWithdraw[] = [];
+  const minOf = (withdraw: RebalanceWithWithdraw) =>
+    withdraw.minBinId ?? activeId;
+  const maxOf = (withdraw: RebalanceWithWithdraw) =>
+    withdraw.maxBinId ?? activeId;
 
-  for (const { minBinId, maxBinId, bps } of withdraws) {
-    if (bps < 0 || bps > BASIS_POINT_MAX) {
+  for (const withdraw of withdraws) {
+    if (withdraw.bps < 0 || withdraw.bps > BASIS_POINT_MAX) {
       throw "Invalid bps";
     }
 
-    const filledMinBinId = minBinId ?? activeId;
-    const filledMaxBinId = maxBinId ?? activeId;
-
-    if (filledMinBinId > filledMaxBinId) {
+    if (
+      (withdraw.minBinId == null && withdraw.maxBinId == null) ||
+      minOf(withdraw) > maxOf(withdraw)
+    ) {
       throw "Invalid minBinId or maxBinId";
     }
-
-    filledWithdraws.push({
-      minBinId: filledMinBinId,
-      maxBinId: filledMaxBinId,
-      bps,
-    });
   }
 
-  filledWithdraws.sort((a, b) => {
-    return a.minBinId - b.minBinId;
-  });
+  const sortedWithdraws = [...withdraws].sort((a, b) => minOf(a) - minOf(b));
 
-  for (let i = 1; i < filledWithdraws.length; i++) {
-    const prev = filledWithdraws[i - 1];
-    const curr = filledWithdraws[i];
-    if (curr.minBinId <= prev.maxBinId) {
+  for (let i = 1; i < sortedWithdraws.length; i++) {
+    if (minOf(sortedWithdraws[i]) <= maxOf(sortedWithdraws[i - 1])) {
       throw "Overlap withdraw bin range";
     }
   }
 
-  return filledWithdraws;
+  return sortedWithdraws;
 }
 
 interface RebalancePositionBinData {

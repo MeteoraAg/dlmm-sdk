@@ -1613,6 +1613,73 @@ describe("Rebalance", () => {
     await sendTransaction(svm, rebalancePositionInstruction, adminKeypair);
   });
 
+  it("Rebalance resolves an open withdraw bound with the active bin when it runs", async () => {
+    const dlmm = await createPool(NATIVE_MINT, USDC, 30);
+    const activeId = dlmm.lbPair.activeId;
+    const position = await createPositionWithSpot(
+      dlmm,
+      activeId - 20,
+      activeId + 20,
+      10_000_000_000n,
+    );
+    const { positionData } = await dlmm.getPosition(position);
+    const simulation = await dlmm.simulateRebalancePosition(
+      position,
+      positionData,
+      true,
+      true,
+      [],
+      [
+        {
+          minBinId: null,
+          maxBinId: activeId + 10,
+          bps: BASIS_POINT_MAX,
+        },
+      ],
+    );
+    expect(simulation.simulationResult.withdrawParams[0].minBinId).toBeNull();
+
+    await swap(svm, false, 1_500_000_000n, dlmm, adminKeypair);
+    await dlmm.refetchStates();
+    const movedActiveId = dlmm.lbPair.activeId;
+    expect(movedActiveId).toBeGreaterThan(activeId);
+
+    const { rebalancePositionInstruction } = await dlmm.rebalancePosition(
+      simulation,
+      10,
+      adminKeypair,
+    );
+    await sendTransaction(svm, rebalancePositionInstruction, adminKeypair);
+
+    const after = await dlmm.getPosition(position);
+    for (const bin of after.positionData.positionBinData) {
+      const emptied = bin.binId >= movedActiveId && bin.binId <= activeId + 10;
+      expect(bin.positionLiquidity === "0").toBe(emptied);
+    }
+  });
+
+  it("Rebalance rejects a withdraw with both bounds open", async () => {
+    const dlmm = await createPool(NATIVE_MINT, USDC, 30);
+    const activeId = dlmm.lbPair.activeId;
+    const position = await createPositionWithSpot(
+      dlmm,
+      activeId - 20,
+      activeId + 20,
+      10_000_000_000n,
+    );
+    const { positionData } = await dlmm.getPosition(position);
+    await expect(
+      dlmm.simulateRebalancePosition(
+        position,
+        positionData,
+        true,
+        true,
+        [],
+        [{ minBinId: null, maxBinId: null, bps: BASIS_POINT_MAX }],
+      ),
+    ).rejects.toBe("Invalid minBinId or maxBinId");
+  });
+
   it("Rebalance passes the existing bin arrays that a remove with open ends can reach", async () => {
     const dlmm = await createPool(NATIVE_MINT, USDC, 30);
     const activeId = dlmm.lbPair.activeId;
@@ -1634,9 +1701,8 @@ describe("Rebalance", () => {
       true,
       true,
       [],
-      [{ minBinId: activeId, maxBinId: activeId, bps: BASIS_POINT_MAX }],
+      [{ minBinId: activeId, maxBinId: null, bps: BASIS_POINT_MAX }],
     );
-    simulation.simulationResult.withdrawParams[0].maxBinId = null;
 
     const { rebalancePositionInstruction } = await dlmm.rebalancePosition(
       simulation,

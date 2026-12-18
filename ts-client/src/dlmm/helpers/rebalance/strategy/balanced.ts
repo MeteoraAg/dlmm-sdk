@@ -37,8 +37,14 @@ export class BalancedStrategyBuilder implements RebalanceStrategyBuilder {
     let totalXAmountOut = BigInt(this.positionData.totalXAmount);
     let totalYAmountOut = BigInt(this.positionData.totalYAmount);
 
-    totalXAmountOut = totalXAmountOut + BigInt(this.positionData.feeX);
-    totalYAmountOut = totalYAmountOut + BigInt(this.positionData.feeY);
+    const shouldClaimFee =
+      this.positionData.feeOwner === DEFAULT_ADDRESS ||
+      this.positionData.feeOwner === this.positionData.owner;
+
+    if (shouldClaimFee) {
+      totalXAmountOut = totalXAmountOut + BigInt(this.positionData.feeX);
+      totalYAmountOut = totalYAmountOut + BigInt(this.positionData.feeY);
+    }
 
     const redepositAmountX =
       (totalXAmountOut * BigInt(MAX_BPS - xWithdrawBps)) / BigInt(MAX_BPS);
@@ -95,9 +101,7 @@ export class BalancedStrategyBuilder implements RebalanceStrategyBuilder {
     };
 
     return {
-      shouldClaimFee:
-        this.positionData.feeOwner === DEFAULT_ADDRESS ||
-        this.positionData.feeOwner === this.positionData.owner,
+      shouldClaimFee,
       shouldClaimReward: true,
       deposits: [depositParam],
       withdraws: [withdrawParam],
