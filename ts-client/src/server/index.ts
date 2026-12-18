@@ -60,6 +60,38 @@ function tokenReserveJson(tokenReserve: TokenReserve) {
   return { ...tokenReserve, amount: tokenReserve.amount.toString() };
 }
 
+function binArrayJson(binArray: BinArrayAccount, supportLimitOrder: boolean) {
+  return {
+    publicKey: binArray.publicKey,
+    account: {
+      ...binArray.account,
+      index: binArray.account.index.toString(16),
+      bins: binArray.account.bins.map((bin) => ({
+        amountX: bin.amountX.toString(16),
+        amountY: bin.amountY.toString(16),
+        feeAmountXPerTokenStored: bin.feeAmountXPerTokenStored.toString(16),
+        feeAmountYPerTokenStored: bin.feeAmountYPerTokenStored.toString(16),
+        liquiditySupply: bin.liquiditySupply.toString(16),
+        price: bin.price.toString(16),
+        fulfilledOrderAmountX: bin.fulfilledOrderAmountX.toString(16),
+        fulfilledOrderAmountY: bin.fulfilledOrderAmountY.toString(16),
+        limitOrderFeeAskSide: bin.limitOrderFeeAskSide.toString(16),
+        limitOrderFeeBidSide: bin.limitOrderFeeBidSide.toString(16),
+        openOrderAmount: bin.openOrderAmount.toString(16),
+        totalProcessingOrderAmount: bin.totalProcessingOrderAmount.toString(16),
+        processedOrderRemainingAmount:
+          bin.processedOrderRemainingAmount.toString(16),
+        orderAge: bin.orderAge,
+        limitOrderAskSide: bin.limitOrderAskSide,
+        rewardPerTokenStored: (supportLimitOrder
+          ? [0n, 0n]
+          : decodeRewardPerTokenStored(bin)
+        ).map((r) => r.toString(16)),
+      })),
+    },
+  };
+}
+
 function safeStringify(obj: Record<string, any>): string {
   const seen = new WeakSet();
   return JSON.stringify(obj, (key, value) => {
@@ -401,36 +433,7 @@ app.post("/dlmm/get-bin-array-for-swap", async (req, res) => {
     const dlmm = await DLMM.create(req.connect, poolAddress);
     const supportLimitOrder = isSupportLimitOrder(dlmm.lbPair);
     const binArray = (await dlmm.getBinArrayForSwap(swapYtoX, count)).map(
-      (binArray) => ({
-        publicKey: binArray.publicKey,
-        account: {
-          ...binArray.account,
-          index: binArray.account.index.toString(16),
-          bins: binArray.account.bins.map((bin) => ({
-            amountX: bin.amountX.toString(16),
-            amountY: bin.amountY.toString(16),
-            feeAmountXPerTokenStored: bin.feeAmountXPerTokenStored.toString(16),
-            feeAmountYPerTokenStored: bin.feeAmountYPerTokenStored.toString(16),
-            liquiditySupply: bin.liquiditySupply.toString(16),
-            price: bin.price.toString(16),
-            fulfilledOrderAmountX: bin.fulfilledOrderAmountX.toString(16),
-            fulfilledOrderAmountY: bin.fulfilledOrderAmountY.toString(16),
-            limitOrderFeeAskSide: bin.limitOrderFeeAskSide.toString(16),
-            limitOrderFeeBidSide: bin.limitOrderFeeBidSide.toString(16),
-            openOrderAmount: bin.openOrderAmount.toString(16),
-            totalProcessingOrderAmount:
-              bin.totalProcessingOrderAmount.toString(16),
-            processedOrderRemainingAmount:
-              bin.processedOrderRemainingAmount.toString(16),
-            orderAge: bin.orderAge,
-            limitOrderAskSide: bin.limitOrderAskSide,
-            rewardPerTokenStored: (supportLimitOrder
-              ? [0n, 0n]
-              : decodeRewardPerTokenStored(bin)
-            ).map((r) => r.toString(16)),
-          })),
-        },
-      }),
+      (binArray) => binArrayJson(binArray, supportLimitOrder),
     );
 
     return res.status(200).send(safeStringify(binArray));
@@ -545,25 +548,9 @@ app.get("/dlmm/get-bin-arrays", async (req, res) => {
     const poolAddress = req.pool;
     const dlmm = await DLMM.create(req.connect, poolAddress);
     const supportLimitOrder = isSupportLimitOrder(dlmm.lbPair);
-    const binArray = (await dlmm.getBinArrays()).map((bin) => ({
-      publicKey: bin.publicKey,
-      account: {
-        ...bin.account,
-        index: bin.account.index.toString(16),
-        bins: bin.account.bins.map((b) => ({
-          amountX: b.amountX.toString(16),
-          amountY: b.amountY.toString(16),
-          feeAmountXPerTokenStored: b.feeAmountXPerTokenStored.toString(16),
-          feeAmountYPerTokenStored: b.feeAmountYPerTokenStored.toString(16),
-          liquiditySupply: b.liquiditySupply.toString(16),
-          price: b.price.toString(16),
-          rewardPerTokenStored: (supportLimitOrder
-            ? [0n, 0n]
-            : decodeRewardPerTokenStored(b)
-          ).map((r) => r.toString(16)),
-        })),
-      },
-    }));
+    const binArray = (await dlmm.getBinArrays()).map((binArray) =>
+      binArrayJson(binArray, supportLimitOrder),
+    );
     return res.status(200).send(safeStringify(binArray));
   } catch (error) {
     console.log(error);
