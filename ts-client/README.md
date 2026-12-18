@@ -394,6 +394,8 @@ try {
 
 The package also exports the client generated from the program IDL with [Codama](https://github.com/codama-idl/codama): `get<Name>Instruction` and `get<Name>InstructionAsync` build an instruction, `fetch<Name>` and `decode<Name>` read an account, and the program's error codes are exported with it. It covers every instruction, account and event of the program, including what `DLMM` does not wrap.
 
+The generated `fetch<Name>` and `decode<Name>` functions do not check the owner or the discriminator of the account. `<NAME>_DISCRIMINATOR` is exported for that check.
+
 ## Static functions
 
 | Function                            | Description                                                                        | Return                               |
