@@ -33,7 +33,7 @@ export async function getTokensMintFromPoolAddress(
     !poolAccount.exists ||
     !containsBytes(poolAccount.data, LB_PAIR_DISCRIMINATOR, 0)
   )
-    throw new Error("Pool account not found");
+    throw new Error(`Pool account not found at ${poolAddress}`);
 
   const { tokenXMint, tokenYMint } = decodeLbPair(poolAccount).data;
 
