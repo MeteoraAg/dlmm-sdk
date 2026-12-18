@@ -1884,10 +1884,7 @@ describe("SDK Test with Mainnet RPC", () => {
 
     const binArrays = await lbPair.getBinArrayForSwap(swapForY);
     expect(binArrays.length).toBeGreaterThan(1);
-    const indexOf = new Map(
-      binArrays.map((binArray) => [binArray.publicKey, binArray.account.index]),
-    );
-    const available = new Set(indexOf.values());
+    const fetched = binArrays.map((binArray) => binArray.publicKey);
 
     const base = lbPair.swapQuote(
       inAmount,
@@ -1906,22 +1903,8 @@ describe("SDK Test with Mainnet RPC", () => {
       3,
     );
 
-    const step = swapForY ? -1n : 1n;
-    let nextIndex = indexOf.get(base[base.length - 1])! + step;
-    let extra = 0;
-    while (extra < 3 && available.has(nextIndex)) {
-      extra++;
-      nextIndex += step;
-    }
-
-    expect(quote.binArraysPubkey.slice(0, base.length)).toEqual(base);
-    expect(quote.binArraysPubkey.length).toEqual(base.length + extra);
-
-    let lastIndex = indexOf.get(base[base.length - 1])!;
-    for (const pubkey of quote.binArraysPubkey.slice(base.length)) {
-      expect(indexOf.get(pubkey)).toEqual(lastIndex + step);
-      lastIndex += step;
-    }
+    expect(base).toEqual(fetched.slice(0, base.length));
+    expect(quote.binArraysPubkey).toEqual(fetched.slice(0, base.length + 3));
   };
 
   it("quote X -> Y with maxExtraBinArrays", async () => {
