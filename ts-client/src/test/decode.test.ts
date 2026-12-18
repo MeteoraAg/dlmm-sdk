@@ -1,5 +1,14 @@
-import { address, fetchEncodedAccount } from "@solana/kit";
+import {
+  address,
+  fetchEncodedAccount,
+  generateKeyPairSigner,
+} from "@solana/kit";
 import { ClockLayout } from "../dlmm/types";
+import {
+  getGoToABinInstruction,
+  LB_CLMM_PROGRAM_ADDRESS,
+  parseGoToABinInstruction,
+} from "../generated";
 import { createSvmRpc, initializeSVM } from "./helpers";
 
 const SYSVAR_CLOCK_ADDRESS = address(
@@ -25,5 +34,29 @@ describe("Decode", () => {
 
     expect(clock.slot).toBeGreaterThan(0n);
     expect(secondDiff).toBeLessThan(30);
+  });
+
+  test.each([
+    ["the default program address", LB_CLMM_PROGRAM_ADDRESS],
+    ["another program address", SYSVAR_CLOCK_ADDRESS],
+  ])("Parse an absent optional account with %s", async (_, programAddress) => {
+    const [lbPair, fromBinArray, eventAuthority] = (
+      await Promise.all(Array.from({ length: 3 }, generateKeyPairSigner))
+    ).map((signer) => signer.address);
+    const { accounts } = parseGoToABinInstruction(
+      getGoToABinInstruction(
+        {
+          lbPair,
+          fromBinArray,
+          eventAuthority,
+          program: programAddress,
+          binId: 0,
+        },
+        { programAddress },
+      ),
+    );
+
+    expect(accounts.fromBinArray?.address).toBe(fromBinArray);
+    expect(accounts.toBinArray).toBeUndefined();
   });
 });

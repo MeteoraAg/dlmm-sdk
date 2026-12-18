@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
   extractPdasVisitor,
@@ -51,3 +51,18 @@ await codama.accept(
     syncPackageJson: false,
   }),
 );
+
+// Builders leave the configured program address in place of an absent optional
+// account, so parsers must look for that one.
+const instructionsFolder = `${root}src/generated/instructions`;
+for (const name of readdirSync(instructionsFolder)) {
+  const file = `${instructionsFolder}/${name}`;
+  const source = readFileSync(file, "utf8");
+  writeFileSync(
+    file,
+    source.replace(
+      "accountMeta.address === LB_CLMM_PROGRAM_ADDRESS",
+      "accountMeta.address === instruction.programAddress",
+    ),
+  );
+}
