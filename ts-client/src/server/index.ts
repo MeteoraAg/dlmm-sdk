@@ -9,7 +9,12 @@ import {
 import express from "express";
 import { DLMM } from "../dlmm";
 import { BinArrayAccount, LbPosition, TokenReserve } from "../dlmm/types";
-import { convertToPosition, convertToTransaction, fromHex } from "./utils";
+import {
+  convertToPosition,
+  convertToTransaction,
+  fromHex,
+  toU64,
+} from "./utils";
 import {
   CollectFeeMode,
   ConcreteFunctionType,
@@ -185,8 +190,8 @@ app.post(
       const hasAlphaVault = Boolean(req.body.hasAlphaVault);
       const creatorKey = address(req.body.creatorKey);
       const activationPoint =
-        req.body.activationPoint !== null
-          ? BigInt(req.body.activationPoint)
+        req.body.activationPoint != null
+          ? toU64(req.body.activationPoint)
           : undefined;
       const creatorOnOffControl = Boolean(req.body.creatorOnOffControl);
       const concreteFunctionType = req.body.concreteFunctionType
@@ -270,8 +275,8 @@ app.post(
     try {
       const positionPublicKey = req.body.positionPubKey;
       const userPublicKey = req.body.userPublicKey;
-      const totalXAmount = BigInt(req.body.totalXAmount);
-      const totalYAmount = BigInt(req.body.totalYAmount);
+      const totalXAmount = toU64(req.body.totalXAmount);
+      const totalYAmount = toU64(req.body.totalYAmount);
       const maxBinId = req.body.maxBinId;
       const minBinId = req.body.minBinId;
       const strategyType = parseInt(req.body.strategyType);
@@ -310,8 +315,8 @@ app.post("/dlmm/add-liquidity-by-strategy", async (req, res) => {
   try {
     const positionPublicKey = req.body.positionPubKey;
     const userPublicKey = req.body.userPublicKey;
-    const totalXAmount = BigInt(req.body.totalXAmount);
-    const totalYAmount = BigInt(req.body.totalYAmount);
+    const totalXAmount = toU64(req.body.totalXAmount);
+    const totalYAmount = toU64(req.body.totalYAmount);
     const maxBinId = req.body.maxBinId;
     const minBinId = req.body.minBinId;
     const strategyType = parseInt(req.body.strategyType);
@@ -446,7 +451,7 @@ app.post("/dlmm/get-bin-array-for-swap", async (req, res) => {
 app.post("/dlmm/swap-quote", async (req, res) => {
   try {
     const swapYtoX = req.body.swapYToX;
-    const swapAmount = BigInt(req.body.amount);
+    const swapAmount = toU64(req.body.amount);
     const allowedSlippage = Number(req.body.allowedSlippage);
     const binArrays: BinArrayAccount[] = req.body.binArrays.map((bin) => ({
       publicKey: address(bin["publicKey"]),
@@ -499,8 +504,8 @@ app.post("/dlmm/swap", async (req, res) => {
   try {
     const inToken = address(req.body.inToken);
     const outToken = address(req.body.outToken);
-    const inAmount = BigInt(req.body.inAmount);
-    const minOutAmount = BigInt(req.body.minOutAmount);
+    const inAmount = toU64(req.body.inAmount);
+    const minOutAmount = toU64(req.body.minOutAmount);
     const lbPair = address(req.body.lbPair);
     const user = address(req.body.userPublicKey);
     const binArraysPubkey = req.body.binArrays.map((bin: string) =>

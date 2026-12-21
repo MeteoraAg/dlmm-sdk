@@ -30,6 +30,13 @@ export const fromHex = (hex: string) =>
 const toBigInt = (value: string | number) =>
   typeof value === "string" ? fromHex(value) : BigInt(value);
 
+export const toU64 = (value: string | number): bigint => {
+  if (typeof value === "number" && !Number.isSafeInteger(value)) {
+    throw new Error(`${value} is not a safe integer: send it as a string`);
+  }
+  return BigInt(value);
+};
+
 export const convertToPosition = (rawPosition: any): LbPosition => {
   return {
     ...rawPosition,
