@@ -39,6 +39,7 @@ import {
 } from "../binArray";
 import { deriveBinArray } from "../derive";
 import { getTotalFee } from "../fee";
+import { chunkedGetMultipleAccountInfos } from "..";
 import { getQPriceBaseFactor, getQPriceFromId } from "../math";
 import { pow } from "../u64xu64_math";
 import { getPriceOfBinByBinId } from "../weight";
@@ -692,12 +693,9 @@ export class RebalancePosition {
     const covered = new Set(
       this.rebalancePositionBinData.map((binData) => binData.binId),
     );
+    const [newMinBinId, newMaxBinId] = this._resizedBinRange(addBinRange);
     const binIds: number[] = [];
-    for (
-      let binId = Math.min(this.lowerBinId, addBinRange[0]);
-      binId <= Math.max(this.upperBinId, addBinRange[1]);
-      binId++
-    ) {
+    for (let binId = newMinBinId; binId <= newMaxBinId; binId++) {
       if (!covered.has(binId) && binId !== this.lbPair.activeId) {
         binIds.push(binId);
       }
@@ -714,7 +712,10 @@ export class RebalancePosition {
           )[0],
       ),
     );
-    const accounts = await fetchEncodedAccounts(rpc, binArrayAddresses);
+    const accounts = await chunkedGetMultipleAccountInfos(
+      rpc,
+      binArrayAddresses,
+    );
     const binArrays = new Map(
       accounts.map((account, i) => [
         binArrayIndexes[i],
@@ -734,6 +735,23 @@ export class RebalancePosition {
     return bins;
   }
 
+  _resizedBinRange(addBinRange: [number, number] | null): [number, number] {
+    const [minBinId, maxBinId] = findMinMaxBinIdWithLiquidity(
+      this.rebalancePositionBinData,
+    );
+
+    if (minBinId == null || maxBinId == null) {
+      return addBinRange ?? [this.lowerBinId, this.lowerBinId];
+    }
+    if (addBinRange) {
+      return [
+        Math.min(minBinId, addBinRange[0]),
+        Math.max(maxBinId, addBinRange[1]),
+      ];
+    }
+    return [minBinId, maxBinId];
+  }
+
   _simulateResize(
     addBinRange: [number, number] | null,
     binStep: number,
@@ -744,25 +762,7 @@ export class RebalancePosition {
     const tokenXMultiplier = new Decimal(10 ** tokenXDecimal);
     const tokenYMultiplier = new Decimal(10 ** tokenYDecimal);
 
-    const [minBinId, maxBinId] = findMinMaxBinIdWithLiquidity(
-      this.rebalancePositionBinData,
-    );
-
-    let newMinBinId: number;
-    let newMaxBinId: number;
-
-    if (minBinId == null || maxBinId == null) {
-      [newMinBinId, newMaxBinId] = addBinRange ?? [
-        this.lowerBinId,
-        this.lowerBinId,
-      ];
-    } else if (addBinRange) {
-      newMinBinId = Math.min(minBinId, addBinRange[0]);
-      newMaxBinId = Math.max(maxBinId, addBinRange[1]);
-    } else {
-      newMinBinId = minBinId;
-      newMaxBinId = maxBinId;
-    }
+    const [newMinBinId, newMaxBinId] = this._resizedBinRange(addBinRange);
 
     const existingBinData = new Map(
       this.rebalancePositionBinData.map((binData) => [binData.binId, binData]),

@@ -1683,6 +1683,52 @@ describe("Rebalance", () => {
     expect(getAccountOwner(binArray)).toBe(programId);
   });
 
+  it("Simulate a rebalance that withdraws everything and deposits more than 100 bin arrays away", async () => {
+    const dlmm = await createPool(NATIVE_MINT, USDC, 30);
+    const activeId = dlmm.lbPair.activeId;
+    const position = await createPositionWithSpot(
+      dlmm,
+      activeId - 10,
+      activeId + 10,
+      1_000_000n,
+    );
+    const { positionData } = await dlmm.getPosition(position);
+    const minDeltaId = 8000;
+    const maxDeltaId = 8010;
+    const deposit = {
+      ...buildLiquidityStrategyParameters(
+        1_000_000n,
+        0n,
+        minDeltaId,
+        maxDeltaId,
+        dlmm.lbPair.binStep,
+        false,
+        activeId,
+        getLiquidityStrategyParameterBuilder(StrategyType.Spot),
+      ),
+      minDeltaId,
+      maxDeltaId,
+      favorXInActiveBin: false,
+    };
+
+    const { rebalancePosition } = await dlmm.simulateRebalancePosition(
+      position,
+      positionData,
+      true,
+      true,
+      [deposit],
+      [
+        {
+          minBinId: positionData.lowerBinId,
+          maxBinId: positionData.upperBinId,
+          bps: BASIS_POINT_MAX,
+        },
+      ],
+    );
+    expect(rebalancePosition.lowerBinId).toBe(activeId + minDeltaId);
+    expect(rebalancePosition.upperBinId).toBe(activeId + maxDeltaId);
+  });
+
   it("Rebalance wraps enough SOL when the active bin falls and the max deposit is unbounded", async () => {
     const dlmm = await createPool(NATIVE_MINT, USDC, 30);
     const activeId = dlmm.lbPair.activeId;
