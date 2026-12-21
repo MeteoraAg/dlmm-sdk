@@ -6,7 +6,10 @@ import {
   type KeyPairSigner,
 } from "@solana/kit";
 import { assertAccountExists } from "@solana/kit";
-import { SYSTEM_PROGRAM_ADDRESS } from "@solana-program/system";
+import {
+  getTransferSolInstructionDataDecoder,
+  SYSTEM_PROGRAM_ADDRESS,
+} from "@solana-program/system";
 import {
   findAssociatedTokenPda,
   TOKEN_2022_PROGRAM_ADDRESS,
@@ -1674,6 +1677,86 @@ describe("Rebalance", () => {
       await sendTransaction(svm, [ix], adminKeypair);
     }
     await sendTransaction(svm, rebalancePositionInstruction, adminKeypair);
+  });
+
+  it("Rebalance wraps only the SOL the withdrawal does not cover when the max deposit is unbounded", async () => {
+    const dlmm = await createPool(NATIVE_MINT, USDC, 30);
+    const activeId = dlmm.lbPair.activeId;
+    const position = await createPositionWithSpot(
+      dlmm,
+      activeId - 20,
+      activeId + 20,
+      10_000_000_000n,
+    );
+    const { positionData } = await dlmm.getPosition(position);
+    const spot = getLiquidityStrategyParameterBuilder(StrategyType.Spot);
+    const deposit = {
+      ...buildLiquidityStrategyParameters(
+        12_000_000_000n,
+        0n,
+        1,
+        10,
+        dlmm.lbPair.binStep,
+        false,
+        activeId,
+        spot,
+      ),
+      minDeltaId: 1,
+      maxDeltaId: 10,
+      favorXInActiveBin: false,
+    };
+    const simulation = await dlmm.simulateRebalancePosition(
+      position,
+      positionData,
+      true,
+      true,
+      [deposit],
+      [
+        {
+          minBinId: activeId + 1,
+          maxBinId: activeId + 20,
+          bps: BASIS_POINT_MAX,
+        },
+      ],
+    );
+    const { actualAmountXDeposited, amountXDeposited } =
+      simulation.simulationResult;
+    expect(actualAmountXDeposited).toBeGreaterThan(0n);
+    expect(actualAmountXDeposited).toBeLessThan(amountXDeposited);
+
+    const wrappedAmount = async (maxActiveBinSlippage: number) => {
+      const built = await dlmm.rebalancePosition(
+        simulation,
+        maxActiveBinSlippage,
+        adminKeypair,
+      );
+      const transfer = built.rebalancePositionInstruction.find(
+        (ix) => ix.programAddress === SYSTEM_PROGRAM_ADDRESS,
+      )!;
+      return {
+        built,
+        amount: getTransferSolInstructionDataDecoder().decode(transfer.data!)
+          .amount,
+      };
+    };
+    expect((await wrappedAmount(0)).amount).toBe(actualAmountXDeposited);
+
+    const trader = await createAndFundWallet(svm);
+    await swap(svm, true, 1_500_000_000n, dlmm, trader);
+    await dlmm.refetchStates();
+    expect(dlmm.lbPair.activeId).toBeLessThan(activeId);
+
+    const { built, amount } = await wrappedAmount(10);
+    expect(amount).toBeGreaterThan(actualAmountXDeposited);
+    expect(amount).toBeLessThan(amountXDeposited);
+    for (const ix of built.initBinArrayInstructions) {
+      await sendTransaction(svm, [ix], adminKeypair);
+    }
+    await sendTransaction(
+      svm,
+      built.rebalancePositionInstruction,
+      adminKeypair,
+    );
   });
 
   it("Rebalance resolves an open withdraw bound with the active bin when it runs", async () => {

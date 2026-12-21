@@ -8118,6 +8118,9 @@ export class DLMM {
       simulationResult.actualAmountXDeposited > 0n &&
       !this.opt?.skipSolWrappingOperation
     ) {
+      const withdrawnAmountX =
+        simulationResult.amountXDeposited -
+        simulationResult.actualAmountXDeposited;
       const wrapSOLIx = wrapSOLInstruction(
         owner,
         userTokenX,
@@ -8137,7 +8140,7 @@ export class DLMM {
                   this.lbPair.binStep,
                   add.favorXInActiveId,
                 ).reduce((sum, bin) => sum + bin.amountX, total);
-              }, 0n),
+              }, 0n) - withdrawnAmountX,
               this.tokenX.mint,
               this.clock.epoch,
             ).amount
