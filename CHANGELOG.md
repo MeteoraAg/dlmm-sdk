@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The SDK is built on `@solana/kit`, which is a peer dependency.
 - The builders no longer add compute budget instructions. The caller sets the compute unit limit on the transaction message.
 - The account and parameter types are the generated ones, under the same names. `Option` fields of decoded accounts are Kit `Option` values.
+- `ProgramStrategyType` is the program's strategy type enum, a value as well as a type, for example `ProgramStrategyType.SpotOneSide` for `getAddLiquidityByStrategyOneSideInstruction`.
 
 ### Removed
 

@@ -149,7 +149,7 @@ export type {
 };
 
 export type ProgramStrategyParameter = GeneratedStrategyParameters;
-export type ProgramStrategyType = GeneratedStrategyType;
+export { GeneratedStrategyType as ProgramStrategyType };
 
 export type RemainingAccountInfo = RemainingAccountsInfo;
 export type RemainingAccountsInfoSlice = RemainingAccountsSlice;

@@ -6,6 +6,7 @@ import {
 import Decimal from "decimal.js";
 import { DLMM } from "../dlmm";
 import { DLMMError } from "../dlmm/error";
+import { ProgramStrategyType } from "../index";
 import { LB_CLMM_PROGRAM_ADDRESS } from "../generated/programs/lbClmm";
 import {
   getBinArraysRequiredByPositionRange2,
@@ -167,5 +168,14 @@ describe("DLMMError", () => {
     const error = new DLMMError(customError(6000, 0), message);
     expect(error.errorCode).toBe(0);
     expect(error.errorName).toBe("Something went wrong");
+  });
+});
+
+describe("ProgramStrategyType", () => {
+  test("names the one-sided strategies", () => {
+    expect(ProgramStrategyType.SpotOneSide).toBeDefined();
+    expect(ProgramStrategyType.SpotOneSide).not.toBe(
+      ProgramStrategyType.SpotBalanced,
+    );
   });
 });
