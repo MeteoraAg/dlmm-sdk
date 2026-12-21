@@ -396,6 +396,10 @@ The package also exports the client generated from the program IDL with [Codama]
 
 The generated `fetch<Name>` and `decode<Name>` functions do not check the owner or the discriminator of the account. `<NAME>_DISCRIMINATOR` is exported for that check.
 
+A `parse<Name>Instruction` function does not check the discriminator of the instruction. Identify the instruction first with `identifyLbClmmInstruction`, or call `parseLbClmmInstruction`, which does both.
+
+The builders take the accounts the IDL names. Remaining accounts, such as the bin arrays of a swap or of a liquidity change and the transfer hook accounts, are not part of an input: append them to the instruction's `accounts`. The `DLMM` methods add them. The plan and send functions of the `lbClmmProgram()` plugin use the instruction as built.
+
 ## Static functions
 
 | Function                            | Description                                                                        | Return                               |
