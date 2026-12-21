@@ -24,6 +24,11 @@ for (const instruction of idl.instructions) {
     if (account.optional) {
       delete account.pda;
     }
+    // A signer the program fixes to one address is passed by the caller: as a
+    // default address it would be added without its signature.
+    if (account.signer) {
+      delete account.address;
+    }
   }
 }
 

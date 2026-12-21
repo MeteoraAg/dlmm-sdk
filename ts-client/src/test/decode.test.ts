@@ -1,10 +1,12 @@
 import {
+  AccountRole,
   address,
   fetchEncodedAccount,
   generateKeyPairSigner,
 } from "@solana/kit";
 import { ClockLayout } from "../dlmm/types";
 import {
+  getClaimProtocolFee2Instruction,
   getGoToABinInstruction,
   LB_CLMM_PROGRAM_ADDRESS,
   parseGoToABinInstruction,
@@ -58,5 +60,27 @@ describe("Decode", () => {
 
     expect(accounts.fromBinArray?.address).toBe(fromBinArray);
     expect(accounts.toBinArray).toBeUndefined();
+  });
+
+  test("The signer of claim protocol fee 2 signs", async () => {
+    const [address1, address2] = (
+      await Promise.all(Array.from({ length: 2 }, generateKeyPairSigner))
+    ).map((signer) => signer.address);
+    const signer = await generateKeyPairSigner();
+    const instruction = getClaimProtocolFee2Instruction({
+      receiverTokenAccount: address1,
+      tokenXMint: address1,
+      tokenYMint: address1,
+      tokenXProgram: address2,
+      tokenYProgram: address2,
+      lbPair: address1,
+      reserveX: address1,
+      reserveY: address1,
+      signer,
+      maxAmount: 1n,
+      remainingAccountsInfo: { slices: [] },
+    });
+
+    expect(instruction.accounts.at(-1)?.role).toBe(AccountRole.READONLY_SIGNER);
   });
 });

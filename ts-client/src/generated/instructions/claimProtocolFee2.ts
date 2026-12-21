@@ -68,8 +68,7 @@ export type ClaimProtocolFee2Instruction<
   TAccountLbPair extends string | AccountMeta<string> = string,
   TAccountReserveX extends string | AccountMeta<string> = string,
   TAccountReserveY extends string | AccountMeta<string> = string,
-  TAccountSigner extends string | AccountMeta<string> =
-    "FkU5rQCWQM131skHCpcEbK8P1JrQGsBgqXe55w525SSF",
+  TAccountSigner extends string | AccountMeta<string> = string,
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
@@ -169,7 +168,7 @@ export type ClaimProtocolFee2Input<
   lbPair: TAccountLbPair;
   reserveX: TAccountReserveX;
   reserveY: TAccountReserveY;
-  signer?: TAccountSigner;
+  signer: TAccountSigner;
   maxAmount: ClaimProtocolFee2InstructionDataArgs["maxAmount"];
   remainingAccountsInfo: ClaimProtocolFee2InstructionDataArgs["remainingAccountsInfo"];
 };
@@ -287,11 +286,7 @@ export function getClaimProtocolFee2Instruction<
       isSigner: false,
       isWritable: true,
     },
-    signer: {
-      value: input.signer ?? null,
-      isSigner: "either",
-      isWritable: false,
-    },
+    signer: { value: input.signer ?? null, isSigner: true, isWritable: false },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -300,12 +295,6 @@ export function getClaimProtocolFee2Instruction<
 
   // Original args.
   const args = { ...input };
-
-  // Resolve default values.
-  if (!accounts.signer.value) {
-    accounts.signer.value =
-      "FkU5rQCWQM131skHCpcEbK8P1JrQGsBgqXe55w525SSF" as Address<"FkU5rQCWQM131skHCpcEbK8P1JrQGsBgqXe55w525SSF">;
-  }
 
   return Object.freeze({
     accounts: [
