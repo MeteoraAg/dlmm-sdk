@@ -804,6 +804,32 @@ describe("Rebalance liquidity parameter builder", () => {
       expect(balanced.delta).toBe(0n);
     });
 
+    for (const [minDeltaId, maxDeltaId, amountY] of [
+      [98, 100, 1n],
+      [1, 69, 1_000_000_000n],
+    ] as const) {
+      it(`balanced ask side does not quote more than the Y amount, delta ids ${minDeltaId} to ${maxDeltaId}, amount ${amountY}`, () => {
+        const { base, delta } = getLiquidityStrategyParameterBuilder(
+          StrategyType.Curve
+        ).suggestBalancedXParametersFromY(
+          activeId,
+          binStep,
+          false,
+          minDeltaId,
+          maxDeltaId,
+          amountY
+        );
+
+        let quote = 0n;
+        for (let m = minDeltaId; m <= maxDeltaId; m++) {
+          quote += base + delta * BigInt(m);
+        }
+        const askBinCount = BigInt(maxDeltaId - minDeltaId + 1);
+        expect(quote <= amountY).toBeTruthy();
+        expect(amountY - quote <= askBinCount * BigInt(maxDeltaId)).toBeTruthy();
+      });
+    }
+
     const builder = getLiquidityStrategyParameterBuilder(StrategyType.Curve);
 
     it("Bid side", () => {
@@ -906,7 +932,8 @@ describe("Rebalance liquidity parameter builder", () => {
         minDeltaId,
         maxDeltaId,
         favorXInActiveBin,
-        amountInBins,
+        // the last ask bin of the Curve is zero
+        amountInBins.slice(0, -1),
         amountX,
         amountY,
         50n

@@ -214,9 +214,9 @@ export class CurveStrategyParameterBuilder
     // Ask bins are m = s..M, n = M - s + 1, s = max(min_delta_id, favor_x ? 0 : 1)
     // Quote value of bin m = x0 + m * delta_x
     //
-    // set delta_x = -x0 / M so the last ask bin is zero
-    // Total quote = x0 * (n - n * (s + M) / (2 * M)) = x0 * n * (M - s) / (2 * M)
-    // x0 = total_amount_y * 2 * M / (n * (M - s))
+    // delta_x = -x0 / M so the last ask bin is zero
+    // Total quote = x0 * n * (M - s) / (2 * M) = -delta_x * n * (M - s) / 2
+    // delta_x = -(total_amount_y * 2) / (n * (M - s)), x0 = -delta_x * M
     // n = 1: x0 = total_amount_y, delta_x = 0
 
     const askStartDeltaId = Math.max(minDeltaId, favorXInActiveBin ? 0 : 1);
@@ -226,12 +226,12 @@ export class CurveStrategyParameterBuilder
       return { base: 0n, delta: 0n, amountX: 0n };
     }
 
-    const x0 =
+    const deltaX =
       askBinCount === 1
-        ? amountY
-        : (amountY * 2n * BigInt(maxDeltaId)) /
+        ? 0n
+        : -(amountY * 2n) /
           (BigInt(askBinCount) * BigInt(maxDeltaId - askStartDeltaId));
-    const deltaX = askBinCount === 1 ? 0n : -x0 / BigInt(maxDeltaId);
+    const x0 = askBinCount === 1 ? amountY : -deltaX * BigInt(maxDeltaId);
 
     const totalAmountX = toAmountIntoBins(
       activeId,
