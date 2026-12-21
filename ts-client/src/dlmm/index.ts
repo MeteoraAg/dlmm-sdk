@@ -3683,7 +3683,7 @@ export class DLMM {
    * @param {bigint} params.totalYAmount - The total amount of token Y to be added as liquidity.
    * @param {StrategyParameters} params.strategy - The strategy parameters for adding liquidity.
    * @param {TransactionSigner} params.user - The user adding liquidity.
-   * @param {number} params.slippage - The slippage percentage allowed for the transaction.
+   * @param {number} params.slippage - The slippage percentage allowed for the transaction. The existing bin arrays the active bin can reach within it are passed as well, which adds accounts to the transaction.
    *
    * @returns {Promise<{ instructions: Instruction[] }[]>} A promise that resolves to an array of instruction groups for adding liquidity.
    */
@@ -7884,7 +7884,7 @@ export class DLMM {
    * Rebalances a position and claim rewards if specified.
    *
    * @param rebalancePositionResponse The result of `simulateRebalancePosition`.
-   * @param maxActiveBinSlippage The maximum slippage allowed for active bin selection.
+   * @param maxActiveBinSlippage The maximum slippage allowed for active bin selection. The existing bin arrays within that many bins of the deposit and withdraw ranges are passed as well, which adds accounts to the transaction.
    * @param owner The owner of the position.
    * @param slippage The slippage tolerance percentage for rebalncing.
    *
@@ -8311,6 +8311,7 @@ export class DLMM {
   /**
    * Creates a limit-order instruction set for this LB pair.
    * When `relativeBin` is provided, the `bin.id` in `params.bins` will be treated as relative to the current active bin, which mean bin.id = bin.id + activeId. Otherwise, it will be absolute bin id.
+   * The existing bin arrays within `maxActiveBinSlippage` bins of the order's bins are passed as well, which adds accounts to the transaction.
    *
    *
    * @param params Input parameters for placing a limit order.
