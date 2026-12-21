@@ -1,17 +1,16 @@
-import { Connection, PublicKey } from "@solana/web3.js";
+import { address, createSolanaRpc, type Address } from "@solana/kit";
 import { DLMM } from "../dlmm";
-import BN from "bn.js";
 
 async function swapQuote(
-  poolAddress: PublicKey,
-  swapAmount: BN,
+  poolAddress: Address,
+  swapAmount: bigint,
   swapYtoX: boolean,
   isPartialFill: boolean,
   maxExtraBinArrays: number = 0
 ) {
-  let rpc = "https://api.mainnet-beta.solana.com";
-  const connection = new Connection(rpc, "finalized");
-  const dlmmPool = await DLMM.create(connection, poolAddress, {
+  let rpcUrl = "https://api.mainnet-beta.solana.com";
+  const rpc = createSolanaRpc(rpcUrl);
+  const dlmmPool = await DLMM.create(rpc, poolAddress, {
     cluster: "mainnet-beta",
   });
 
@@ -20,7 +19,7 @@ async function swapQuote(
   const swapQuote = dlmmPool.swapQuote(
     swapAmount,
     swapYtoX,
-    new BN(10),
+    10,
     binArrays,
     isPartialFill,
     maxExtraBinArrays
@@ -35,8 +34,8 @@ async function swapQuote(
 
 async function main() {
   await swapQuote(
-    new PublicKey("5BKxfWMbmYBAEWvyPZS9esPducUba9GqyMjtLCfbaqyF"),
-    new BN(5_000 * 10 ** 6),
+    address("5BKxfWMbmYBAEWvyPZS9esPducUba9GqyMjtLCfbaqyF"),
+    BigInt(5_000 * 10 ** 6),
     true,
     false,
     3

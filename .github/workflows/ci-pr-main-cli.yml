@@ -30,6 +30,7 @@ jobs:
             cli:
               - "cli/**"
               - "commons/**"
+              - "idls/**"
               - "Cargo.toml"
               - "Cargo.lock"
 

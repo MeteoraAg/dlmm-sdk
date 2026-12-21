@@ -1,11 +1,10 @@
 {
   "compilerOptions": {
     "outDir": "dist",
-    "types": ["jest"],
-    "typeRoots": ["./node_modules/@types"],
-    "module": "commonjs",
+    "types": ["vitest/globals"],
+    "module": "esnext",
     "target": "ESNext",
-    "moduleResolution": "node",
+    "moduleResolution": "bundler",
     "esModuleInterop": true,
     "resolveJsonModule": true,
     "noImplicitAny": false,
@@ -13,5 +12,6 @@
     "forceConsistentCasingInFileNames": true,
     "strict": true,
     "strictNullChecks": false,
-  }
+  },
+  "exclude": ["node_modules", "dist", "scripts"]
 }

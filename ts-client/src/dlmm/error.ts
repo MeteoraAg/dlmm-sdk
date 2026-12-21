@@ -1,6 +1,7 @@
 import IDL from "./idl/idl.json";
-import { AnchorError } from "@coral-xyz/anchor";
-import { LBCLMM_PROGRAM_IDS } from "./constants";
+import { isLbClmmError } from "../generated/errors/lbClmm";
+
+type TransactionMessageLike = Parameters<typeof isLbClmmError>[1];
 
 type Codes = (typeof IDL.errors)[number]["code"];
 
@@ -10,22 +11,27 @@ export class DLMMError extends Error {
   public errorName: string;
   public errorMessage: string;
 
-  constructor(error: object | Codes) {
+  constructor(code: Codes);
+  constructor(error: object, transactionMessage: TransactionMessageLike);
+  constructor(
+    error: object | Codes,
+    transactionMessage?: TransactionMessageLike
+  ) {
     let _errorCode = 0;
     let _errorName = "Something went wrong";
     let _errorMessage = "Something went wrong";
 
     if (error instanceof Error) {
-      const anchorError = AnchorError.parse(
-        JSON.parse(JSON.stringify(error)).logs as string[]
-      );
+      if (transactionMessage && isLbClmmError(error, transactionMessage)) {
+        const idlError = IDL.errors.find(
+          (err) => err.code === error.context.code
+        );
 
-      if (
-        anchorError?.program.toBase58() === LBCLMM_PROGRAM_IDS["mainnet-beta"]
-      ) {
-        _errorCode = anchorError.error.errorCode.number;
-        _errorName = anchorError.error.errorCode.code;
-        _errorMessage = anchorError.error.errorMessage;
+        if (idlError) {
+          _errorCode = idlError.code;
+          _errorName = idlError.name;
+          _errorMessage = idlError.msg;
+        }
       }
     } else {
       const idlError = IDL.errors.find((err) => err.code === error);

@@ -1,9 +1,20 @@
-import { Connection, PublicKey } from "@solana/web3.js";
+import {
+  address,
+  createNoopSigner,
+  createSolanaRpc,
+  type Address,
+  type Rpc,
+  type SolanaRpcApi,
+} from "@solana/kit";
 import express from "express";
 import { DLMM } from "../dlmm";
-import { BinArrayAccount, LbPosition } from "../dlmm/types";
-import { BN } from "bn.js";
-import { convertToPosition } from "./utils";
+import { BinArrayAccount, LbPosition, TokenReserve } from "../dlmm/types";
+import {
+  convertToPosition,
+  convertToTransaction,
+  fromHex,
+  toU64,
+} from "./utils";
 import {
   CollectFeeMode,
   ConcreteFunctionType,
@@ -17,23 +28,24 @@ import {
 declare global {
   namespace Express {
     export interface Request {
-      pool: PublicKey;
+      pool: Address;
       rpc: string;
-      connect: Connection;
+      connect: Rpc<SolanaRpcApi>;
     }
   }
 }
 
 const app = express();
 app.use(express.urlencoded());
-app.use(express.json());
+// swap-quote receives the bin arrays that get-bin-array-for-swap sent out
+app.use(express.json({ limit: "1mb" }));
 app.use(function (req, res, next) {
   console.log(req.method, req.url);
   console.log(req.body);
 
-  req.pool = new PublicKey(req.headers.pool as string);
+  if (req.headers.pool) req.pool = address(req.headers.pool as string);
   req.rpc = req.headers.rpc as string;
-  req.connect = new Connection(req.rpc, "finalized");
+  req.connect = createSolanaRpc(req.rpc);
   next();
 });
 
@@ -41,11 +53,58 @@ app.get("/", (req, res) => {
   res.send("Hello World!");
 });
 
+// Integers of 64 bits or wider go out as BN serialized them before 2.0.0: hex, zero-padded
+// to an even number of digits. The Python client parses some of them with int(x, 16).
+function toBnJson(value: bigint): string {
+  const hex = (value < 0n ? -value : value).toString(16);
+  return (value < 0n ? "-" : "") + (hex.length % 2 === 0 ? hex : `0${hex}`);
+}
+
+// Token reserve amounts were a bigint before 2.0.0 and went out as a decimal string.
+function tokenReserveJson(tokenReserve: TokenReserve) {
+  return { ...tokenReserve, amount: tokenReserve.amount.toString() };
+}
+
+function binArrayJson(binArray: BinArrayAccount, supportLimitOrder: boolean) {
+  return {
+    publicKey: binArray.publicKey,
+    account: {
+      ...binArray.account,
+      index: binArray.account.index.toString(16),
+      bins: binArray.account.bins.map((bin) => ({
+        amountX: bin.amountX.toString(16),
+        amountY: bin.amountY.toString(16),
+        feeAmountXPerTokenStored: bin.feeAmountXPerTokenStored.toString(16),
+        feeAmountYPerTokenStored: bin.feeAmountYPerTokenStored.toString(16),
+        liquiditySupply: bin.liquiditySupply.toString(16),
+        price: bin.price.toString(16),
+        fulfilledOrderAmountX: bin.fulfilledOrderAmountX.toString(16),
+        fulfilledOrderAmountY: bin.fulfilledOrderAmountY.toString(16),
+        limitOrderFeeAskSide: bin.limitOrderFeeAskSide.toString(16),
+        limitOrderFeeBidSide: bin.limitOrderFeeBidSide.toString(16),
+        openOrderAmount: bin.openOrderAmount.toString(16),
+        totalProcessingOrderAmount: bin.totalProcessingOrderAmount.toString(16),
+        processedOrderRemainingAmount:
+          bin.processedOrderRemainingAmount.toString(16),
+        orderAge: bin.orderAge,
+        limitOrderAskSide: bin.limitOrderAskSide,
+        rewardPerTokenStored: (supportLimitOrder
+          ? [0n, 0n]
+          : decodeRewardPerTokenStored(bin)
+        ).map((r) => r.toString(16)),
+      })),
+    },
+  };
+}
+
 function safeStringify(obj: Record<string, any>): string {
   const seen = new WeakSet();
   return JSON.stringify(obj, (key, value) => {
     if (typeof value === "bigint") {
-      return value.toString();
+      return toBnJson(value);
+    }
+    if (value instanceof Uint8Array) {
+      return Array.from(value);
     }
     if (typeof value === "object" && value !== null) {
       if (seen.has(value)) {
@@ -61,7 +120,20 @@ app.get("/dlmm/create", async (req, res) => {
   try {
     const poolAddress = req.pool;
     const dlmm = await DLMM.create(req.connect, poolAddress);
-    return res.status(200).send(safeStringify(dlmm));
+    return res.status(200).send(
+      safeStringify({
+        pubkey: dlmm.pubkey,
+        programAddress: dlmm.programAddress,
+        lbPair: dlmm.lbPair,
+        binArrayBitmapExtension: dlmm.binArrayBitmapExtension,
+        tokenX: tokenReserveJson(dlmm.tokenX),
+        tokenY: tokenReserveJson(dlmm.tokenY),
+        rewards: dlmm.rewards.map(
+          (reward) => reward && tokenReserveJson(reward),
+        ),
+        clock: dlmm.clock,
+      }),
+    );
   } catch (error) {
     return res.status(400).send(error);
   }
@@ -80,12 +152,25 @@ app.get("/dlmm/create", async (req, res) => {
 
 app.post("/dlmm/get-all-lb-pair-positions-by-user", async (req, res) => {
   try {
-    const userPublicKey = new PublicKey(req.body.user);
+    const userPublicKey = address(req.body.user);
     const positions = await DLMM.getAllLbPairPositionsByUser(
       req.connect,
       userPublicKey,
     );
-    return res.status(200).send(safeStringify(Object.fromEntries(positions)));
+    return res.status(200).send(
+      safeStringify(
+        Object.fromEntries(
+          [...positions].map(([key, positionInfo]) => [
+            key,
+            {
+              ...positionInfo,
+              tokenX: tokenReserveJson(positionInfo.tokenX),
+              tokenY: tokenReserveJson(positionInfo.tokenY),
+            },
+          ]),
+        ),
+      ),
+    );
   } catch (error) {
     console.log(error);
     return res.status(400).send(error);
@@ -96,18 +181,18 @@ app.post(
   "/dlmm/create-customizable-permissionless-lb-pair",
   async (req, res) => {
     try {
-      const binStep = new BN(req.body.binStep);
-      const tokenX = new PublicKey(req.body.tokenX);
-      const tokenY = new PublicKey(req.body.tokenY);
-      const activeId = new BN(req.body.activeId);
-      const feeBps = new BN(req.body.feeBps);
+      const binStep = Number(req.body.binStep);
+      const tokenX = address(req.body.tokenX);
+      const tokenY = address(req.body.tokenY);
+      const activeId = Number(req.body.activeId);
+      const feeBps = Number(req.body.feeBps);
       const activationType = parseInt(req.body.activationType);
       const hasAlphaVault = Boolean(req.body.hasAlphaVault);
-      const creatorKey = new PublicKey(req.body.creatorKey);
+      const creatorKey = address(req.body.creatorKey);
       const activationPoint =
-        req.body.activationPoint !== null
-          ? new BN(req.body.activationPoint)
-          : null;
+        req.body.activationPoint != null
+          ? toU64(req.body.activationPoint)
+          : undefined;
       const creatorOnOffControl = Boolean(req.body.creatorOnOffControl);
       const concreteFunctionType = req.body.concreteFunctionType
         ? parseInt(req.body.concreteFunctionType)
@@ -115,20 +200,26 @@ app.post(
       const collectFeeMode = req.body.collectFeeMode
         ? parseInt(req.body.collectFeeMode)
         : CollectFeeMode.InputOnly;
-      const transaction = DLMM.createCustomizablePermissionlessLbPair(
+      const { instructions } =
+        await DLMM.createCustomizablePermissionlessLbPair(
+          req.connect,
+          binStep,
+          tokenX,
+          tokenY,
+          activeId,
+          feeBps,
+          activationType,
+          hasAlphaVault,
+          createNoopSigner(creatorKey),
+          activationPoint,
+          creatorOnOffControl,
+          concreteFunctionType,
+          collectFeeMode,
+        );
+      const transaction = await convertToTransaction(
         req.connect,
-        binStep,
-        tokenX,
-        tokenY,
-        activeId,
-        feeBps,
-        activationType,
-        hasAlphaVault,
         creatorKey,
-        activationPoint,
-        creatorOnOffControl,
-        concreteFunctionType,
-        collectFeeMode,
+        instructions,
       );
       return res.status(200).send(safeStringify(transaction));
     } catch (error) {
@@ -184,14 +275,15 @@ app.post(
     try {
       const positionPublicKey = req.body.positionPubKey;
       const userPublicKey = req.body.userPublicKey;
-      const totalXAmount = new BN(req.body.totalXAmount);
-      const totalYAmount = new BN(req.body.totalYAmount);
+      const totalXAmount = toU64(req.body.totalXAmount);
+      const totalYAmount = toU64(req.body.totalYAmount);
       const maxBinId = req.body.maxBinId;
       const minBinId = req.body.minBinId;
       const strategyType = parseInt(req.body.strategyType);
+      const user = address(userPublicKey);
       const data = {
-        positionPubKey: new PublicKey(positionPublicKey),
-        user: new PublicKey(userPublicKey),
+        positionPubKey: createNoopSigner(address(positionPublicKey)),
+        user: createNoopSigner(user),
         totalXAmount,
         totalYAmount,
         strategy: {
@@ -203,8 +295,14 @@ app.post(
 
       const poolAddress = req.pool;
       const dlmm = await DLMM.create(req.connect, poolAddress);
-      const position =
+      const { instructions } =
         await dlmm.initializePositionAndAddLiquidityByStrategy(data);
+      const position = await convertToTransaction(
+        req.connect,
+        user,
+        instructions,
+        {},
+      );
       return res.status(200).send(safeStringify(position));
     } catch (error) {
       console.log(error);
@@ -217,14 +315,15 @@ app.post("/dlmm/add-liquidity-by-strategy", async (req, res) => {
   try {
     const positionPublicKey = req.body.positionPubKey;
     const userPublicKey = req.body.userPublicKey;
-    const totalXAmount = new BN(req.body.totalXAmount);
-    const totalYAmount = new BN(req.body.totalYAmount);
+    const totalXAmount = toU64(req.body.totalXAmount);
+    const totalYAmount = toU64(req.body.totalYAmount);
     const maxBinId = req.body.maxBinId;
     const minBinId = req.body.minBinId;
     const strategyType = parseInt(req.body.strategyType);
+    const user = address(userPublicKey);
     const data = {
-      positionPubKey: new PublicKey(positionPublicKey),
-      user: new PublicKey(userPublicKey),
+      positionPubKey: address(positionPublicKey),
+      user: createNoopSigner(user),
       totalXAmount,
       totalYAmount,
       strategy: {
@@ -236,7 +335,13 @@ app.post("/dlmm/add-liquidity-by-strategy", async (req, res) => {
 
     const poolAddress = req.pool;
     const dlmm = await DLMM.create(req.connect, poolAddress);
-    const position = await dlmm.addLiquidityByStrategy(data);
+    const { instructions } = await dlmm.addLiquidityByStrategy(data);
+    const position = await convertToTransaction(
+      req.connect,
+      user,
+      instructions,
+      {},
+    );
     return res.status(200).send(safeStringify(position));
   } catch (error) {
     console.log(error);
@@ -250,10 +355,15 @@ app.post("/dlmm/get-positions-by-user-and-lb-pair", async (req, res) => {
 
     const poolAddress = req.pool;
     const dlmm = await DLMM.create(req.connect, poolAddress);
-    const positions = await dlmm.getPositionsByUserAndLbPair(
-      new PublicKey(userPublicKey),
+    const { activeBin, userPositions } = await dlmm.getPositionsByUserAndLbPair(
+      address(userPublicKey),
     );
-    return res.status(200).send(safeStringify(positions));
+    return res.status(200).send(
+      safeStringify({
+        activeBin,
+        userPositions,
+      }),
+    );
   } catch (error) {
     console.log(error);
     return res.status(400).send(error);
@@ -265,7 +375,7 @@ app.post("/dlmm/remove-liquidity", async (req, res) => {
     const positionPublicKey = req.body.positionPubKey;
     const userPublicKey = req.body.userPublicKey;
     const binIds = req.body.binIds;
-    const bps = new BN(req.body.bps);
+    const bps = Number(req.body.bps);
     const shouldClaimAndClose = req.body.shouldClaimAndClose;
 
     const poolAddress = req.pool;
@@ -274,14 +384,20 @@ app.post("/dlmm/remove-liquidity", async (req, res) => {
     const fromBinId = Math.min(...binIds);
     const toBinId = Math.max(...binIds);
 
-    const removeTxs = await dlmm.removeLiquidity({
-      position: new PublicKey(positionPublicKey),
-      user: new PublicKey(userPublicKey),
+    const user = address(userPublicKey);
+    const txs = await dlmm.removeLiquidity({
+      position: address(positionPublicKey),
+      user: createNoopSigner(user),
       fromBinId,
       toBinId,
       bps,
       shouldClaimAndClose,
     });
+    const removeTxs = await Promise.all(
+      txs.map(({ instructions }) =>
+        convertToTransaction(req.connect, user, instructions, { buffer: 0.3 }),
+      ),
+    );
     return res.status(200).send(safeStringify(removeTxs));
   } catch (error) {
     console.log(error);
@@ -291,12 +407,21 @@ app.post("/dlmm/remove-liquidity", async (req, res) => {
 
 app.post("/dlmm/close-position", async (req, res) => {
   try {
-    const owner = new PublicKey(req.body.owner);
+    const owner = address(req.body.owner);
     const position = convertToPosition(req.body.position);
 
     const poolAddress = req.pool;
     const dlmm = await DLMM.create(req.connect, poolAddress);
-    const closeTx = await dlmm.closePosition({ owner, position });
+    const { instructions } = await dlmm.closePosition({
+      owner: createNoopSigner(owner),
+      position,
+    });
+    const closeTx = await convertToTransaction(
+      req.connect,
+      owner,
+      instructions,
+      {},
+    );
     return res.status(200).send(safeStringify(closeTx));
   } catch (error) {
     console.log(error);
@@ -306,34 +431,14 @@ app.post("/dlmm/close-position", async (req, res) => {
 
 app.post("/dlmm/get-bin-array-for-swap", async (req, res) => {
   try {
-    const swapYtoX = Boolean(req.body.swapYtoX);
+    const swapYtoX = Boolean(req.body.swapYToX);
     const count = parseInt(req.body.count);
 
     const poolAddress = req.pool;
     const dlmm = await DLMM.create(req.connect, poolAddress);
     const supportLimitOrder = isSupportLimitOrder(dlmm.lbPair);
     const binArray = (await dlmm.getBinArrayForSwap(swapYtoX, count)).map(
-      (binArray) => ({
-        publicKey: binArray.publicKey,
-        account: {
-          ...binArray.account,
-          index: binArray.account.index.toString("hex"),
-          bins: binArray.account.bins.map((bin) => ({
-            amountX: bin.amountX.toString("hex"),
-            amountY: bin.amountY.toString("hex"),
-            feeAmountXPerTokenStored:
-              bin.feeAmountXPerTokenStored.toString("hex"),
-            feeAmountYPerTokenStored:
-              bin.feeAmountYPerTokenStored.toString("hex"),
-            liquiditySupply: bin.liquiditySupply.toString("hex"),
-            price: bin.price.toString("hex"),
-            rewardPerTokenStored: (supportLimitOrder
-              ? [new BN(0), new BN(0)]
-              : decodeRewardPerTokenStored(bin)
-            ).map((r) => r.toString("hex")),
-          })),
-        },
-      }),
+      (binArray) => binArrayJson(binArray, supportLimitOrder),
     );
 
     return res.status(200).send(safeStringify(binArray));
@@ -346,24 +451,33 @@ app.post("/dlmm/get-bin-array-for-swap", async (req, res) => {
 app.post("/dlmm/swap-quote", async (req, res) => {
   try {
     const swapYtoX = req.body.swapYToX;
-    const swapAmount = new BN(req.body.amount);
-    const allowedSlippage = new BN(req.body.allowedSlippage);
+    const swapAmount = toU64(req.body.amount);
+    const allowedSlippage = Number(req.body.allowedSlippage);
     const binArrays: BinArrayAccount[] = req.body.binArrays.map((bin) => ({
-      publicKey: new PublicKey(bin["publicKey"]),
+      publicKey: address(bin["publicKey"]),
       account: {
         ...bin["account"],
-        index: new BN(bin["account"]["index"], 16),
-        lbPair: new PublicKey(bin["account"]["lbPair"]),
+        index: fromHex(bin["account"]["index"]),
+        lbPair: address(bin["account"]["lbPair"]),
         bins: bin["account"]["bins"].map((b) => ({
-          amountX: new BN(b["amountX"], 16),
-          amountY: new BN(b["amountY"], 16),
-          feeAmountXPerTokenStored: new BN(b["feeAmountXPerTokenStored"], 16),
-          feeAmountYPerTokenStored: new BN(b["feeAmountYPerTokenStored"], 16),
-          liquiditySupply: new BN(b["liquiditySupply"], 16),
-          price: new BN(b["price"], 16),
-          rewardPerTokenStored: b["rewardPerTokenStored"].map(
-            (r) => new BN(r, 16),
+          amountX: fromHex(b["amountX"]),
+          amountY: fromHex(b["amountY"]),
+          feeAmountXPerTokenStored: fromHex(b["feeAmountXPerTokenStored"]),
+          feeAmountYPerTokenStored: fromHex(b["feeAmountYPerTokenStored"]),
+          liquiditySupply: fromHex(b["liquiditySupply"]),
+          price: fromHex(b["price"]),
+          fulfilledOrderAmountX: fromHex(b["fulfilledOrderAmountX"]),
+          fulfilledOrderAmountY: fromHex(b["fulfilledOrderAmountY"]),
+          limitOrderFeeAskSide: fromHex(b["limitOrderFeeAskSide"]),
+          limitOrderFeeBidSide: fromHex(b["limitOrderFeeBidSide"]),
+          openOrderAmount: fromHex(b["openOrderAmount"]),
+          totalProcessingOrderAmount: fromHex(b["totalProcessingOrderAmount"]),
+          processedOrderRemainingAmount: fromHex(
+            b["processedOrderRemainingAmount"],
           ),
+          orderAge: b["orderAge"],
+          limitOrderAskSide: b["limitOrderAskSide"],
+          rewardPerTokenStored: b["rewardPerTokenStored"].map(fromHex),
         })),
       },
     }));
@@ -388,27 +502,33 @@ app.post("/dlmm/swap-quote", async (req, res) => {
 
 app.post("/dlmm/swap", async (req, res) => {
   try {
-    const inToken = new PublicKey(req.body.inToken);
-    const outToken = new PublicKey(req.body.outToken);
-    const inAmount = new BN(req.body.inAmount);
-    const minOutAmount = new BN(req.body.minOutAmount);
-    const lbPair = new PublicKey(req.body.lbPair);
-    const user = new PublicKey(req.body.userPublicKey);
-    const binArraysPubkey = req.body.binArrays.map(
-      (bin: string) => new PublicKey(bin),
+    const inToken = address(req.body.inToken);
+    const outToken = address(req.body.outToken);
+    const inAmount = toU64(req.body.inAmount);
+    const minOutAmount = toU64(req.body.minOutAmount);
+    const lbPair = address(req.body.lbPair);
+    const user = address(req.body.userPublicKey);
+    const binArraysPubkey = req.body.binArrays.map((bin: string) =>
+      address(bin),
     );
 
     const poolAddress = req.pool;
     const dlmm = await DLMM.create(req.connect, poolAddress);
-    const swap = await dlmm.swap({
+    const { instructions } = await dlmm.swap({
       inToken,
       outToken,
       inAmount,
       minOutAmount,
       lbPair,
-      user,
+      user: createNoopSigner(user),
       binArraysPubkey,
     });
+    const swap = await convertToTransaction(
+      req.connect,
+      user,
+      instructions,
+      {},
+    );
     return res.status(200).send(safeStringify(swap));
   } catch (error) {
     console.log(error);
@@ -433,25 +553,9 @@ app.get("/dlmm/get-bin-arrays", async (req, res) => {
     const poolAddress = req.pool;
     const dlmm = await DLMM.create(req.connect, poolAddress);
     const supportLimitOrder = isSupportLimitOrder(dlmm.lbPair);
-    const binArray = (await dlmm.getBinArrays()).map((bin) => ({
-      publicKey: bin.publicKey,
-      account: {
-        ...bin.account,
-        index: bin.account.index.toString("hex"),
-        bins: bin.account.bins.map((b) => ({
-          amountX: b.amountX.toString("hex"),
-          amountY: b.amountY.toString("hex"),
-          feeAmountXPerTokenStored: b.feeAmountXPerTokenStored.toString("hex"),
-          feeAmountYPerTokenStored: b.feeAmountYPerTokenStored.toString("hex"),
-          liquiditySupply: b.liquiditySupply.toString("hex"),
-          price: b.price.toString("hex"),
-          rewardPerTokenStored: (supportLimitOrder
-            ? [new BN(0), new BN(0)]
-            : decodeRewardPerTokenStored(b)
-          ).map((r) => r.toString("hex")),
-        })),
-      },
-    }));
+    const binArray = (await dlmm.getBinArrays()).map((binArray) =>
+      binArrayJson(binArray, supportLimitOrder),
+    );
     return res.status(200).send(safeStringify(binArray));
   } catch (error) {
     console.log(error);
@@ -552,11 +656,19 @@ app.post("/dlmm/get-bins-between-lower-and-upper-bound", async (req, res) => {
 app.post("/dlmm/claim-lm-reward", async (req, res) => {
   try {
     const poolAddress = req.pool;
-    const owner = new PublicKey(req.body.owner);
+    const owner = address(req.body.owner);
     const position = convertToPosition(req.body.position);
 
     const dlmm = await DLMM.create(req.connect, poolAddress);
-    const tx = await dlmm.claimLMReward({ owner, position });
+    const txs = await dlmm.claimLMReward({
+      owner: createNoopSigner(owner),
+      position,
+    });
+    const tx = await Promise.all(
+      txs.map(({ instructions }) =>
+        convertToTransaction(req.connect, owner, instructions, {}),
+      ),
+    );
     return res.status(200).send(safeStringify(tx));
   } catch (error) {
     console.log(error);
@@ -567,11 +679,19 @@ app.post("/dlmm/claim-lm-reward", async (req, res) => {
 app.post("/dlmm/claim-all-lm-rewards", async (req, res) => {
   try {
     const poolAddress = req.pool;
-    const owner = new PublicKey(req.body.owner);
+    const owner = address(req.body.owner);
     const positions = req.body.positions.map(convertToPosition);
 
     const dlmm = await DLMM.create(req.connect, poolAddress);
-    const tx = await dlmm.claimAllLMRewards({ owner, positions });
+    const txs = await dlmm.claimAllLMRewards({
+      owner: createNoopSigner(owner),
+      positions,
+    });
+    const tx = await Promise.all(
+      txs.map(({ instructions }) =>
+        convertToTransaction(req.connect, owner, instructions, {}),
+      ),
+    );
     return res.status(200).send(safeStringify(tx));
   } catch (error) {
     console.log(error);
@@ -582,11 +702,19 @@ app.post("/dlmm/claim-all-lm-rewards", async (req, res) => {
 app.post("/dlmm/claim-swap-fee", async (req, res) => {
   try {
     const poolAddress = req.pool;
-    const owner = new PublicKey(req.body.owner);
+    const owner = address(req.body.owner);
     const position = convertToPosition(req.body.position);
 
     const dlmm = await DLMM.create(req.connect, poolAddress);
-    const tx = await dlmm.claimSwapFee({ owner, position });
+    const txs = await dlmm.claimSwapFee({
+      owner: createNoopSigner(owner),
+      position,
+    });
+    const tx = await Promise.all(
+      txs.map(({ instructions }) =>
+        convertToTransaction(req.connect, owner, instructions, {}),
+      ),
+    );
     return res.status(200).send(safeStringify(tx));
   } catch (error) {
     console.log(error);
@@ -597,11 +725,19 @@ app.post("/dlmm/claim-swap-fee", async (req, res) => {
 app.post("/dlmm/claim-all-swap-fee", async (req, res) => {
   try {
     const poolAddress = req.pool;
-    const owner = new PublicKey(req.body.owner);
+    const owner = address(req.body.owner);
     const positions = req.body.positions.map(convertToPosition);
 
     const dlmm = await DLMM.create(req.connect, poolAddress);
-    const tx = await dlmm.claimAllSwapFee({ owner, positions });
+    const txs = await dlmm.claimAllSwapFee({
+      owner: createNoopSigner(owner),
+      positions,
+    });
+    const tx = await Promise.all(
+      txs.map(({ instructions }) =>
+        convertToTransaction(req.connect, owner, instructions, {}),
+      ),
+    );
     return res.status(200).send(safeStringify(tx));
   } catch (error) {
     console.log(error);
@@ -612,11 +748,19 @@ app.post("/dlmm/claim-all-swap-fee", async (req, res) => {
 app.post("/dlmm/claim-all-rewards", async (req, res) => {
   try {
     const poolAddress = req.pool;
-    const owner = new PublicKey(req.body.owner);
+    const owner = address(req.body.owner);
     const positions = req.body.positions.map(convertToPosition);
 
     const dlmm = await DLMM.create(req.connect, poolAddress);
-    const tx = await dlmm.claimAllRewards({ owner, positions });
+    const txs = await dlmm.claimAllRewards({
+      owner: createNoopSigner(owner),
+      positions,
+    });
+    const tx = await Promise.all(
+      txs.map(({ instructions }) =>
+        convertToTransaction(req.connect, owner, instructions, {}),
+      ),
+    );
     return res.status(200).send(safeStringify(tx));
   } catch (error) {
     console.log(error);

@@ -1,4 +1,3 @@
-import { BN } from "@coral-xyz/anchor";
 import {
   BASIS_POINT_MAX,
   DEFAULT_BIN_PER_POSITION,
@@ -14,33 +13,49 @@ export enum Rounding {
   Down,
 }
 
-export function wrappingSubU128(a: BN, b: BN): BN {
-  return a.sub(b).umod(new BN(1).shln(128));
+export function wrappingSubU128(a: bigint, b: bigint): bigint {
+  const modulus = 1n << 128n;
+  return (((a - b) % modulus) + modulus) % modulus;
 }
 
-export function mulShr(x: BN, y: BN, offset: number, rounding: Rounding) {
-  const denominator = new BN(1).shln(offset);
+export function mulShr(
+  x: bigint,
+  y: bigint,
+  offset: number,
+  rounding: Rounding,
+) {
+  const denominator = 1n << BigInt(offset);
   return mulDiv(x, y, denominator, rounding);
 }
 
-export function shlDiv(x: BN, y: BN, offset: number, rounding: Rounding) {
-  const scale = new BN(1).shln(offset);
+export function shlDiv(
+  x: bigint,
+  y: bigint,
+  offset: number,
+  rounding: Rounding,
+) {
+  const scale = 1n << BigInt(offset);
   return mulDiv(x, scale, y, rounding);
 }
 
-export function mulDiv(x: BN, y: BN, denominator: BN, rounding: Rounding) {
-  const { div, mod } = x.mul(y).divmod(denominator);
+export function mulDiv(
+  x: bigint,
+  y: bigint,
+  denominator: bigint,
+  rounding: Rounding,
+) {
+  const div = (x * y) / denominator;
+  const mod = (x * y) % denominator;
 
-  if (rounding == Rounding.Up && !mod.isZero()) {
-    return div.add(new BN(1));
+  if (rounding == Rounding.Up && mod !== 0n) {
+    return div + 1n;
   }
   return div;
 }
 
-export function computeBaseFactorFromFeeBps(binStep: BN, feeBps: BN) {
+export function computeBaseFactorFromFeeBps(binStep: number, feeBps: number) {
   const U16_MAX = 65535;
-  const computedBaseFactor =
-    (feeBps.toNumber() * BASIS_POINT_MAX) / binStep.toNumber();
+  const computedBaseFactor = (feeBps * BASIS_POINT_MAX) / binStep;
 
   if (computedBaseFactor > U16_MAX) {
     let truncatedBaseFactor = computedBaseFactor;
@@ -55,7 +70,7 @@ export function computeBaseFactorFromFeeBps(binStep: BN, feeBps: BN) {
       }
     }
 
-    return [new BN(truncatedBaseFactor), new BN(base_power_factor)];
+    return [truncatedBaseFactor, base_power_factor];
   } else {
     // Sanity check
     const computedBaseFactorFloor = Math.floor(computedBaseFactor);
@@ -73,33 +88,32 @@ export function computeBaseFactorFromFeeBps(binStep: BN, feeBps: BN) {
       }
     }
 
-    return [new BN(computedBaseFactor), new BN(0)];
+    return [computedBaseFactor, 0];
   }
 }
 
-export function getQPriceFromId(binId: BN, binStep: BN): BN {
+export function getQPriceFromId(binId: number, binStep: number): bigint {
   return pow(getQPriceBaseFactor(binStep), binId);
 }
 
-export function getQPriceBaseFactor(binStep: BN): BN {
-  const bps = binStep.shln(SCALE_OFFSET).div(new BN(BASIS_POINT_MAX));
-  const base = ONE.add(bps);
+export function getQPriceBaseFactor(binStep: number): bigint {
+  const bps =
+    (BigInt(binStep) << BigInt(SCALE_OFFSET)) / BigInt(BASIS_POINT_MAX);
+  const base = ONE + bps;
   return base;
 }
 
 export function getC(
-  amount: BN,
+  amount: bigint,
   binStep: number,
-  binId: BN,
+  binId: number,
   baseTokenDecimal: number,
   quoteTokenDecimal: number,
   minPrice: Decimal,
   maxPrice: Decimal,
   k: number,
 ) {
-  const currentPricePerLamport = new Decimal(1 + binStep / 10000).pow(
-    binId.toNumber(),
-  );
+  const currentPricePerLamport = new Decimal(1 + binStep / 10000).pow(binId);
   const currentPricePerToken = currentPricePerLamport.mul(
     new Decimal(10 ** (baseTokenDecimal - quoteTokenDecimal)),
   );
@@ -116,42 +130,39 @@ export function getC(
 }
 
 export function distributeAmountToCompressedBinsByRatio(
-  compressedBinAmount: Map<number, BN>,
-  uncompressedAmount: BN,
-  multiplier: BN,
-  binCapAmount: BN,
+  compressedBinAmount: Map<number, bigint>,
+  uncompressedAmount: bigint,
+  multiplier: bigint,
+  binCapAmount: bigint,
 ) {
-  const newCompressedBinAmount = new Map<number, BN>();
-  let totalCompressedAmount = new BN(0);
+  const newCompressedBinAmount = new Map<number, bigint>();
+  let totalCompressedAmount = 0n;
 
   for (const compressedAmount of compressedBinAmount.values()) {
-    totalCompressedAmount = totalCompressedAmount.add(compressedAmount);
+    totalCompressedAmount = totalCompressedAmount + compressedAmount;
   }
 
-  let totalDepositedAmount = new BN(0);
+  let totalDepositedAmount = 0n;
 
   for (const [binId, compressedAmount] of compressedBinAmount.entries()) {
-    const depositAmount = compressedAmount
-      .mul(uncompressedAmount)
-      .div(totalCompressedAmount);
+    const depositAmount =
+      (compressedAmount * uncompressedAmount) / totalCompressedAmount;
 
-    let compressedDepositAmount = depositAmount.div(multiplier);
+    let compressedDepositAmount = depositAmount / multiplier;
 
-    let newCompressedAmount = compressedAmount.add(compressedDepositAmount);
-    if (newCompressedAmount.gt(binCapAmount)) {
-      compressedDepositAmount = compressedDepositAmount.sub(
-        newCompressedAmount.sub(binCapAmount),
-      );
+    let newCompressedAmount = compressedAmount + compressedDepositAmount;
+    if (newCompressedAmount > binCapAmount) {
+      compressedDepositAmount =
+        compressedDepositAmount - (newCompressedAmount - binCapAmount);
       newCompressedAmount = binCapAmount;
     }
     newCompressedBinAmount.set(binId, newCompressedAmount);
 
-    totalDepositedAmount = totalDepositedAmount.add(
-      compressedDepositAmount.mul(multiplier),
-    );
+    totalDepositedAmount =
+      totalDepositedAmount + compressedDepositAmount * multiplier;
   }
 
-  const loss = uncompressedAmount.sub(totalDepositedAmount);
+  const loss = uncompressedAmount - totalDepositedAmount;
 
   return {
     newCompressedBinAmount,
@@ -159,25 +170,25 @@ export function distributeAmountToCompressedBinsByRatio(
   };
 }
 
-export function getPositionCount(minBinId: BN, maxBinId: BN) {
-  const binDelta = maxBinId.sub(minBinId);
-  const positionCount = binDelta.div(DEFAULT_BIN_PER_POSITION);
-  return positionCount.add(new BN(1));
+export function getPositionCount(minBinId: number, maxBinId: number) {
+  const binDelta = maxBinId - minBinId;
+  const positionCount = Math.trunc(binDelta / Number(DEFAULT_BIN_PER_POSITION));
+  return positionCount + 1;
 }
 
 export function findOptimumDecompressMultiplier(
-  binAmount: Map<number, BN>,
-  tokenDecimal: BN,
+  binAmount: Map<number, bigint>,
+  tokenDecimal: number,
 ) {
-  let multiplier = new BN(10).pow(tokenDecimal);
+  let multiplier = 10n ** BigInt(tokenDecimal);
 
-  while (!multiplier.isZero()) {
+  while (multiplier !== 0n) {
     let found = true;
 
     for (const [_binId, amount] of binAmount) {
-      const compressedAmount = amount.div(multiplier);
-      if (compressedAmount.isZero()) {
-        multiplier = multiplier.div(new BN(10));
+      const compressedAmount = amount / multiplier;
+      if (compressedAmount === 0n) {
+        multiplier = multiplier / 10n;
         found = false;
         break;
       }
@@ -191,19 +202,22 @@ export function findOptimumDecompressMultiplier(
   throw "Couldn't find optimum multiplier";
 }
 
-export function compressBinAmount(binAmount: Map<number, BN>, multiplier: BN) {
-  const compressedBinAmount = new Map<number, BN>();
+export function compressBinAmount(
+  binAmount: Map<number, bigint>,
+  multiplier: bigint,
+) {
+  const compressedBinAmount = new Map<number, bigint>();
 
-  let totalAmount = new BN(0);
-  let compressionLoss = new BN(0);
+  let totalAmount = 0n;
+  let compressionLoss = 0n;
 
   for (const [binId, amount] of binAmount) {
-    totalAmount = totalAmount.add(amount);
-    const compressedAmount = amount.div(multiplier);
+    totalAmount = totalAmount + amount;
+    const compressedAmount = amount / multiplier;
 
     compressedBinAmount.set(binId, compressedAmount);
-    let loss = amount.sub(compressedAmount.mul(multiplier));
-    compressionLoss = compressionLoss.add(loss);
+    let loss = amount - compressedAmount * multiplier;
+    compressionLoss = compressionLoss + loss;
   }
 
   return {
@@ -213,28 +227,28 @@ export function compressBinAmount(binAmount: Map<number, BN>, multiplier: BN) {
 }
 
 export function generateAmountForBinRange(
-  amount: BN,
+  amount: bigint,
   binStep: number,
   tokenXDecimal: number,
   tokenYDecimal: number,
-  minBinId: BN,
-  maxBinId: BN,
+  minBinId: number,
+  maxBinId: number,
   k: number,
 ) {
   const toTokenMultiplier = new Decimal(10 ** (tokenXDecimal - tokenYDecimal));
-  const minPrice = getPriceOfBinByBinId(minBinId.toNumber(), binStep).mul(
+  const minPrice = getPriceOfBinByBinId(minBinId, binStep).mul(
     toTokenMultiplier,
   );
-  const maxPrice = getPriceOfBinByBinId(maxBinId.toNumber(), binStep).mul(
+  const maxPrice = getPriceOfBinByBinId(maxBinId, binStep).mul(
     toTokenMultiplier,
   );
-  const binAmounts = new Map<number, BN>();
+  const binAmounts = new Map<number, bigint>();
 
-  for (let i = minBinId.toNumber(); i < maxBinId.toNumber(); i++) {
+  for (let i = minBinId; i < maxBinId; i++) {
     const binAmount = generateBinAmount(
       amount,
       binStep,
-      new BN(i),
+      i,
       tokenXDecimal,
       tokenYDecimal,
       minPrice,
@@ -242,7 +256,7 @@ export function generateAmountForBinRange(
       k,
     );
 
-    if (binAmount.isZero()) {
+    if (binAmount === 0n) {
       throw "bin amount is zero";
     }
 
@@ -253,9 +267,9 @@ export function generateAmountForBinRange(
 }
 
 export function generateBinAmount(
-  amount: BN,
+  amount: bigint,
   binStep: number,
-  binId: BN,
+  binId: number,
   tokenXDecimal: number,
   tokenYDecimal: number,
   minPrice: Decimal,
@@ -265,7 +279,7 @@ export function generateBinAmount(
   const c1 = getC(
     amount,
     binStep,
-    binId.add(new BN(1)),
+    binId + 1,
     tokenXDecimal,
     tokenYDecimal,
     minPrice,
@@ -284,5 +298,5 @@ export function generateBinAmount(
     k,
   );
 
-  return new BN(c1.sub(c0).floor().toString());
+  return BigInt(c1.sub(c0).floor().toFixed());
 }

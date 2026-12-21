@@ -1,25 +1,73 @@
 import {
-  Connection,
-  Keypair,
-  PublicKey,
-  sendAndConfirmTransaction,
-  TransactionMessage,
-  VersionedTransaction,
-} from "@solana/web3.js";
-import { bs58 } from "@coral-xyz/anchor/dist/cjs/utils/bytes";
+  address,
+  appendTransactionMessageInstructions,
+  assertAccountExists,
+  assertIsTransactionWithBlockhashLifetime,
+  compressTransactionMessageUsingAddressLookupTables,
+  createKeyPairSignerFromBytes,
+  createSolanaRpc,
+  createSolanaRpcSubscriptions,
+  createTransactionMessage,
+  fetchEncodedAccount,
+  generateKeyPairSigner,
+  getAddressDecoder,
+  getArrayDecoder,
+  getBase58Encoder,
+  getBase64EncodedWireTransaction,
+  getSignatureFromTransaction,
+  getU32Encoder,
+  pipe,
+  sendAndConfirmTransactionFactory,
+  setTransactionMessageFeePayerSigner,
+  setTransactionMessageLifetimeUsingBlockhash,
+  signTransactionMessageWithSigners,
+  type Instruction,
+  type KeyPairSigner,
+  type TransactionSigner,
+} from "@solana/kit";
 import { DLMM } from "../dlmm";
-import BN from "bn.js";
 import { BinLiquidity, LbPosition, StrategyType } from "../dlmm/types";
 
-const user = Keypair.fromSecretKey(
-  new Uint8Array(bs58.decode(process.env.USER_PRIVATE_KEY))
-);
 const RPC = process.env.RPC || "https://api.devnet.solana.com";
-const connection = new Connection(RPC, "finalized");
-
-const poolAddress = new PublicKey(
-  "3W2HKgUa96Z69zzG3LK1g8KdcRAWzAttiLiHfYnKuPw5"
+const rpc = createSolanaRpc(RPC);
+const rpcSubscriptions = createSolanaRpcSubscriptions(
+  RPC.replace(/^http/, "ws")
 );
+const sendAndConfirm = sendAndConfirmTransactionFactory({
+  rpc,
+  rpcSubscriptions,
+});
+
+const poolAddress = address("3W2HKgUa96Z69zzG3LK1g8KdcRAWzAttiLiHfYnKuPw5");
+
+// Max compute unit limit, the SDK does not set one
+const setComputeUnitLimitIx = (): Instruction => ({
+  programAddress: address("ComputeBudget111111111111111111111111111111"),
+  data: new Uint8Array([2, ...getU32Encoder().encode(1_400_000)]),
+});
+
+async function sendAndConfirmTransaction(
+  instructions: Instruction[],
+  config?: { skipPreflight?: boolean; preflightCommitment?: "confirmed" }
+) {
+  const { value: latestBlockhash } = await rpc.getLatestBlockhash().send();
+  const message = pipe(
+    createTransactionMessage({ version: 0 }),
+    (m) => setTransactionMessageFeePayerSigner(user, m),
+    (m) => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, m),
+    (m) =>
+      appendTransactionMessageInstructions(
+        [setComputeUnitLimitIx(), ...instructions],
+        m
+      )
+  );
+  const transaction = await signTransactionMessageWithSigners(message);
+  assertIsTransactionWithBlockhashLifetime(transaction);
+  await sendAndConfirm(transaction, { commitment: "confirmed", ...config });
+  return getSignatureFromTransaction(transaction);
+}
+
+let user: KeyPairSigner;
 
 /** Utils */
 export interface ParsedClockState {
@@ -38,9 +86,9 @@ export interface ParsedClockState {
 let activeBin: BinLiquidity;
 let userPositions: LbPosition[] = [];
 
-const newBalancePosition = new Keypair();
-const newImbalancePosition = new Keypair();
-const newOneSidePosition = new Keypair();
+let newBalancePosition: KeyPairSigner;
+let newImbalancePosition: KeyPairSigner;
+let newOneSidePosition: KeyPairSigner;
 
 async function getActiveBin(dlmmPool: DLMM) {
   // Get pool state
@@ -57,14 +105,15 @@ async function createBalancePosition(dlmmPool: DLMM) {
   const activeBinPricePerToken = dlmmPool.fromPricePerLamport(
     Number(activeBin.price)
   );
-  const totalXAmount = new BN(100);
-  const totalYAmount = totalXAmount.mul(new BN(Number(activeBinPricePerToken)));
+  const totalXAmount = 100n;
+  const totalYAmount =
+    totalXAmount * BigInt(Math.floor(Number(activeBinPricePerToken)));
 
   // Create Position
   const createPositionTx =
     await dlmmPool.initializePositionAndAddLiquidityByStrategy({
-      positionPubKey: newBalancePosition.publicKey,
-      user: user.publicKey,
+      positionPubKey: newBalancePosition,
+      user,
       totalXAmount,
       totalYAmount,
       strategy: {
@@ -76,16 +125,14 @@ async function createBalancePosition(dlmmPool: DLMM) {
 
   try {
     const createBalancePositionTxHash = await sendAndConfirmTransaction(
-      connection,
-      createPositionTx,
-      [user, newBalancePosition]
+      createPositionTx.instructions
     );
     console.log(
       "🚀 ~ createBalancePositionTxHash:",
       createBalancePositionTxHash
     );
   } catch (error) {
-    console.log("🚀 ~ error:", JSON.parse(JSON.stringify(error)));
+    console.log("🚀 ~ error:", error);
   }
 }
 
@@ -94,14 +141,14 @@ async function createImbalancePosition(dlmmPool: DLMM) {
   const minBinId = activeBin.binId - TOTAL_RANGE_INTERVAL;
   const maxBinId = activeBin.binId + TOTAL_RANGE_INTERVAL;
 
-  const totalXAmount = new BN(100);
-  const totalYAmount = new BN(50);
+  const totalXAmount = 100n;
+  const totalYAmount = 50n;
 
   // Create Position
   const createPositionTx =
     await dlmmPool.initializePositionAndAddLiquidityByStrategy({
-      positionPubKey: newImbalancePosition.publicKey,
-      user: user.publicKey,
+      positionPubKey: newImbalancePosition,
+      user,
       totalXAmount,
       totalYAmount,
       strategy: {
@@ -113,16 +160,14 @@ async function createImbalancePosition(dlmmPool: DLMM) {
 
   try {
     const createImbalancePositionTxHash = await sendAndConfirmTransaction(
-      connection,
-      createPositionTx,
-      [user, newImbalancePosition]
+      createPositionTx.instructions
     );
     console.log(
       "🚀 ~ createImbalancePositionTxHash:",
       createImbalancePositionTxHash
     );
   } catch (error) {
-    console.log("🚀 ~ error:", JSON.parse(JSON.stringify(error)));
+    console.log("🚀 ~ error:", error);
   }
 }
 
@@ -131,14 +176,14 @@ async function createOneSidePosition(dlmmPool: DLMM) {
   const minBinId = activeBin.binId;
   const maxBinId = activeBin.binId + TOTAL_RANGE_INTERVAL * 2;
 
-  const totalXAmount = new BN(100);
-  const totalYAmount = new BN(0);
+  const totalXAmount = 100n;
+  const totalYAmount = 0n;
 
   // Create Position
   const createPositionTx =
     await dlmmPool.initializePositionAndAddLiquidityByStrategy({
-      positionPubKey: newOneSidePosition.publicKey,
-      user: user.publicKey,
+      positionPubKey: newOneSidePosition,
+      user,
       totalXAmount,
       totalYAmount,
       strategy: {
@@ -150,23 +195,21 @@ async function createOneSidePosition(dlmmPool: DLMM) {
 
   try {
     const createOneSidePositionTxHash = await sendAndConfirmTransaction(
-      connection,
-      createPositionTx,
-      [user, newOneSidePosition]
+      createPositionTx.instructions
     );
     console.log(
       "🚀 ~ createOneSidePositionTxHash:",
       createOneSidePositionTxHash
     );
   } catch (error) {
-    console.log("🚀 ~ error:", JSON.parse(JSON.stringify(error)));
+    console.log("🚀 ~ error:", error);
   }
 }
 
 async function getPositionsState(dlmmPool: DLMM) {
   // Get position state
   const positionsState = await dlmmPool.getPositionsByUserAndLbPair(
-    user.publicKey
+    user.address
   );
 
   userPositions = positionsState.userPositions;
@@ -181,13 +224,14 @@ async function addLiquidityToExistingPosition(dlmmPool: DLMM) {
   const activeBinPricePerToken = dlmmPool.fromPricePerLamport(
     Number(activeBin.price)
   );
-  const totalXAmount = new BN(100);
-  const totalYAmount = totalXAmount.mul(new BN(Number(activeBinPricePerToken)));
+  const totalXAmount = 100n;
+  const totalYAmount =
+    totalXAmount * BigInt(Math.floor(Number(activeBinPricePerToken)));
 
   // Add Liquidity to existing position
   const addLiquidityTx = await dlmmPool.addLiquidityByStrategy({
-    positionPubKey: newBalancePosition.publicKey,
-    user: user.publicKey,
+    positionPubKey: newBalancePosition.address,
+    user,
     totalXAmount,
     totalYAmount,
     strategy: {
@@ -199,13 +243,11 @@ async function addLiquidityToExistingPosition(dlmmPool: DLMM) {
 
   try {
     const addLiquidityTxHash = await sendAndConfirmTransaction(
-      connection,
-      addLiquidityTx,
-      [user]
+      addLiquidityTx.instructions
     );
     console.log("🚀 ~ addLiquidityTxHash:", addLiquidityTxHash);
   } catch (error) {
-    console.log("🚀 ~ error:", JSON.parse(JSON.stringify(error)));
+    console.log("🚀 ~ error:", error);
   }
 }
 
@@ -219,10 +261,10 @@ async function removePositionLiquidity(dlmmPool: DLMM) {
         );
         return dlmmPool.removeLiquidity({
           position: publicKey,
-          user: user.publicKey,
+          user,
           fromBinId: binIdsToRemove[0],
           toBinId: binIdsToRemove[binIdsToRemove.length - 1],
-          bps: new BN(100 * 100),
+          bps: 100 * 100,
           shouldClaimAndClose: true, // should claim swap fee and close position together
         });
       })
@@ -232,9 +274,7 @@ async function removePositionLiquidity(dlmmPool: DLMM) {
   try {
     for (let tx of removeLiquidityTxs) {
       const removeBalanceLiquidityTxHash = await sendAndConfirmTransaction(
-        connection,
-        tx,
-        [user],
+        tx.instructions,
         { skipPreflight: false, preflightCommitment: "confirmed" }
       );
       console.log(
@@ -243,12 +283,12 @@ async function removePositionLiquidity(dlmmPool: DLMM) {
       );
     }
   } catch (error) {
-    console.log("🚀 ~ error:", JSON.parse(JSON.stringify(error)));
+    console.log("🚀 ~ error:", error);
   }
 }
 
 async function swap(dlmmPool: DLMM) {
-  const swapAmount = new BN(100);
+  const swapAmount = 100n;
   // Swap quote
   const swapYtoX = true;
   const binArrays = await dlmmPool.getBinArrayForSwap(swapYtoX);
@@ -256,7 +296,7 @@ async function swap(dlmmPool: DLMM) {
   const swapQuote = await dlmmPool.swapQuote(
     swapAmount,
     swapYtoX,
-    new BN(10),
+    10,
     binArrays
   );
 
@@ -272,25 +312,23 @@ async function swap(dlmmPool: DLMM) {
     binArraysPubkey: swapQuote.binArraysPubkey,
     inAmount: swapAmount,
     lbPair: dlmmPool.pubkey,
-    user: user.publicKey,
+    user,
     minOutAmount: swapQuote.minOutAmount,
     outToken,
   });
 
   try {
-    const swapTxHash = await sendAndConfirmTransaction(connection, swapTx, [
-      user,
-    ]);
+    const swapTxHash = await sendAndConfirmTransaction(swapTx.instructions);
     console.log("🚀 ~ swapTxHash:", swapTxHash);
   } catch (error) {
-    console.log("🚀 ~ error:", JSON.parse(JSON.stringify(error)));
+    console.log("🚀 ~ error:", error);
   }
 }
 
 const positionKeypairGenerator = async (count: number) => {
   const keypairs = [];
   for (let i = 0; i < count; i++) {
-    keypairs.push(Keypair.generate());
+    keypairs.push(await generateKeyPairSigner());
   }
   return keypairs;
 };
@@ -302,8 +340,8 @@ async function initializePositionAndAddLiquidityByStrategyParallelExecution(
   const minBinId = dlmm.lbPair.activeId - 401;
   const maxBinId = dlmm.lbPair.activeId - 1;
 
-  const amountX = new BN(0);
-  const amountY = new BN(10_000_000);
+  const amountX = 0n;
+  const amountY = 10_000_000n;
 
   const slippagePercentage = 0.05;
 
@@ -317,48 +355,51 @@ async function initializePositionAndAddLiquidityByStrategyParallelExecution(
         minBinId,
         maxBinId,
       },
-      user.publicKey,
-      user.publicKey,
+      user,
+      user,
       slippagePercentage
     );
 
   // Get lookup table address if applicable
-  const altState = [];
+  const altState = {};
 
   if (lookupTableAddress) {
-    const altAccount = await connection.getAddressLookupTable(
-      lookupTableAddress
-    );
+    const altAccount = await fetchEncodedAccount(rpc, lookupTableAddress);
+    assertAccountExists(altAccount);
 
-    altState.push(altAccount.value);
+    // Addresses follow the 56 bytes lookup table metadata
+    altState[lookupTableAddress] = getArrayDecoder(getAddressDecoder(), {
+      size: "remainder",
+    }).decode(altAccount.data.subarray(56));
   }
 
   const allPromises = [];
-  const latestBlockhash = await connection.getLatestBlockhash();
+  const { value: latestBlockhash } = await rpc.getLatestBlockhash().send();
 
   for (const {
     positionKeypair,
     transactionInstructions,
   } of instructionsByPositions) {
     const transactions = transactionInstructions.map(async (ixs) => {
-      const messageV0 = new TransactionMessage({
-        payerKey: user.publicKey,
-        recentBlockhash: latestBlockhash.blockhash,
-        instructions: ixs,
-      }).compileToV0Message(altState);
-
-      const transaction = new VersionedTransaction(messageV0);
-      transaction.sign([user, positionKeypair]);
-
-      const signature = await connection.sendRawTransaction(
-        transaction.serialize()
+      const messageV0 = pipe(
+        createTransactionMessage({ version: 0 }),
+        (m) => setTransactionMessageFeePayerSigner(user, m),
+        (m) => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, m),
+        (m) =>
+          appendTransactionMessageInstructions(
+            [setComputeUnitLimitIx(), ...ixs],
+            m
+          ),
+        (m) => compressTransactionMessageUsingAddressLookupTables(m, altState)
       );
+
+      const transaction = await signTransactionMessageWithSigners(messageV0);
+      assertIsTransactionWithBlockhashLifetime(transaction);
+
+      const signature = getSignatureFromTransaction(transaction);
       console.log(signature);
 
-      return connection.confirmTransaction({
-        signature,
-        ...latestBlockhash,
-      });
+      return sendAndConfirm(transaction, { commitment: "confirmed" });
     });
 
     allPromises.push(transactions.flat());
@@ -368,7 +409,14 @@ async function initializePositionAndAddLiquidityByStrategyParallelExecution(
 }
 
 async function main() {
-  const dlmmPool = await DLMM.create(connection, poolAddress, {
+  user = await createKeyPairSignerFromBytes(
+    getBase58Encoder().encode(process.env.USER_PRIVATE_KEY)
+  );
+  newBalancePosition = await generateKeyPairSigner();
+  newImbalancePosition = await generateKeyPairSigner();
+  newOneSidePosition = await generateKeyPairSigner();
+
+  const dlmmPool = await DLMM.create(rpc, poolAddress, {
     cluster: "devnet",
   });
 

@@ -1,14 +1,12 @@
-import { Connection, Keypair, PublicKey, Transaction } from "@solana/web3.js";
+import { address, createSolanaRpc } from "@solana/kit";
 import { DLMM } from "../dlmm";
 
 async function fetchLbPairLockInfoExample() {
-  const poolAddress = new PublicKey(
-    "9DiruRpjnAnzhn6ts5HGLouHtJrT1JGsPbXNYCrFz2ad"
-  );
+  const poolAddress = address("9DiruRpjnAnzhn6ts5HGLouHtJrT1JGsPbXNYCrFz2ad");
 
-  let rpc = process.env.RPC || "https://api.mainnet-beta.solana.com";
-  const connection = new Connection(rpc, "finalized");
-  const dlmmPool = await DLMM.create(connection, poolAddress, {
+  let rpcUrl = process.env.RPC || "https://api.mainnet-beta.solana.com";
+  const rpc = createSolanaRpc(rpcUrl);
+  const dlmmPool = await DLMM.create(rpc, poolAddress, {
     cluster: "mainnet-beta",
   });
 

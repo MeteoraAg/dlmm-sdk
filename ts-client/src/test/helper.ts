@@ -1,18 +1,17 @@
 import {
-  Connection,
-  Keypair,
-  PublicKey,
-  sendAndConfirmTransaction,
-  SystemProgram,
-  Transaction,
-  TransactionInstruction,
-} from "@solana/web3.js";
-import { LbPosition, PositionData, PositionV2 } from "../dlmm/types";
+  getBase58Decoder,
+  getBase64Encoder,
+  type Address,
+  type Base58EncodedBytes,
+  type KeyPairSigner,
+  type Rpc,
+  type SolanaRpcApi,
+  type TransactionSigner,
+} from "@solana/kit";
+import { SYSTEM_PROGRAM_ADDRESS } from "@solana-program/system";
+import type { LiteSVM } from "litesvm";
+import { LbPosition, PositionData } from "../dlmm/types";
 import { DLMM } from "../dlmm";
-import BN from "bn.js";
-import { AnchorProvider, Program, Wallet } from "@coral-xyz/anchor";
-import IDL from "../dlmm/idl/idl.json";
-import { LbClmm } from "../dlmm/idl/idl";
 import { RebalancePosition } from "../dlmm/helpers/rebalance";
 import babar from "babar";
 import Decimal from "decimal.js";
@@ -21,19 +20,14 @@ import {
   getBinArrayLowerUpperBinId,
   getPriceOfBinByBinId,
 } from "../dlmm/helpers";
-
-export function createTestProgram(
-  connection: Connection,
-  programId: PublicKey,
-  keypair: Keypair,
-) {
-  const provider = new AnchorProvider(
-    connection,
-    new Wallet(keypair),
-    AnchorProvider.defaultOptions(),
-  );
-  return new Program<LbClmm>({ ...IDL, address: programId }, provider);
-}
+import { binArrayLbPairFilter } from "../dlmm/helpers/accountFilters";
+import {
+  BIN_ARRAY_DISCRIMINATOR,
+  fetchPositionV2,
+  getBinArrayDecoder,
+  getCreateOperatorAccountInstruction,
+} from "../generated";
+import { sendTransaction } from "./helpers";
 
 export function assertAmountWithPrecision(
   actualAmount: number,
@@ -63,21 +57,19 @@ export async function assertPosition({
   yAmount,
 }: {
   lbClmm: DLMM;
-  positionPubkey: PublicKey;
-  userPublicKey: PublicKey;
-  xAmount: BN;
-  yAmount: BN;
+  positionPubkey: Address;
+  userPublicKey: Address;
+  xAmount: bigint;
+  yAmount: bigint;
 }) {
-  const positionState: PositionV2 =
-    await lbClmm.program.account.positionV2.fetch(positionPubkey);
+  const positionState = (await fetchPositionV2(lbClmm.rpc, positionPubkey))
+    .data;
 
   const { userPositions } =
     await lbClmm.getPositionsByUserAndLbPair(userPublicKey);
 
   expect(userPositions.length).toBeGreaterThan(0);
-  const position = userPositions.find((ps) =>
-    ps.publicKey.equals(positionPubkey),
-  );
+  const position = userPositions.find((ps) => ps.publicKey === positionPubkey);
   expect(position).not.toBeUndefined();
   expect(position.positionData.positionBinData.length).toBe(
     positionState.upperBinId - positionState.lowerBinId + 1,
@@ -90,16 +82,16 @@ export async function assertPosition({
       position.positionData.positionBinData.length - 1
     ].binId,
   ).toBe(positionState.upperBinId);
-  expect(+position.positionData.totalXAmount).toBeLessThan(xAmount.toNumber());
+  expect(+position.positionData.totalXAmount).toBeLessThan(Number(xAmount));
   assertAmountWithPrecision(
     +position.positionData.totalXAmount,
-    xAmount.toNumber(),
+    Number(xAmount),
     5,
   );
-  expect(+position.positionData.totalYAmount).toBeLessThan(yAmount.toNumber());
+  expect(+position.positionData.totalYAmount).toBeLessThan(Number(yAmount));
   assertAmountWithPrecision(
     +position.positionData.totalYAmount,
-    yAmount.toNumber(),
+    Number(yAmount),
     5,
   );
 
@@ -120,13 +112,9 @@ export function assertEqRebalanceSimulationWithActualResult(
     simulatedAmountY.toString(),
   );
 
-  expect(position.positionData.lowerBinId).toBe(
-    rebalancePosition.lowerBinId.toNumber(),
-  );
+  expect(position.positionData.lowerBinId).toBe(rebalancePosition.lowerBinId);
 
-  expect(position.positionData.upperBinId).toBe(
-    rebalancePosition.upperBinId.toNumber(),
-  );
+  expect(position.positionData.upperBinId).toBe(rebalancePosition.upperBinId);
 
   expect(rebalancePosition.rebalancePositionBinData.length).toBe(
     position.positionData.positionBinData.length,
@@ -156,10 +144,11 @@ export function assertEqRebalanceSimulationWithActualResult(
 }
 
 export async function swap(
+  svm: LiteSVM,
   swapForY: boolean,
-  inAmount: BN,
+  inAmount: bigint,
   dlmm: DLMM,
-  keypair: Keypair,
+  keypair: TransactionSigner,
 ) {
   await dlmm.refetchStates();
   const inToken = swapForY ? dlmm.lbPair.tokenXMint : dlmm.lbPair.tokenYMint;
@@ -168,7 +157,7 @@ export async function swap(
   const { consumedInAmount } = await dlmm.swapQuote(
     inAmount,
     swapForY,
-    new BN(0),
+    0,
     binArrays,
     true,
   );
@@ -177,13 +166,11 @@ export async function swap(
     inToken,
     outToken,
     inAmount: consumedInAmount,
-    minOutAmount: new BN(0),
+    minOutAmount: 0n,
     binArraysPubkey: binArrays.map((binArray) => binArray.publicKey),
-    user: keypair.publicKey,
+    user: keypair,
   });
-  await sendAndConfirmTransaction(dlmm.program.provider.connection, swapTx, [
-    keypair,
-  ]);
+  await sendTransaction(svm, swapTx.instructions, keypair);
 }
 
 export function logPositionLiquidities(parsedPosition: PositionData) {
@@ -205,12 +192,13 @@ export function logPositionLiquidities(parsedPosition: PositionData) {
 }
 
 export function assertionWithTolerance(
-  actual: BN,
-  expected: BN,
-  tolerance: BN,
+  actual: bigint,
+  expected: bigint,
+  tolerance: bigint,
 ) {
   try {
-    expect(actual.sub(expected).abs().lte(tolerance)).toBeTruthy();
+    const diff = actual - expected;
+    expect((diff < 0n ? -diff : diff) <= tolerance).toBeTruthy();
   } catch (originalError) {
     const e = `E: ${originalError}. Assertion failed, actual: ${actual.toString()}, expected: ${expected.toString()}, tolerance: ${tolerance.toString()}`;
     throw new Error(e);
@@ -218,13 +206,14 @@ export function assertionWithTolerance(
 }
 
 export function assertionWithPercentageTolerance(
-  actual: BN,
-  expected: BN,
+  actual: bigint,
+  expected: bigint,
   tolerancePercentage: number,
 ) {
-  const tolerance = actual.sub(expected).abs().muln(100).div(actual);
+  const diff = actual - expected;
+  const tolerance = ((diff < 0n ? -diff : diff) * 100n) / actual;
   try {
-    expect(tolerance.ltn(tolerancePercentage)).toBeTruthy();
+    expect(tolerance < tolerancePercentage).toBeTruthy();
   } catch (originalError) {
     const e = `E: ${originalError}. Assertion failed, actual: ${actual.toString()}, expected: ${expected.toString()}, tolerance percentage: ${tolerancePercentage}`;
     throw new Error(e);
@@ -232,29 +221,45 @@ export function assertionWithPercentageTolerance(
 }
 
 export async function logLbPairLiquidities(
-  lbPair: PublicKey,
+  lbPair: Address,
   binStep: number,
-  program: Program<LbClmm>,
+  rpc: Rpc<SolanaRpcApi>,
+  programAddress: Address,
 ) {
-  const binArrays = await program.account.binArray.all([
-    {
-      memcmp: {
-        offset: 24,
-        bytes: lbPair.toBase58(),
-      },
-    },
-  ]);
+  const binArrays = (
+    await rpc
+      .getProgramAccounts(programAddress, {
+        encoding: "base64",
+        filters: [
+          {
+            memcmp: {
+              offset: 0n,
+              bytes: getBase58Decoder().decode(
+                BIN_ARRAY_DISCRIMINATOR,
+              ) as Base58EncodedBytes,
+              encoding: "base58",
+            },
+          },
+          binArrayLbPairFilter(lbPair),
+        ],
+      })
+      .send()
+  ).map(({ account }) =>
+    getBinArrayDecoder().decode(getBase64Encoder().encode(account.data[0])),
+  );
 
-  binArrays.sort((a, b) => a.account.index.cmp(b.account.index));
+  binArrays.sort((a, b) =>
+    a.index < b.index ? -1 : a.index > b.index ? 1 : 0,
+  );
 
   const liquidities = [];
   for (const binArray of binArrays) {
-    const [minBinId] = getBinArrayLowerUpperBinId(binArray.account.index);
+    const [minBinId] = getBinArrayLowerUpperBinId(binArray.index);
 
-    for (const [idx, bin] of binArray.account.bins.entries()) {
-      const binId = minBinId.toNumber() + idx;
+    for (const [idx, bin] of binArray.bins.entries()) {
+      const binId = Number(minBinId) + idx;
 
-      if (bin.liquiditySupply.isZero()) {
+      if (bin.liquiditySupply === 0n) {
         liquidities.push([binId, 0]);
         continue;
       }
@@ -289,60 +294,41 @@ export enum OperatorPermission {
 
 export function encodeOperatorPermissions(
   permissions: OperatorPermission[],
-): BN {
+): bigint {
   return permissions.reduce((acc, perm) => {
-    return acc.or(new BN(1).shln(perm));
-  }, new BN(0));
+    return acc | (1n << BigInt(perm));
+  }, 0n);
 }
 
 export async function createWhitelistOperator(
-  connection: Connection,
-  admin: Keypair,
-  whitelistOperator: PublicKey,
+  svm: LiteSVM,
+  admin: KeyPairSigner,
+  whitelistOperator: Address,
   permissions: OperatorPermission[],
-  programId: PublicKey,
+  programAddress: Address,
 ) {
   const encodedPermissions = encodeOperatorPermissions(permissions);
 
-  const program = createTestProgram(connection, programId, admin);
-  const operatorPda = deriveOperator(whitelistOperator, program.programId);
+  const operatorPda = await deriveOperator(whitelistOperator, programAddress);
 
-  const operatorAccount = await connection.getAccountInfo(operatorPda);
-  if (operatorAccount) {
+  const operatorAccount = svm.getAccount(operatorPda);
+  if (operatorAccount.exists) {
     return operatorPda;
   }
 
-  const createWhitelistOperatorIx = await program.methods
-    .createOperatorAccount(encodedPermissions)
-    .accountsPartial({
-      signer: admin.publicKey,
+  const createWhitelistOperatorIx = getCreateOperatorAccountInstruction(
+    {
+      signer: admin,
+      payer: admin,
       operator: operatorPda,
       whitelistedSigner: whitelistOperator,
-      systemProgram: SystemProgram.programId,
-    })
-    .instruction();
+      systemProgram: SYSTEM_PROGRAM_ADDRESS,
+      permission: encodedPermissions,
+    },
+    { programAddress },
+  );
 
-  const latestBlockhash = await connection.getLatestBlockhash();
-  const tx = new Transaction().add(createWhitelistOperatorIx);
-  tx.recentBlockhash = latestBlockhash.blockhash;
-  tx.feePayer = admin.publicKey;
-
-  await sendAndConfirmTransaction(connection, tx, [admin]);
+  await sendTransaction(svm, [createWhitelistOperatorIx], admin);
 
   return operatorPda;
-}
-
-export async function sendTransactionAndConfirm(
-  connection: Connection,
-  instructions: TransactionInstruction[],
-  feePayer: Keypair,
-  signers: Keypair[],
-) {
-  const latestBlockhash = await connection.getLatestBlockhash();
-  const tx = new Transaction({
-    ...latestBlockhash,
-    feePayer: feePayer.publicKey,
-  });
-  tx.add(...instructions);
-  return sendAndConfirmTransaction(connection, tx, [feePayer, ...signers]);
 }
