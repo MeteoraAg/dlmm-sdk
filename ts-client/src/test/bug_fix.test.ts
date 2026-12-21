@@ -29,6 +29,7 @@ import {
   deriveBinArrayBitmapExtension,
   deriveCustomizablePermissionlessLbPair,
   deriveEventAuthority,
+  deriveLbPair2,
   fromWeightDistributionToAmount,
   getBinArrayLowerUpperBinId,
   getPriceOfBinByBinId,
@@ -50,6 +51,7 @@ import {
   getBinArrayDecoder,
   getGoToABinInstruction,
   getInitializeBinArrayBitmapExtensionInstruction,
+  getLbPairEncoder,
   getPositionV2Decoder,
   getPositionV2Encoder,
   INITIALIZE_BIN_ARRAY_DISCRIMINATOR,
@@ -1368,5 +1370,48 @@ describe("Bug fixes", () => {
     await expect(getTokenDecimals(rpc, foreignMint)).rejects.toThrow(
       "is not a token mint",
     );
+  });
+
+  it("createLbPair looks for an existing pair in the program of its options", async () => {
+    const user = await generateKeyPairSigner();
+    svm.airdrop(user.address, lamports(5_000_000_000n));
+    const customProgram = (await generateKeyPairSigner()).address;
+
+    const dlmm = await newPair(user, NATIVE_MINT);
+    const [pairKey] = await deriveLbPair2(
+      dlmm.tokenX.publicKey,
+      dlmm.tokenY.publicKey,
+      10,
+      7777,
+      customProgram,
+    );
+    const pairAccount = svm.getAccount(dlmm.pubkey);
+    assertAccountExists(pairAccount);
+    const { parameters } = dlmm.lbPair;
+    svm.setAccount({
+      ...pairAccount,
+      address: pairKey,
+      programAddress: customProgram,
+      data: new Uint8Array(
+        getLbPairEncoder().encode({
+          ...dlmm.lbPair,
+          parameters: { ...parameters, baseFeePowerFactor: 0 },
+        }),
+      ),
+    });
+
+    await expect(
+      DLMM.createLbPair(
+        rpc,
+        user,
+        dlmm.tokenX.publicKey,
+        dlmm.tokenY.publicKey,
+        10,
+        7777,
+        customProgram,
+        0,
+        { programAddress: customProgram },
+      ),
+    ).rejects.toThrow("Pool already exists");
   });
 });

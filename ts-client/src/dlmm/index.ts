@@ -2062,6 +2062,9 @@ export class DLMM {
       binStep,
       baseFactor,
       0,
+      undefined,
+      undefined,
+      opt,
     );
 
     if (existsPool) {

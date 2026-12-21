@@ -41,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `setPairStatus` passes the operator account of the signer, which the program requires. It could not build the instruction before.
+- `createLbPair` looks for an existing pair in the program that `opt` names. It looked in the default program before.
 - `isSwapDisabled` compares the current point with the activation point as numbers. It compared their decimal strings before, which gave the wrong answer when the two had a different number of digits.
 - `getTokenDecimals` and `getTokenBalance` read Token 2022 mints and token accounts. They threw for them before.
 - `simulateRebalancePosition` and `simulateRebalancePositionWithBalancedStrategy` count the rent of the bin array bitmap extension only when the rebalance needs the extension and it does not exist yet. They counted it for every rebalance before.
