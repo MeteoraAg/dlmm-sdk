@@ -718,7 +718,9 @@ export class RebalancePosition {
     const binArrays = new Map(
       accounts.map((account, i) => [
         binArrayIndexes[i],
-        account.exists ? decodeBinArray(account).data : null,
+        account.exists && account.programAddress === this.programAddress
+          ? decodeBinArray(account).data
+          : null,
       ]),
     );
 

@@ -273,7 +273,7 @@ export async function fetchBinArrayExistence(
   return binArrayIndexes.map((index, i) => ({
     index,
     address: addresses[i],
-    exists: accounts[i].exists,
+    exists: accounts[i].exists && accounts[i].programAddress === programAddress,
   }));
 }
 

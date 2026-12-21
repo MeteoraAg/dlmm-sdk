@@ -27,6 +27,7 @@ import {
 } from "../dlmm/constants";
 import IDL from "../dlmm/idl/idl.json";
 import {
+  binIdToBinArrayIndex,
   deriveBinArray,
   deriveBinArrayBitmapExtension,
   deriveLbPairWithPresetParamWithIndexKey,
@@ -111,6 +112,12 @@ function getAccountLamports(address: Address) {
   const account = svm.getAccount(address);
   assertAccountExists(account);
   return account.lamports;
+}
+
+function getAccountOwner(address: Address) {
+  const account = svm.getAccount(address);
+  assertAccountExists(account);
+  return account.programAddress;
 }
 
 describe("Rebalance", () => {
@@ -1614,6 +1621,66 @@ describe("Rebalance", () => {
     for (const address of windowOnly) {
       expect(svm.getAccount(address).exists).toBe(false);
     }
+  });
+
+  it("Rebalance initializes a bin array whose address only holds lamports", async () => {
+    const dlmm = await createPool(NATIVE_MINT, USDC, 30);
+    const activeId = dlmm.lbPair.activeId;
+    await createPositionWithSpot(
+      dlmm,
+      activeId - 20,
+      activeId + 20,
+      10_000_000_000n,
+    );
+    const positionKeypair = await generateKeyPairSigner();
+    const initPositionTx = await dlmm.createEmptyPosition({
+      positionPubKey: positionKeypair,
+      user: adminKeypair,
+      minBinId: activeId - 30,
+      maxBinId: activeId + 30,
+    });
+    await sendTransaction(svm, initPositionTx.instructions, adminKeypair);
+    const position = positionKeypair.address;
+    const { positionData } = await dlmm.getPosition(position);
+    const deposit = {
+      ...buildLiquidityStrategyParameters(
+        1_000_000_000n,
+        0n,
+        100,
+        110,
+        dlmm.lbPair.binStep,
+        false,
+        activeId,
+        getLiquidityStrategyParameterBuilder(StrategyType.Spot),
+      ),
+      minDeltaId: 100,
+      maxDeltaId: 110,
+      favorXInActiveBin: false,
+    };
+    const [binArray] = await deriveBinArray(
+      dlmm.pubkey,
+      binIdToBinArrayIndex(activeId + 100),
+      programId,
+    );
+    svm.airdrop(binArray, lamports(LAMPORTS_PER_SOL));
+    expect(getAccountOwner(binArray)).toBe(SYSTEM_PROGRAM_ADDRESS);
+
+    const simulation = await dlmm.simulateRebalancePosition(
+      position,
+      positionData,
+      true,
+      true,
+      [deposit],
+      [],
+    );
+    const { initBinArrayInstructions, rebalancePositionInstruction } =
+      await dlmm.rebalancePosition(simulation, 0, adminKeypair);
+    for (const ix of initBinArrayInstructions) {
+      await sendTransaction(svm, [ix], adminKeypair);
+    }
+    await sendTransaction(svm, rebalancePositionInstruction, adminKeypair);
+
+    expect(getAccountOwner(binArray)).toBe(programId);
   });
 
   it("Rebalance wraps enough SOL when the active bin falls and the max deposit is unbounded", async () => {
