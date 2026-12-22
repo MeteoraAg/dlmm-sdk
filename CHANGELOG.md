@@ -19,6 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+## @meteora-ag/dlmm [1.9.17]
+
+### Added
+
+- Added `findBinsBelowMinimumLiquidity`. It returns the bins of a deposit that program 0.13.1 rejects because the position's liquidity share in the bin would stay below `MINIMUM_LIQUIDITY`, counting the composition fee of a deposit into the active bin. In a bin without liquidity, that is a deposit worth less than one base unit of token Y. The strategy deposit methods send a deposit as given, so call it first to warn before sending.
+
 ## @meteora-ag/dlmm [1.9.16]
 
 ### Added

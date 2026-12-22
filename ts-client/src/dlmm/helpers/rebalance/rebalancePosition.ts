@@ -8,12 +8,14 @@ import {
   BASIS_POINT_MAX,
   DEFAULT_BIN_PER_POSITION,
   FEE_PRECISION,
+  MINIMUM_LIQUIDITY,
   SCALE_OFFSET,
 } from "../../constants";
 import { LbClmm } from "../../idl/idl";
 import {
   Bin,
   BinArray,
+  BinLiquidity,
   Clock,
   ClockLayout,
   LbPair,
@@ -391,6 +393,205 @@ export interface CreateRebalancePositionParams {
   positionData: PositionData;
   shouldClaimFee: boolean;
   shouldClaimReward: boolean;
+}
+
+function absDiff(a: BN, b: BN) {
+  return a.gt(b) ? a.sub(b) : b.sub(a);
+}
+
+function getLiquidityShare(
+  inLiquidity: BN,
+  binLiquidity: BN,
+  liquiditySupply: BN,
+) {
+  return inLiquidity.mul(liquiditySupply).div(binLiquidity);
+}
+
+function getPositionAmount(
+  liquidityShare: BN,
+  binAmount: BN,
+  liquiditySupply: BN,
+) {
+  return liquiditySupply.isZero()
+    ? new BN(0)
+    : liquidityShare.mul(binAmount).div(liquiditySupply);
+}
+
+function getDepositParameters(
+  lbPair: LbPair,
+  timestamp: BN,
+  isActiveBin: boolean,
+) {
+  const vParameters = Object.assign({}, lbPair.vParameters);
+  const sParameters = Object.assign({}, lbPair.parameters);
+  if (isActiveBin) {
+    DLMM.updateReference(
+      lbPair.activeId,
+      vParameters,
+      sParameters,
+      timestamp.toNumber(),
+    );
+    DLMM.updateVolatilityAccumulator(vParameters, sParameters, lbPair.activeId);
+  }
+  return { sParameters, vParameters };
+}
+
+function getDepositLiquidityShare(
+  binStep: number,
+  sParameters: sParameters,
+  vParameters: vParameters,
+  binId: number,
+  amountX: BN,
+  amountY: BN,
+  bin: { amountX: BN; amountY: BN; supply: BN },
+  isActiveBin: boolean,
+) {
+  const price = getQPriceFromId(new BN(binId), new BN(binStep));
+  const inLiquidity = getLiquidity(amountX, amountY, price);
+  const binLiquidity = getLiquidity(bin.amountX, bin.amountY, price);
+  const supply = bin.supply;
+
+  const liquidityShare = supply.isZero()
+    ? inLiquidity
+    : getLiquidityShare(inLiquidity, binLiquidity, supply);
+
+  if (supply.isZero() || !isActiveBin) {
+    return liquidityShare;
+  }
+
+  const outAmountX = getPositionAmount(
+    liquidityShare,
+    amountX.add(bin.amountX),
+    supply.add(liquidityShare),
+  );
+  const outAmountY = getPositionAmount(
+    liquidityShare,
+    amountY.add(bin.amountY),
+    supply.add(liquidityShare),
+  );
+
+  if (outAmountX.lte(amountX) && outAmountY.lte(amountY)) {
+    return liquidityShare;
+  }
+
+  const swapForY = outAmountY.gt(amountY);
+  const collectOnInputOnly = sParameters.collectFeeMode === 0;
+  const feesOnInput = collectOnInputOnly || !swapForY;
+  const feesOnTokenX = collectOnInputOnly && swapForY;
+
+  const deltaAmount = feesOnTokenX
+    ? absDiff(outAmountX, amountX)
+    : absDiff(outAmountY, amountY);
+  const totalFeeRate = getTotalFee(binStep, sParameters, vParameters);
+  const compositionFee = deltaAmount
+    .mul(totalFeeRate)
+    .mul(FEE_PRECISION.add(totalFeeRate))
+    .div(FEE_PRECISION.pow(new BN(2)));
+  const protocolFee = compositionFee
+    .mul(new BN(sParameters.protocolShare))
+    .div(new BN(BASIS_POINT_MAX));
+
+  const compositionFeeX = feesOnTokenX ? compositionFee : new BN(0);
+  const compositionFeeY = feesOnTokenX ? new BN(0) : compositionFee;
+  const protocolFeeX = feesOnTokenX ? protocolFee : new BN(0);
+  const protocolFeeY = feesOnTokenX ? new BN(0) : protocolFee;
+
+  let userLiquidity: BN;
+  let updatedBinLiquidity: BN;
+
+  if (feesOnInput) {
+    userLiquidity = getLiquidity(
+      amountX.sub(compositionFeeX),
+      amountY.sub(compositionFeeY),
+      price,
+    );
+    updatedBinLiquidity = getLiquidity(
+      bin.amountX.add(compositionFeeX).sub(protocolFeeX),
+      bin.amountY.add(compositionFeeY).sub(protocolFeeY),
+      price,
+    );
+  } else {
+    const compositionFeeLiquidity = getLiquidity(
+      compositionFeeX,
+      compositionFeeY,
+      price,
+    );
+    const protocolFeeLiquidity = getLiquidity(
+      protocolFeeX,
+      protocolFeeY,
+      price,
+    );
+    userLiquidity = inLiquidity.sub(compositionFeeLiquidity);
+    updatedBinLiquidity = binLiquidity
+      .add(compositionFeeLiquidity)
+      .sub(protocolFeeLiquidity);
+  }
+
+  return getLiquidityShare(userLiquidity, updatedBinLiquidity, supply);
+}
+
+export type BinDepositState = Pick<
+  BinLiquidity,
+  "xAmount" | "yAmount" | "supply"
+> & { positionShare?: BN };
+
+/**
+ * Returns the bins of a deposit that the program rejects for the position's
+ * liquidity share: the share the deposit adds rounds to zero, or the
+ * position's share in the bin stays below `MINIMUM_LIQUIDITY`. The share is
+ * computed as the program computes it for a deposit at `lbPair` and `clock`,
+ * with the composition fee of a deposit into the active bin.
+ *
+ * @param amounts The amount each bin receives after transfer fees, as
+ * `toAmountsBothSideByStrategy` returns them.
+ * @param lbPair The pair state, such as `dlmm.lbPair`.
+ * @param clock The clock, such as `dlmm.clock`.
+ * @param binStates Bins that already hold liquidity, by bin ID: a `BinLiquidity`
+ * from `getBinsBetweenLowerAndUpperBound`, with the position's
+ * `positionLiquidity` from `getPosition`, passed as
+ * `new BN(positionLiquidity)`, as `positionShare`. A bin not in the map counts
+ * as empty.
+ */
+export function findBinsBelowMinimumLiquidity(
+  amounts: { binId: number; amountX: BN; amountY: BN }[],
+  lbPair: LbPair,
+  clock: Clock,
+  binStates?: Map<number, BinDepositState>,
+): { binId: number; amountX: BN; amountY: BN }[] {
+  return amounts.filter(({ binId, amountX, amountY }) => {
+    if (amountX.isZero() && amountY.isZero()) {
+      return false;
+    }
+
+    const state = binStates?.get(binId);
+    const isActiveBin = binId === lbPair.activeId;
+    const { sParameters, vParameters } = getDepositParameters(
+      lbPair,
+      clock.unixTimestamp,
+      isActiveBin,
+    );
+    const liquidityShare = getDepositLiquidityShare(
+      lbPair.binStep,
+      sParameters,
+      vParameters,
+      binId,
+      amountX,
+      amountY,
+      {
+        amountX: state?.xAmount ?? new BN(0),
+        amountY: state?.yAmount ?? new BN(0),
+        supply: state?.supply ?? new BN(0),
+      },
+      isActiveBin,
+    );
+
+    return (
+      liquidityShare.isZero() ||
+      (state?.positionShare ?? new BN(0))
+        .add(liquidityShare)
+        .lt(MINIMUM_LIQUIDITY)
+    );
+  });
 }
 
 export class RebalancePosition {
