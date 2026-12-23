@@ -11,6 +11,7 @@ import {
   BASIS_POINT_MAX,
   DEFAULT_BIN_PER_POSITION,
   FEE_PRECISION,
+  MINIMUM_LIQUIDITY,
   SCALE_OFFSET,
 } from "../../constants";
 import {
@@ -21,6 +22,8 @@ import {
 } from "../../../generated";
 import {
   Bin,
+  BinLiquidity,
+  Clock,
   ClockLayout,
   DlmmRpc,
   LbPair,
@@ -325,6 +328,25 @@ function refreshPositionAmounts(binData: RebalancePositionBinData) {
   );
 }
 
+function getDepositParameters(
+  lbPair: LbPair,
+  timestamp: bigint,
+  isActiveBin: boolean,
+) {
+  const vParameters = Object.assign({}, lbPair.vParameters);
+  const sParameters = Object.assign({}, lbPair.parameters);
+  if (isActiveBin) {
+    DLMM.updateReference(
+      lbPair.activeId,
+      vParameters,
+      sParameters,
+      Number(timestamp),
+    );
+    DLMM.updateVolatilityAccumulator(vParameters, sParameters, lbPair.activeId);
+  }
+  return { sParameters, vParameters };
+}
+
 function getDepositBinResult(
   binStep: number,
   sParameters: sParameters,
@@ -332,7 +354,10 @@ function getDepositBinResult(
   binId: number,
   amountX: bigint,
   amountY: bigint,
-  bin: RebalancePositionBinData,
+  bin: Pick<
+    RebalancePositionBinData,
+    "binAmountX" | "binAmountY" | "binLiquiditySupply"
+  >,
   isActiveBin: boolean,
 ) {
   const price = getQPriceFromId(binId, binStep);
@@ -430,6 +455,67 @@ function getDepositBinResult(
     amountXDelta: amountX - protocolFeeX,
     amountYDelta: amountY - protocolFeeY,
   };
+}
+
+export type BinDepositState = Pick<
+  BinLiquidity,
+  "xAmount" | "yAmount" | "supply"
+> & { positionShare?: bigint };
+
+/**
+ * Returns the bins of a deposit that the program rejects for the position's
+ * liquidity share: the share the deposit adds rounds to zero, or the
+ * position's share in the bin stays below `MINIMUM_LIQUIDITY`. The share is
+ * computed as the program computes it for a deposit at `lbPair` and `clock`,
+ * with the composition fee of a deposit into the active bin.
+ *
+ * @param amounts The amount each bin receives after transfer fees, as
+ * `toAmountsBothSideByStrategy` returns them.
+ * @param lbPair The pair state, such as `dlmm.lbPair`.
+ * @param clock The clock, such as `dlmm.clock`.
+ * @param binStates Bins that already hold liquidity, by bin ID: a `BinLiquidity`
+ * from `getBinsBetweenLowerAndUpperBound`, with the position's
+ * `positionLiquidity` from `getPosition` as `positionShare`. A bin not in the
+ * map counts as empty.
+ */
+export function findBinsBelowMinimumLiquidity(
+  amounts: { binId: number; amountX: bigint; amountY: bigint }[],
+  lbPair: LbPair,
+  clock: Clock,
+  binStates?: Map<number, BinDepositState>,
+): { binId: number; amountX: bigint; amountY: bigint }[] {
+  return amounts.filter(({ binId, amountX, amountY }) => {
+    if (amountX === 0n && amountY === 0n) {
+      return false;
+    }
+
+    const state = binStates?.get(binId);
+    const isActiveBin = binId === lbPair.activeId;
+    const { sParameters, vParameters } = getDepositParameters(
+      lbPair,
+      clock.unixTimestamp,
+      isActiveBin,
+    );
+    const { liquidityShare } = getDepositBinResult(
+      lbPair.binStep,
+      sParameters,
+      vParameters,
+      binId,
+      amountX,
+      amountY,
+      {
+        binAmountX: state?.xAmount ?? 0n,
+        binAmountY: state?.yAmount ?? 0n,
+        binLiquiditySupply: state?.supply ?? 0n,
+      },
+      isActiveBin,
+    );
+
+    return (
+      liquidityShare === 0n ||
+      (state?.positionShare ?? 0n) + liquidityShare < MINIMUM_LIQUIDITY
+    );
+  });
 }
 
 function absDiff(a: bigint, b: bigint) {
@@ -616,17 +702,11 @@ export class RebalancePosition {
         )!;
 
         const isActiveBin = binId === activeId;
-        const vParameters = Object.assign({}, this.lbPair.vParameters);
-        const sParameters = Object.assign({}, this.lbPair.parameters);
-        if (isActiveBin) {
-          DLMM.updateReference(
-            activeId,
-            vParameters,
-            sParameters,
-            Number(this.currentTimestamp),
-          );
-          DLMM.updateVolatilityAccumulator(vParameters, sParameters, activeId);
-        }
+        const { sParameters, vParameters } = getDepositParameters(
+          this.lbPair,
+          this.currentTimestamp,
+          isActiveBin,
+        );
 
         const { liquidityShare, amountXDelta, amountYDelta } =
           getDepositBinResult(
