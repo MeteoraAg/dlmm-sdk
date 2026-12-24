@@ -1,30 +1,77 @@
 import {
-  BN,
-  IdlAccounts,
-  IdlTypes,
-  Program,
-  ProgramAccount,
-} from "@coral-xyz/anchor";
-import { LbClmm } from "../idl/idl";
+  getI64Decoder,
+  getStructDecoder,
+  getU64Decoder,
+  address,
+  type Account,
+  type AccountMeta,
+  type Address,
+  type GetAccountInfoApi,
+  type GetMinimumBalanceForRentExemptionApi,
+  type GetMultipleAccountsApi,
+  type GetProgramAccountsApi,
+  type EncodedAccount,
+  type Instruction,
+  type Rpc,
+  type TransactionSigner,
+} from "@solana/kit";
+import type { Mint } from "@solana-program/token-2022";
+import {
+  StrategyType as GeneratedStrategyType,
+  type AddLiquidityParamsArgs,
+  type Bin,
+  type BinArray,
+  type BinArrayBitmapExtension,
+  type BinLiquidityDistribution,
+  type BinLiquidityReduction,
+  type CompressedBinDepositAmount,
+  type CustomizableParams,
+  type FeeInfo as GeneratedFeeInfo,
+  type InitPermissionPairIx,
+  type LbPair,
+  type LimitOrder,
+  type LimitOrderBinData,
+  type LiquidityOneSideParameter,
+  type LiquidityParameter,
+  type LiquidityParameterByStrategy,
+  type LiquidityParameterByStrategyOneSide,
+  type LiquidityParameterByWeight,
+  type Oracle,
+  type PlaceLimitOrderParams,
+  type PositionBinData as GeneratedPositionBinData,
+  type PositionV2,
+  type PresetParameter,
+  type PresetParameter2,
+  type RemainingAccountsInfo,
+  type RemainingAccountsSlice,
+  type RemoveLiquidityParamsArgs,
+  type ResizeSide as GeneratedResizeSide,
+  type RewardInfo,
+  type StrategyParameters as GeneratedStrategyParameters,
+  type UserRewardInfo,
+} from "../../generated";
 import {
   decodeRewardPerTokenStored,
   getPriceOfBinByBinId,
   isSupportLimitOrder,
+  TokenScale,
 } from "../helpers";
-import {
-  AccountInfo,
-  AccountMeta,
-  Keypair,
-  PublicKey,
-  TransactionInstruction,
-} from "@solana/web3.js";
 import Decimal from "decimal.js";
-import { u64, i64, struct, rustEnum } from "@coral-xyz/borsh";
-import { Mint } from "@solana/spl-token";
-import { AllAccountsMap } from "@coral-xyz/anchor/dist/cjs/program/namespace/types";
 import { RebalancePosition, SimulateRebalanceResp } from "../helpers/rebalance";
 import { FunctionType } from "../constants";
 import { ParsedLimitOrder } from "../helpers/limitOrders";
+
+export type DlmmRpc = Rpc<
+  GetAccountInfoApi &
+    GetMultipleAccountsApi &
+    GetProgramAccountsApi &
+    GetMinimumBalanceForRentExemptionApi
+>;
+
+export interface ProgramAccount<T> {
+  publicKey: Address;
+  account: T;
+}
 
 export interface FeeInfo {
   baseFeeRatePercentage: Decimal;
@@ -34,103 +81,101 @@ export interface FeeInfo {
 
 export interface BinAndAmount {
   binId: number;
-  xAmountBpsOfTotal: BN;
-  yAmountBpsOfTotal: BN;
+  xAmountBpsOfTotal: number;
+  yAmountBpsOfTotal: number;
 }
 
 export interface TokenReserve {
-  publicKey: PublicKey;
-  reserve: PublicKey;
-  mint: Mint;
+  publicKey: Address;
+  reserve: Address;
+  mint: Account<Mint>;
   amount: bigint;
-  owner: PublicKey;
+  owner: Address;
   transferHookAccountMetas: AccountMeta[];
 }
 
-export type ClmmProgram = Program<LbClmm>;
+export type AccountName =
+  | "binArray"
+  | "binArrayBitmapExtension"
+  | "claimFeeOperator"
+  | "dummyZcAccount"
+  | "lbPair"
+  | "limitOrder"
+  | "operator"
+  | "oracle"
+  | "positionV2"
+  | "presetParameter"
+  | "presetParameter2"
+  | "tokenBadge";
 
-export type LbPair = IdlAccounts<LbClmm>["lbPair"];
-export type LbPairAccount = ProgramAccount<IdlAccounts<LbClmm>["lbPair"]>;
+export type { LbPair };
+export type LbPairAccount = ProgramAccount<LbPair>;
 
-export type AccountName = keyof AllAccountsMap<LbClmm>;
+export type { Bin, BinArray };
+export type BinArrayAccount = ProgramAccount<BinArray>;
 
-export type Bin = IdlTypes<LbClmm>["bin"];
-export type BinArray = IdlAccounts<LbClmm>["binArray"];
-export type BinArrayAccount = ProgramAccount<IdlAccounts<LbClmm>["binArray"]>;
+export type { PositionV2, LimitOrder };
 
-export type PositionV2 = IdlAccounts<LbClmm>["positionV2"];
-export type LimitOrder = IdlAccounts<LbClmm>["limitOrder"];
+export type { PresetParameter, PresetParameter2 };
 
-export type PresetParameter = IdlAccounts<LbClmm>["presetParameter"];
-export type PresetParameter2 = IdlAccounts<LbClmm>["presetParameter2"];
+export type vParameters = LbPair["vParameters"];
+export type sParameters = LbPair["parameters"];
+export type RewardInfos = LbPair["rewardInfos"];
+export type { RewardInfo };
 
-export type vParameters = IdlAccounts<LbClmm>["lbPair"]["vParameters"];
-export type sParameters = IdlAccounts<LbClmm>["lbPair"]["parameters"];
-export type RewardInfos = IdlAccounts<LbClmm>["lbPair"]["rewardInfos"];
-export type RewardInfo = IdlTypes<LbClmm>["rewardInfo"];
+export type { UserRewardInfo };
+export type UserFeeInfo = GeneratedFeeInfo;
+export type RebalanceAddLiquidityParam = AddLiquidityParamsArgs;
+export type RebalanceRemoveLiquidityParam = RemoveLiquidityParamsArgs & {
+  minBinId: number | null;
+  maxBinId: number | null;
+};
 
-export type UserRewardInfo = IdlTypes<LbClmm>["userRewardInfo"];
-export type UserFeeInfo = IdlTypes<LbClmm>["feeInfo"];
-export type RebalanceAddLiquidityParam = IdlTypes<LbClmm>["addLiquidityParams"];
-export type RebalanceRemoveLiquidityParam =
-  IdlTypes<LbClmm>["removeLiquidityParams"];
+export type { InitPermissionPairIx };
+export type InitCustomizablePermissionlessPairIx = CustomizableParams;
 
-export type InitPermissionPairIx = IdlTypes<LbClmm>["initPermissionPairIx"];
-export type InitCustomizablePermissionlessPairIx =
-  IdlTypes<LbClmm>["customizableParams"];
+export type { BinLiquidityDistribution, BinLiquidityReduction };
 
-export type BinLiquidityDistribution =
-  IdlTypes<LbClmm>["binLiquidityDistribution"];
-export type BinLiquidityReduction = IdlTypes<LbClmm>["binLiquidityReduction"];
+export type BinArrayBitmapExtensionAccount =
+  ProgramAccount<BinArrayBitmapExtension>;
+export type { BinArrayBitmapExtension };
 
-export type BinArrayBitmapExtensionAccount = ProgramAccount<
-  IdlAccounts<LbClmm>["binArrayBitmapExtension"]
->;
-export type BinArrayBitmapExtension =
-  IdlAccounts<LbClmm>["binArrayBitmapExtension"];
+export type {
+  LiquidityParameterByWeight,
+  LiquidityOneSideParameter,
+  LiquidityParameterByStrategy,
+  LiquidityParameterByStrategyOneSide,
+  LiquidityParameter,
+};
 
-export type LiquidityParameterByWeight =
-  IdlTypes<LbClmm>["liquidityParameterByWeight"];
-export type LiquidityOneSideParameter =
-  IdlTypes<LbClmm>["liquidityOneSideParameter"];
+export type ProgramStrategyParameter = GeneratedStrategyParameters;
+export { GeneratedStrategyType as ProgramStrategyType };
 
-export type LiquidityParameterByStrategy =
-  IdlTypes<LbClmm>["liquidityParameterByStrategy"];
-export type LiquidityParameterByStrategyOneSide =
-  IdlTypes<LbClmm>["liquidityParameterByStrategyOneSide"];
-export type LiquidityParameter = IdlTypes<LbClmm>["liquidityParameter"];
+export type RemainingAccountInfo = RemainingAccountsInfo;
+export type RemainingAccountsInfoSlice = RemainingAccountsSlice;
 
-export type ProgramStrategyParameter = IdlTypes<LbClmm>["strategyParameters"];
-export type ProgramStrategyType = IdlTypes<LbClmm>["strategyType"];
-
-export type RemainingAccountInfo = IdlTypes<LbClmm>["remainingAccountsInfo"];
-export type RemainingAccountsInfoSlice =
-  IdlTypes<LbClmm>["remainingAccountsSlice"];
-
-export type CompressedBinDepositAmount =
-  IdlTypes<LbClmm>["compressedBinDepositAmount"];
+export type { CompressedBinDepositAmount };
 export type CompressedBinDepositAmounts = CompressedBinDepositAmount[];
 
-export type ResizeSideEnum = IdlTypes<LbClmm>["resizeSide"];
-export type ExtendedPositionBinData = IdlTypes<LbClmm>["positionBinData"];
+export type ResizeSideEnum = GeneratedResizeSide;
+export type ExtendedPositionBinData = GeneratedPositionBinData;
 
-export type LimitOrderBinData = IdlTypes<LbClmm>["limitOrderBinData"];
-export type PlaceLimitOrderParams = IdlTypes<LbClmm>["placeLimitOrderParams"];
+export type { LimitOrderBinData, PlaceLimitOrderParams };
 
 export interface ParsedLimitOrderWithPubkey {
-  publicKey: PublicKey;
+  publicKey: Address;
   limitOrderData: ParsedLimitOrder;
 }
-export type Oracle = IdlTypes<LbClmm>["oracle"];
+export type { Oracle };
 
 export interface LbPosition {
-  publicKey: PublicKey;
+  publicKey: Address;
   positionData: PositionData;
   version: PositionVersion;
 }
 
 export interface PositionInfo {
-  publicKey: PublicKey;
+  publicKey: Address;
   lbPair: LbPair;
   tokenX: TokenReserve;
   tokenY: TokenReserve;
@@ -138,7 +183,7 @@ export interface PositionInfo {
 }
 
 export interface LimitOrderInfo {
-  publicKey: PublicKey;
+  publicKey: Address;
   lbPair: LbPair;
   tokenX: TokenReserve;
   tokenY: TokenReserve;
@@ -157,13 +202,13 @@ export interface EmissionRate {
 }
 
 export interface SwapFee {
-  feeX: BN;
-  feeY: BN;
+  feeX: bigint;
+  feeY: bigint;
 }
 
 export interface LMRewards {
-  rewardOne: BN;
-  rewardTwo: BN;
+  rewardOne: bigint;
+  rewardTwo: bigint;
 }
 
 export enum PositionVersion {
@@ -186,12 +231,12 @@ export enum ShrinkMode {
 }
 
 export const Strategy = {
-  SpotBalanced: { spotBalanced: {} },
-  CurveBalanced: { curveBalanced: {} },
-  BidAskBalanced: { bidAskBalanced: {} },
-  SpotImBalanced: { spotImBalanced: {} },
-  CurveImBalanced: { curveImBalanced: {} },
-  BidAskImBalanced: { bidAskImBalanced: {} },
+  SpotBalanced: GeneratedStrategyType.SpotBalanced,
+  CurveBalanced: GeneratedStrategyType.CurveBalanced,
+  BidAskBalanced: GeneratedStrategyType.BidAskBalanced,
+  SpotImBalanced: GeneratedStrategyType.SpotImBalanced,
+  CurveImBalanced: GeneratedStrategyType.CurveImBalanced,
+  BidAskImBalanced: GeneratedStrategyType.BidAskImBalanced,
 };
 
 export enum StrategyType {
@@ -224,75 +269,86 @@ export interface TQuoteCreatePositionParams {
 }
 
 export interface TInitializePositionAndAddLiquidityParams {
-  positionPubKey: PublicKey;
-  totalXAmount: BN;
-  totalYAmount: BN;
+  positionPubKey: TransactionSigner;
+  totalXAmount: bigint;
+  totalYAmount: bigint;
   xYAmountDistribution: BinAndAmount[];
-  user: PublicKey;
+  user: TransactionSigner;
   slippage?: number;
 }
 
 export interface TInitializePositionAndAddLiquidityParamsByStrategy {
-  positionPubKey: PublicKey;
-  totalXAmount: BN;
-  totalYAmount: BN;
+  positionPubKey: TransactionSigner;
+  totalXAmount: bigint;
+  totalYAmount: bigint;
   strategy: StrategyParameters;
-  user: PublicKey;
+  user: TransactionSigner;
   slippage?: number;
 }
 
+export type TAddLiquidityParams = Omit<
+  TInitializePositionAndAddLiquidityParams,
+  "positionPubKey"
+> & { positionPubKey: Address };
+
+export type TAddLiquidityParamsByStrategy = Omit<
+  TInitializePositionAndAddLiquidityParamsByStrategy,
+  "positionPubKey"
+> & { positionPubKey: Address };
+
 export interface InitializeMultiplePositionAndAddLiquidityByStrategyResponse {
   instructionsByPositions: {
-    positionKeypair: Keypair;
-    initializePositionIx: TransactionInstruction;
-    initializeAtaIxs: TransactionInstruction[];
-    addLiquidityIxs: TransactionInstruction[][];
+    positionKeypair: TransactionSigner;
+    initializePositionIx: Instruction;
+    initializeAtaIxs: Instruction[];
+    addLiquidityIxs: Instruction[][];
   }[];
 }
 
 export interface InitializeMultiplePositionAndAddLiquidityByStrategyResponse2 {
   instructionsByPositions: {
-    positionKeypair: Keypair;
-    transactionInstructions: TransactionInstruction[][];
+    positionKeypair: TransactionSigner;
+    transactionInstructions: Instruction[][];
   }[];
-  lookupTableAddress?: PublicKey;
+  lookupTableAddress?: Address;
 }
 
 export interface TInitializeMultiplePositionAndAddLiquidityParamsByStrategy {
-  totalXAmount: BN;
-  totalYAmount: BN;
+  totalXAmount: bigint;
+  totalYAmount: bigint;
   strategy: StrategyParameters;
-  user: PublicKey;
+  user: TransactionSigner;
   slippage?: number;
-  customKeyPairGenerator?: () => Promise<Keypair>;
+  customKeyPairGenerator?: () => Promise<TransactionSigner>;
 }
 
 export interface BinLiquidity {
   binId: number;
-  xAmount: BN;
-  yAmount: BN;
-  supply: BN;
+  xAmount: bigint;
+  yAmount: bigint;
+  supply: bigint;
   version: number;
   price: string;
   pricePerToken: string;
-  feeAmountXPerTokenStored: BN;
-  feeAmountYPerTokenStored: BN;
+  pricePerTokenScaled: string;
+  feeAmountXPerTokenStored: bigint;
+  feeAmountYPerTokenStored: bigint;
   /**
    * These fields only applicable to limit order based pool
    */
-  fulfilledOrderAmountX: BN;
-  fulfilledOrderAmountY: BN;
-  limitOrderFeeAskSide: BN;
-  limitOrderFeeBidSide: BN;
-  openOrderAmount: BN;
-  totalProcessingOrderAmount: BN;
-  processedOrderRemainingAmount: BN;
+  fulfilledOrderAmountX: bigint;
+  fulfilledOrderAmountY: bigint;
+  limitOrderFeeAskSide: bigint;
+  limitOrderFeeBidSide: bigint;
+  openOrderAmount: bigint;
+  totalProcessingOrderAmount: bigint;
+  processedOrderRemainingAmount: bigint;
   orderAge: number;
   limitOrderAskSide: boolean;
   /**
    * These fields only applicable to liquidity mining based pool
    */
-  rewardPerTokenStored: BN[];
+  rewardPerTokenStored: bigint[];
 }
 
 export module BinLiquidity {
@@ -304,6 +360,7 @@ export module BinLiquidity {
     quoteTokenDecimal: number,
     version: number,
     lbPair: LbPair,
+    tokenScale: TokenScale,
   ): BinLiquidity {
     const pricePerLamport = getPriceOfBinByBinId(binId, binStep).toString();
     const supportLimitOrder = isSupportLimitOrder(lbPair);
@@ -314,6 +371,7 @@ export module BinLiquidity {
     const pricePerToken = new Decimal(pricePerLamport)
       .mul(new Decimal(10 ** (baseTokenDecimal - quoteTokenDecimal)))
       .toString();
+    const pricePerTokenScaled = tokenScale.scalePriceString(pricePerToken);
     const feeAmountXPerTokenStored = bin.feeAmountXPerTokenStored;
     const feeAmountYPerTokenStored = bin.feeAmountYPerTokenStored;
 
@@ -326,9 +384,10 @@ export module BinLiquidity {
         version,
         price: pricePerLamport,
         pricePerToken,
+        pricePerTokenScaled,
         feeAmountXPerTokenStored,
         feeAmountYPerTokenStored,
-        rewardPerTokenStored: [new BN(0), new BN(0)],
+        rewardPerTokenStored: [0n, 0n],
         fulfilledOrderAmountX: bin.fulfilledOrderAmountX,
         fulfilledOrderAmountY: bin.fulfilledOrderAmountY,
         limitOrderFeeAskSide: bin.limitOrderFeeAskSide,
@@ -348,16 +407,17 @@ export module BinLiquidity {
         version,
         price: pricePerLamport,
         pricePerToken,
+        pricePerTokenScaled,
         feeAmountXPerTokenStored,
         feeAmountYPerTokenStored,
         rewardPerTokenStored: decodeRewardPerTokenStored(bin),
-        fulfilledOrderAmountX: new BN(0),
-        fulfilledOrderAmountY: new BN(0),
-        limitOrderFeeAskSide: new BN(0),
-        limitOrderFeeBidSide: new BN(0),
-        openOrderAmount: new BN(0),
-        totalProcessingOrderAmount: new BN(0),
-        processedOrderRemainingAmount: new BN(0),
+        fulfilledOrderAmountX: 0n,
+        fulfilledOrderAmountY: 0n,
+        limitOrderFeeAskSide: 0n,
+        limitOrderFeeBidSide: 0n,
+        openOrderAmount: 0n,
+        totalProcessingOrderAmount: 0n,
+        processedOrderRemainingAmount: 0n,
         orderAge: 0,
         limitOrderAskSide: false,
       };
@@ -370,29 +430,32 @@ export module BinLiquidity {
     baseTokenDecimal: number,
     quoteTokenDecimal: number,
     version: number,
+    tokenScale: TokenScale,
   ): BinLiquidity {
     const pricePerLamport = getPriceOfBinByBinId(binId, binStep).toString();
+    const pricePerToken = new Decimal(pricePerLamport)
+      .mul(new Decimal(10 ** (baseTokenDecimal - quoteTokenDecimal)))
+      .toString();
 
     return {
       binId,
-      xAmount: new BN(0),
-      yAmount: new BN(0),
-      supply: new BN(0),
+      xAmount: 0n,
+      yAmount: 0n,
+      supply: 0n,
       price: pricePerLamport,
       version,
-      pricePerToken: new Decimal(pricePerLamport)
-        .mul(new Decimal(10 ** (baseTokenDecimal - quoteTokenDecimal)))
-        .toString(),
-      feeAmountXPerTokenStored: new BN(0),
-      feeAmountYPerTokenStored: new BN(0),
-      rewardPerTokenStored: [new BN(0), new BN(0)],
-      fulfilledOrderAmountX: new BN(0),
-      fulfilledOrderAmountY: new BN(0),
-      limitOrderFeeAskSide: new BN(0),
-      limitOrderFeeBidSide: new BN(0),
-      openOrderAmount: new BN(0),
-      totalProcessingOrderAmount: new BN(0),
-      processedOrderRemainingAmount: new BN(0),
+      pricePerToken,
+      pricePerTokenScaled: tokenScale.scalePriceString(pricePerToken),
+      feeAmountXPerTokenStored: 0n,
+      feeAmountYPerTokenStored: 0n,
+      rewardPerTokenStored: [0n, 0n],
+      fulfilledOrderAmountX: 0n,
+      fulfilledOrderAmountY: 0n,
+      limitOrderFeeAskSide: 0n,
+      limitOrderFeeBidSide: 0n,
+      openOrderAmount: 0n,
+      totalProcessingOrderAmount: 0n,
+      processedOrderRemainingAmount: 0n,
       orderAge: 0,
       limitOrderAskSide: false,
     };
@@ -400,11 +463,11 @@ export module BinLiquidity {
 }
 
 export interface SwapQuote {
-  consumedInAmount: BN;
-  outAmount: BN;
-  fee: BN;
-  protocolFee: BN;
-  minOutAmount: BN;
+  consumedInAmount: bigint;
+  outAmount: bigint;
+  fee: bigint;
+  protocolFee: bigint;
+  minOutAmount: bigint;
   priceImpact: Decimal;
   binArraysPubkey: any[];
   endPrice: Decimal;
@@ -412,12 +475,12 @@ export interface SwapQuote {
 }
 
 export interface SwapQuoteExactOut {
-  inAmount: BN;
-  outAmount: BN;
-  fee: BN;
+  inAmount: bigint;
+  outAmount: bigint;
+  fee: bigint;
   priceImpact: Decimal;
-  protocolFee: BN;
-  maxInAmount: BN;
+  protocolFee: bigint;
+  maxInAmount: bigint;
   binArraysPubkey: any[];
 }
 
@@ -430,127 +493,136 @@ export interface PositionBinData {
   binId: number;
   price: string;
   pricePerToken: string;
+  pricePerTokenScaled: string;
   binXAmount: string;
   binYAmount: string;
   binLiquidity: string;
   positionLiquidity: string;
   positionXAmount: string;
+  positionXAmountScaled: string;
   positionYAmount: string;
+  positionYAmountScaled: string;
   positionFeeXAmount: string;
+  positionFeeXAmountScaled: string;
   positionFeeYAmount: string;
+  positionFeeYAmountScaled: string;
   positionRewardAmount: string[];
 }
 
 export interface PositionData {
   totalXAmount: string;
   totalYAmount: string;
+  totalXAmountScaled: string;
+  totalYAmountScaled: string;
   positionBinData: PositionBinData[];
-  lastUpdatedAt: BN;
+  lastUpdatedAt: bigint;
   upperBinId: number;
   lowerBinId: number;
-  feeX: BN;
-  feeY: BN;
-  rewardOne: BN;
-  rewardTwo: BN;
-  feeOwner: PublicKey;
-  totalClaimedFeeXAmount: BN;
-  totalClaimedFeeYAmount: BN;
-  feeXExcludeTransferFee: BN;
-  feeYExcludeTransferFee: BN;
-  rewardOneExcludeTransferFee: BN;
-  rewardTwoExcludeTransferFee: BN;
-  totalXAmountExcludeTransferFee: BN;
-  totalYAmountExcludeTransferFee: BN;
-  owner: PublicKey;
+  feeX: bigint;
+  feeXScaled: bigint;
+  feeY: bigint;
+  feeYScaled: bigint;
+  rewardOne: bigint;
+  rewardTwo: bigint;
+  feeOwner: Address;
+  totalClaimedFeeXAmount: bigint;
+  totalClaimedFeeYAmount: bigint;
+  feeXExcludeTransferFee: bigint;
+  feeYExcludeTransferFee: bigint;
+  rewardOneExcludeTransferFee: bigint;
+  rewardTwoExcludeTransferFee: bigint;
+  totalXAmountExcludeTransferFee: bigint;
+  totalYAmountExcludeTransferFee: bigint;
+  owner: Address;
 }
 
 export interface SwapWithPriceImpactParams {
   /**
    * mint of in token
    */
-  inToken: PublicKey;
+  inToken: Address;
   /**
    * mint of out token
    */
-  outToken: PublicKey;
+  outToken: Address;
   /**
    * in token amount
    */
-  inAmount: BN;
+  inAmount: bigint;
   /**
    * price impact in bps
    */
-  priceImpact: BN;
+  priceImpact: number;
   /**
    * desired lbPair to swap against
    */
-  lbPair: PublicKey;
+  lbPair: Address;
   /**
    * user
    */
-  user: PublicKey;
-  binArraysPubkey: PublicKey[];
+  user: TransactionSigner;
+  binArraysPubkey: Address[];
 }
 
 export interface SwapParams {
   /**
    * mint of in token
    */
-  inToken: PublicKey;
+  inToken: Address;
   /**
    * mint of out token
    */
-  outToken: PublicKey;
+  outToken: Address;
   /**
    * in token amount
    */
-  inAmount: BN;
+  inAmount: bigint;
   /**
    * minimum out with slippage
    */
-  minOutAmount: BN;
+  minOutAmount: bigint;
   /**
    * desired lbPair to swap against
    */
-  lbPair: PublicKey;
+  lbPair: Address;
   /**
    * user
    */
-  user: PublicKey;
-  binArraysPubkey: PublicKey[];
+  user: TransactionSigner;
+  binArraysPubkey: Address[];
 }
 
 export interface SwapExactOutParams {
   /**
    * mint of in token
    */
-  inToken: PublicKey;
+  inToken: Address;
   /**
    * mint of out token
    */
-  outToken: PublicKey;
+  outToken: Address;
   /**
    * out token amount
    */
-  outAmount: BN;
+  outAmount: bigint;
   /**
    * maximum in amount, also known as slippage
    */
-  maxInAmount: BN;
+  maxInAmount: bigint;
   /**
    * desired lbPair to swap against
    */
-  lbPair: PublicKey;
+  lbPair: Address;
   /**
    * user
    */
-  user: PublicKey;
-  binArraysPubkey: PublicKey[];
+  user: TransactionSigner;
+  binArraysPubkey: Address[];
 }
 
 export interface GetOrCreateATAResponse {
-  ataPubKey: PublicKey;
-  ix?: TransactionInstruction;
+  ataPubKey: Address;
+  ix?: Instruction;
 }
 
 export enum BitmapType {
@@ -559,40 +631,40 @@ export enum BitmapType {
 }
 
 export interface SeedLiquidityResponse {
-  sendPositionOwnerTokenProveIxs: TransactionInstruction[];
-  initializeBinArraysAndPositionIxs: TransactionInstruction[][];
-  addLiquidityIxs: TransactionInstruction[][];
+  sendPositionOwnerTokenProveIxs: Instruction[];
+  initializeBinArraysAndPositionIxs: Instruction[][];
+  addLiquidityIxs: Instruction[][];
   costBreakdown: SeedLiquidityCostBreakdown;
 }
 
 export interface SeedLiquiditySingleBinResponse {
-  instructions: TransactionInstruction[];
+  instructions: Instruction[];
   costBreakdown: SeedLiquidityCostBreakdown;
 }
 
 export interface SeedLiquidityCostBreakdown {
-  tokenOwnerProveAssociatedTokenAccountLamports: BN;
-  totalPositionLamports: BN;
-  totalBinArraysLamports: BN;
-  totalPositionCount: BN;
-  totalBinArraysCount: BN;
-  binArrayBitmapLamports: BN;
+  tokenOwnerProveAssociatedTokenAccountLamports: bigint;
+  totalPositionLamports: bigint;
+  totalBinArraysLamports: bigint;
+  totalPositionCount: bigint;
+  totalBinArraysCount: bigint;
+  binArrayBitmapLamports: bigint;
 }
 
 export interface Clock {
-  slot: BN;
-  epochStartTimestamp: BN;
-  epoch: BN;
-  leaderScheduleEpoch: BN;
-  unixTimestamp: BN;
+  slot: bigint;
+  epochStartTimestamp: bigint;
+  epoch: bigint;
+  leaderScheduleEpoch: bigint;
+  unixTimestamp: bigint;
 }
 
-export const ClockLayout = struct([
-  u64("slot"),
-  i64("epochStartTimestamp"),
-  u64("epoch"),
-  u64("leaderScheduleEpoch"),
-  i64("unixTimestamp"),
+export const ClockLayout = getStructDecoder([
+  ["slot", getU64Decoder()],
+  ["epochStartTimestamp", getI64Decoder()],
+  ["epoch", getU64Decoder()],
+  ["leaderScheduleEpoch", getU64Decoder()],
+  ["unixTimestamp", getI64Decoder()],
 ]);
 
 export enum PairStatus {
@@ -605,8 +677,8 @@ export interface PairLockInfo {
 }
 
 export interface PositionLockInfo {
-  positionAddress: PublicKey;
-  owner: PublicKey;
+  positionAddress: Address;
+  owner: Address;
   tokenXAmount: string;
   tokenYAmount: string;
   lockReleasePoint: number;
@@ -622,7 +694,7 @@ export enum ResizeSide {
   Upper,
 }
 
-export const MEMO_PROGRAM_ID = new PublicKey(
+export const MEMO_PROGRAM_ID = address(
   "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr",
 );
 
@@ -638,7 +710,7 @@ export interface RebalancePositionBinArrayRentalCostQuote {
   bitmapExtensionCost: number;
 }
 
-export const REBALANCE_POSITION_PADDING = Array(31).fill(0);
+export const REBALANCE_POSITION_PADDING = new Uint8Array(31);
 
 export interface ChunkCallbackInfo {
   chunksLoaded: number;
@@ -648,7 +720,7 @@ export interface ChunkCallbackInfo {
 }
 
 export type ChunkCallback = (
-  accounts: { pubkey: PublicKey; account: AccountInfo<Buffer> }[],
+  accounts: { pubkey: Address; account: EncodedAccount }[],
   progress: ChunkCallbackInfo,
 ) => void;
 

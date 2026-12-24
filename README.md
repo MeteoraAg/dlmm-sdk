@@ -10,6 +10,6 @@ cargo t -p commons --test '*'
 
 ```
 1. cd ts-client
-2. anchor localnet -- --features localnet
+2. pnpm install
 3. pnpm run test
 ```

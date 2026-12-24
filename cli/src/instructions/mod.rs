@@ -10,9 +10,6 @@ pub use claim_reward::*;
 pub mod close_position;
 pub use close_position::*;
 
-pub mod fund_reward;
-pub use fund_reward::*;
-
 pub mod get_all_positions;
 pub use get_all_positions::*;
 

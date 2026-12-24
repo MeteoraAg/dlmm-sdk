@@ -1,7 +1,8 @@
 [package]
 name = "cli"
-version = "0.5.3"
+version = "0.5.4"
 edition = "2021"
+publish = false
 description = "cli"
 authors = ["tian <tian@racoons.dev>"]
 

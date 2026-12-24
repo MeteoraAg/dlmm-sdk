@@ -1,4 +1,3 @@
-import BN from "bn.js";
 import Decimal from "decimal.js";
 import { BidAskParameters, LiquidityStrategyParameterBuilder } from ".";
 import { SCALE_OFFSET } from "../../../constants";
@@ -6,9 +5,9 @@ import { getQPriceBaseFactor, getQPriceFromId } from "../../math";
 import { getPriceOfBinByBinId } from "../../weight";
 import { getAmountInBinsAskSide, toAmountIntoBins } from "../rebalancePosition";
 
-function findY0(amountY: BN, minDeltaId: BN, maxDeltaId: BN) {
-  if (minDeltaId.gt(maxDeltaId) || amountY.lte(new BN(0)) || amountY.isZero()) {
-    return new BN(0);
+function findY0(amountY: bigint, minDeltaId: number, maxDeltaId: number) {
+  if (minDeltaId > maxDeltaId || amountY <= 0n || amountY === 0n) {
+    return 0n;
   }
 
   // min_delta_id = -m1, max_delta_id = -m2
@@ -24,19 +23,19 @@ function findY0(amountY: BN, minDeltaId: BN, maxDeltaId: BN) {
   // A = (m1-m2+1)
   // y0 = sum(amounts) / A
 
-  const m1 = minDeltaId.neg();
-  const m2 = maxDeltaId.neg();
+  const m1 = -minDeltaId;
+  const m2 = -maxDeltaId;
 
-  const delta = m1.sub(m2).addn(1);
-  return amountY.div(delta);
+  const delta = m1 - m2 + 1;
+  return amountY / BigInt(delta);
 }
 
 function findBaseX0(
-  amountX: BN,
-  minDeltaId: BN,
-  maxDeltaId: BN,
-  binStep: BN,
-  activeId: BN
+  amountX: bigint,
+  minDeltaId: number,
+  maxDeltaId: number,
+  binStep: number,
+  activeId: number
 ) {
   // min_delta_id = m1, max_delta_id = m2
   // pm = (1+b)^-(active_id + m)
@@ -53,31 +52,31 @@ function findBaseX0(
   // B = p(m1)+..+p(m2)
   // x0 = sum(amounts) / B
 
-  let totalWeight = new BN(0);
+  let totalWeight = 0n;
 
-  const minBinId = activeId.add(minDeltaId);
-  const maxBinId = activeId.add(maxDeltaId);
+  const minBinId = activeId + minDeltaId;
+  const maxBinId = activeId + maxDeltaId;
 
   let baseFactor = getQPriceBaseFactor(binStep);
-  let basePrice = getQPriceFromId(maxBinId.neg(), binStep);
+  let basePrice = getQPriceFromId(-maxBinId, binStep);
 
-  for (let binId = minBinId.toNumber(); binId <= maxBinId.toNumber(); binId++) {
-    totalWeight = totalWeight.add(basePrice);
-    basePrice = basePrice.mul(baseFactor).shrn(SCALE_OFFSET);
+  for (let binId = minBinId; binId <= maxBinId; binId++) {
+    totalWeight = totalWeight + basePrice;
+    basePrice = (basePrice * baseFactor) >> BigInt(SCALE_OFFSET);
   }
 
-  return amountX.shln(SCALE_OFFSET).div(totalWeight);
+  return (amountX << BigInt(SCALE_OFFSET)) / totalWeight;
 }
 
 function findX0(
-  amountX: BN,
-  minDeltaId: BN,
-  maxDeltaId: BN,
-  binStep: BN,
-  activeId: BN
+  amountX: bigint,
+  minDeltaId: number,
+  maxDeltaId: number,
+  binStep: number,
+  activeId: number
 ) {
-  if (minDeltaId.gt(maxDeltaId) || amountX.lte(new BN(0)) || amountX.isZero()) {
-    return new BN(0);
+  if (minDeltaId > maxDeltaId || amountX <= 0n || amountX === 0n) {
+    return 0n;
   }
   let x0 = findBaseX0(amountX, minDeltaId, maxDeltaId, binStep, activeId);
 
@@ -87,18 +86,18 @@ function findX0(
       binStep,
       minDeltaId,
       maxDeltaId,
-      new BN(0),
+      0n,
       x0
     );
 
     const totalAmountX = amountInBins.reduce((acc, bin) => {
-      return acc.add(bin.amountX);
-    }, new BN(0));
+      return acc + bin.amountX;
+    }, 0n);
 
-    if (totalAmountX.lt(amountX)) {
-      x0 = x0.add(new BN(1));
+    if (totalAmountX < amountX) {
+      x0 = x0 + 1n;
     } else {
-      x0 = x0.sub(new BN(1));
+      x0 = x0 - 1n;
       return x0;
     }
   }
@@ -108,76 +107,83 @@ export class SpotStrategyParameterBuilder
   implements LiquidityStrategyParameterBuilder
 {
   findXParameters(
-    amountX: BN,
-    minDeltaId: BN,
-    maxDeltaId: BN,
-    binStep: BN,
-    activeId: BN
+    amountX: bigint,
+    minDeltaId: number,
+    maxDeltaId: number,
+    binStep: number,
+    activeId: number
   ): BidAskParameters {
     return {
       base: findX0(amountX, minDeltaId, maxDeltaId, binStep, activeId),
-      delta: new BN(0),
+      delta: 0n,
     };
   }
 
   findYParameters(
-    amountY: BN,
-    minDeltaId: BN,
-    maxDeltaId: BN,
-    _activeId: BN
+    amountY: bigint,
+    minDeltaId: number,
+    maxDeltaId: number,
+    _activeId: number
   ): BidAskParameters {
     return {
       base: findY0(amountY, minDeltaId, maxDeltaId),
-      delta: new BN(0),
+      delta: 0n,
     };
   }
 
   suggestBalancedXParametersFromY(
-    activeId: BN,
-    binStep: BN,
+    activeId: number,
+    binStep: number,
     favorXInActiveBin: boolean,
-    minDeltaId: BN,
-    maxDeltaId: BN,
-    amountY: BN
-  ): BidAskParameters & { amountX: BN } {
+    minDeltaId: number,
+    maxDeltaId: number,
+    amountY: bigint
+  ): BidAskParameters & { amountX: bigint } {
     // pm = (1+b)^-(active_id + m)
     //
     // sum(amounts) = x0 * (p(m1)+..+p(m2)) + delta_x * (m1 * p(m1) + ... + m2 * p(m2))
     // set delta_x = 0
-    // Total quote = x0 * (max_delta_id + 1) = total_amount_y
-    // x0 = total_amount_y / (max_delta_id + 1)
+    // Total quote = x0 * ask_bin_count = total_amount_y
+    // x0 = total_amount_y / ask_bin_count
 
-    const x0 = amountY.div(maxDeltaId.addn(1));
+    const askStartDeltaId = Math.max(minDeltaId, favorXInActiveBin ? 0 : 1);
+    const askBinCount = maxDeltaId - askStartDeltaId + 1;
+
+    if (askBinCount <= 0) {
+      return { base: 0n, delta: 0n, amountX: 0n };
+    }
+
+    const x0 = amountY / BigInt(askBinCount);
 
     const totalAmountX = toAmountIntoBins(
       activeId,
       minDeltaId,
       maxDeltaId,
-      new BN(0),
-      new BN(0),
+      0n,
+      0n,
       x0,
-      new BN(0),
+      0n,
       binStep,
       favorXInActiveBin
     ).reduce((acc, bin) => {
-      return acc.add(bin.amountX);
-    }, new BN(0));
+      return acc + bin.amountX;
+    }, 0n);
 
     return {
-      base: new BN(x0.toString()),
-      delta: new BN(0),
+      base: x0,
+      delta: 0n,
       amountX: totalAmountX,
     };
   }
 
   suggestBalancedYParametersFromX(
-    activeId: BN,
-    binStep: BN,
+    activeId: number,
+    binStep: number,
     favorXInActiveBin: boolean,
-    minDeltaId: BN,
-    maxDeltaId: BN,
-    amountXInQuoteValue: BN
-  ): BidAskParameters & { amountY: BN } {
+    minDeltaId: number,
+    maxDeltaId: number,
+    amountXInQuoteValue: bigint
+  ): BidAskParameters & { amountY: bigint } {
     // sum(amounts) = y0 * (m1-m2+1) + delta_y * (m1 * (m1+1)/2 - m2 * (m2-1)/2)
     // set delta_y = 0
     // sum(amounts) = y0 * (m1-m2+1)
@@ -187,25 +193,25 @@ export class SpotStrategyParameterBuilder
     // Total quote = sum(amounts) = x0 * (p(m1)+..+p(m2)) + delta_x * (m1 * p(m1) + ... + m2 * p(m2))
     // y0 = sum(amounts) / (m1-m2+1)
 
-    const y0 = amountXInQuoteValue.div(maxDeltaId.sub(minDeltaId).addn(1));
+    const y0 = amountXInQuoteValue / BigInt(maxDeltaId - minDeltaId + 1);
 
     const amountY = toAmountIntoBins(
       activeId,
       minDeltaId,
       maxDeltaId,
-      new BN(0),
-      new BN(0),
-      new BN(0),
+      0n,
+      0n,
+      0n,
       y0,
       binStep,
       favorXInActiveBin
     ).reduce((acc, bin) => {
-      return acc.add(bin.amountY);
-    }, new BN(0));
+      return acc + bin.amountY;
+    }, 0n);
 
     return {
       base: y0,
-      delta: new BN(0),
+      delta: 0n,
       amountY,
     };
   }

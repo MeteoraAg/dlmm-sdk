@@ -1,53 +1,66 @@
-import { AnchorProvider, BN, EventParser, Program } from "@coral-xyz/anchor";
-import { IdlDiscriminator } from "@coral-xyz/anchor/dist/cjs/idl";
 import {
-  ASSOCIATED_TOKEN_PROGRAM_ID,
-  NATIVE_MINT,
-  TOKEN_PROGRAM_ID,
-  TokenAccountNotFoundError,
-  TokenInvalidAccountOwnerError,
-  createAssociatedTokenAccountIdempotentInstruction,
-  createCloseAccountInstruction,
-  getAccount,
-  getAssociatedTokenAddressSync,
-  getMint,
-} from "@solana/spl-token";
+  AccountRole,
+  assertAccountExists,
+  containsBytes,
+  fetchEncodedAccount,
+  fetchEncodedAccounts,
+  type Address,
+  type EncodedAccount,
+  type GetProgramAccountsDatasizeFilter,
+  type GetProgramAccountsMemcmpFilter,
+  type Instruction,
+  type MaybeEncodedAccount,
+  type ReadonlyUint8Array,
+  type TransactionSigner,
+} from "@solana/kit";
+import { getTransferSolInstruction } from "@solana-program/system";
 import {
-  AccountInfo,
-  Cluster,
-  ComputeBudgetProgram,
-  Connection,
-  GetProgramAccountsFilter,
-  PublicKey,
-  SYSVAR_RENT_PUBKEY,
-  SystemProgram,
-  TransactionInstruction,
-} from "@solana/web3.js";
+  fetchToken,
+  findAssociatedTokenPda,
+  getCloseAccountInstruction,
+  getCreateAssociatedTokenIdempotentInstruction,
+  getMintDecoder,
+  getMintSize,
+  getMultisigSize,
+  getSyncNativeInstructionDataEncoder,
+  getTokenSize,
+  TOKEN_2022_PROGRAM_ADDRESS,
+  TOKEN_PROGRAM_ADDRESS,
+} from "@solana-program/token-2022";
 import { DLMM } from "..";
 import {
   LBCLMM_PROGRAM_IDS,
   MAX_BINS_PER_POSITION,
+  NATIVE_MINT,
   SCALE_OFFSET,
   U64_MAX,
 } from "../constants";
-import IDL from "../idl/idl.json";
-import { LbClmm } from "../idl/idl";
+import {
+  BIN_ARRAY_BITMAP_EXTENSION_DISCRIMINATOR,
+  BIN_ARRAY_DISCRIMINATOR,
+  CLAIM_FEE_OPERATOR_DISCRIMINATOR,
+  decodeBinArrayBitmapExtension,
+  decodeLbPair,
+  DUMMY_ZC_ACCOUNT_DISCRIMINATOR,
+  getInitializeBinArrayBitmapExtensionInstruction,
+  getInitializeBinArrayInstruction,
+  getRebalanceLiquidityInstruction,
+  LB_PAIR_DISCRIMINATOR,
+  LIMIT_ORDER_DISCRIMINATOR,
+  OPERATOR_DISCRIMINATOR,
+  ORACLE_DISCRIMINATOR,
+  POSITION_V2_DISCRIMINATOR,
+  PRESET_PARAMETER2_DISCRIMINATOR,
+  PRESET_PARAMETER_DISCRIMINATOR,
+  TOKEN_BADGE_DISCRIMINATOR,
+} from "../../generated";
 import {
   AccountName,
   ActionType,
-  Bin,
-  BinArray,
-  BinArrayBitmapExtension,
   ChunkCallback,
-  ClmmProgram,
+  DlmmRpc,
   GetOrCreateATAResponse,
-  LbPair,
-  LimitOrder,
   PositionPermission,
-  Oracle,
-  PositionV2,
-  PresetParameter,
-  PresetParameter2,
   REBALANCE_POSITION_PADDING,
   RebalanceAddLiquidityParam,
   ShrinkMode,
@@ -58,14 +71,10 @@ import {
   isOverflowDefaultBinArrayBitmap,
 } from "./binArray";
 import {
-  DEFAULT_ADD_LIQUIDITY_CU,
-  DEFAULT_INIT_BIN_ARRAY_CU,
-  MAX_CU,
-  MAX_CU_BUFFER,
-  MIN_CU_BUFFER,
-  getSimulationComputeUnits,
-} from "./computeUnit";
-import { deriveBinArray, derivePlaceHolderAccountMeta } from "./derive";
+  deriveBinArray,
+  deriveEventAuthority,
+  derivePlaceHolderAccountMeta,
+} from "./derive";
 import { Rounding, mulShr, shlDiv } from "./math";
 import { chunkBinRange, getBinArrayIndexesCoverage } from "./positions";
 import {
@@ -102,165 +111,170 @@ export function range<T>(min: number, max: number, mapfn: (i: number) => T) {
 }
 
 export async function chunkedFetchMultiplePoolAccount(
-  program: ClmmProgram,
-  pks: PublicKey[],
+  rpc: DlmmRpc,
+  pks: Address[],
   chunkSize: number = 100,
 ) {
   const accounts = (
-    await Promise.all(
-      chunks(pks, chunkSize).map((chunk) =>
-        program.account.lbPair.fetchMultiple(chunk),
-      ),
-    )
-  ).flat();
+    await chunkedGetMultipleAccountInfos(rpc, pks, chunkSize)
+  ).map((account) =>
+    account.exists && containsBytes(account.data, LB_PAIR_DISCRIMINATOR, 0)
+      ? decodeLbPair(account).data
+      : null,
+  );
 
   return accounts.filter(Boolean);
 }
 
 export async function chunkedFetchMultipleBinArrayBitmapExtensionAccount(
-  program: ClmmProgram,
-  pks: PublicKey[],
+  rpc: DlmmRpc,
+  pks: Address[],
   chunkSize: number = 100,
 ) {
   const accounts = (
-    await Promise.all(
-      chunks(pks, chunkSize).map((chunk) =>
-        program.account.binArrayBitmapExtension.fetchMultiple(chunk),
-      ),
-    )
-  ).flat();
+    await chunkedGetMultipleAccountInfos(rpc, pks, chunkSize)
+  ).map((account) =>
+    account.exists &&
+    containsBytes(account.data, BIN_ARRAY_BITMAP_EXTENSION_DISCRIMINATOR, 0)
+      ? decodeBinArrayBitmapExtension(account).data
+      : null,
+  );
 
   return accounts;
 }
 
-export async function getTokenDecimals(conn: Connection, mint: PublicKey) {
-  const token = await getMint(conn, mint);
-  return await token.decimals;
+const ACCOUNT_TYPE_MINT = 1;
+
+// A mint is the base layout alone or, with Token 2022 extensions, the base
+// layout padded to the size of a token account, then the account type.
+function isMint(account: EncodedAccount): boolean {
+  const { data, programAddress } = account;
+  if (
+    programAddress !== TOKEN_PROGRAM_ADDRESS &&
+    programAddress !== TOKEN_2022_PROGRAM_ADDRESS
+  ) {
+    return false;
+  }
+  return (
+    data.length === getMintSize() ||
+    (data.length > getTokenSize() &&
+      data.length !== getMultisigSize() &&
+      data[getTokenSize()] === ACCOUNT_TYPE_MINT)
+  );
+}
+
+export async function getTokenDecimals(
+  rpc: DlmmRpc,
+  mint: Address,
+): Promise<number> {
+  const account = await fetchEncodedAccount(rpc, mint);
+  assertAccountExists(account);
+  if (!isMint(account)) {
+    throw new Error(`Account ${mint} is not a token mint`);
+  }
+  const token = getMintDecoder().decode(
+    account.data.subarray(0, getMintSize()),
+  );
+  return token.decimals;
 }
 
 export const getOrCreateATAInstruction = async (
-  connection: Connection,
-  tokenMint: PublicKey,
-  owner: PublicKey,
-  programId?: PublicKey,
-  payer: PublicKey = owner,
-  allowOwnerOffCurve = true,
+  rpc: DlmmRpc,
+  tokenMint: Address,
+  owner: Address,
+  programId: Address,
+  payer: TransactionSigner,
 ): Promise<GetOrCreateATAResponse> => {
-  programId = programId ?? TOKEN_PROGRAM_ID;
-  const toAccount = getAssociatedTokenAddressSync(
-    tokenMint,
+  const [toAccount] = await findAssociatedTokenPda({
+    mint: tokenMint,
     owner,
-    allowOwnerOffCurve,
-    programId,
-    ASSOCIATED_TOKEN_PROGRAM_ID,
-  );
+    tokenProgram: programId,
+  });
 
-  try {
-    await getAccount(connection, toAccount, connection.commitment, programId);
+  const account = await fetchEncodedAccount(rpc, toAccount);
 
+  if (account.exists && account.programAddress === programId) {
     return { ataPubKey: toAccount, ix: undefined };
-  } catch (e) {
-    if (
-      e instanceof TokenAccountNotFoundError ||
-      e instanceof TokenInvalidAccountOwnerError
-    ) {
-      const ix = createAssociatedTokenAccountIdempotentInstruction(
-        payer,
-        toAccount,
-        owner,
-        tokenMint,
-        programId,
-        ASSOCIATED_TOKEN_PROGRAM_ID,
-      );
-
-      return { ataPubKey: toAccount, ix };
-    } else {
-      /* handle error */
-      console.error("Error::getOrCreateATAInstruction", e);
-      throw e;
-    }
   }
+
+  const ix = getCreateAssociatedTokenIdempotentInstruction({
+    payer,
+    ata: toAccount,
+    owner,
+    mint: tokenMint,
+    tokenProgram: programId,
+  });
+
+  return { ataPubKey: toAccount, ix };
 };
 
 export async function getTokenBalance(
-  conn: Connection,
-  tokenAccount: PublicKey,
+  rpc: DlmmRpc,
+  tokenAccount: Address,
 ): Promise<bigint> {
-  const acc = await getAccount(conn, tokenAccount);
-  return acc.amount;
+  const acc = await fetchToken(rpc, tokenAccount);
+  return acc.data.amount;
 }
 
-export const parseLogs = <T>(eventParser: EventParser, logs: string[]) => {
-  if (!logs.length) throw new Error("No logs found");
-
-  for (const event of eventParser?.parseLogs(logs)) {
-    return event.data as T;
-  }
-
-  throw new Error("No events found");
-};
-
 export const wrapSOLInstruction = (
-  from: PublicKey,
-  to: PublicKey,
+  from: TransactionSigner,
+  to: Address,
   amount: bigint,
-): TransactionInstruction[] => {
+): Instruction[] => {
   return [
-    SystemProgram.transfer({
-      fromPubkey: from,
-      toPubkey: to,
-      lamports: amount,
-    }),
-    new TransactionInstruction({
-      keys: [
-        {
-          pubkey: to,
-          isSigner: false,
-          isWritable: true,
-        },
-      ],
-      data: Buffer.from(new Uint8Array([17])),
-      programId: TOKEN_PROGRAM_ID,
-    }),
+    getTransferSolInstruction({ source: from, destination: to, amount }),
+    {
+      programAddress: TOKEN_PROGRAM_ADDRESS,
+      accounts: [{ address: to, role: AccountRole.WRITABLE }],
+      data: getSyncNativeInstructionDataEncoder().encode({}),
+    },
   ];
 };
 
-export const unwrapSOLInstruction = (
-  owner: PublicKey,
-  allowOwnerOffCurve = true,
-) => {
-  const wSolATAAccount = getAssociatedTokenAddressSync(
-    NATIVE_MINT,
-    owner,
-    allowOwnerOffCurve,
+export const unwrapSOLInstruction = async (owner: TransactionSigner) => {
+  const [wSolATAAccount] = await findAssociatedTokenPda({
+    mint: NATIVE_MINT,
+    owner: owner.address,
+    tokenProgram: TOKEN_PROGRAM_ADDRESS,
+  });
+  return getCloseAccountInstruction(
+    { account: wSolATAAccount, destination: owner.address, owner },
+    { programAddress: TOKEN_PROGRAM_ADDRESS },
   );
-  if (wSolATAAccount) {
-    const closedWrappedSolInstruction = createCloseAccountInstruction(
-      wSolATAAccount,
-      owner,
-      owner,
-      [],
-      TOKEN_PROGRAM_ID,
-    );
-    return closedWrappedSolInstruction;
-  }
-  return null;
 };
 
 export async function chunkedGetMultipleAccountInfos(
-  connection: Connection,
-  pks: PublicKey[],
+  rpc: DlmmRpc,
+  pks: Address[],
   chunkSize: number = 100,
 ) {
   const accountInfos = (
     await Promise.all(
-      chunks(pks, chunkSize).map((chunk) =>
-        connection.getMultipleAccountsInfo(chunk),
-      ),
+      chunks(pks, chunkSize).map((chunk) => fetchEncodedAccounts(rpc, chunk)),
     )
   ).flat();
 
   return accountInfos;
+}
+
+export async function fetchBinArrayExistence(
+  rpc: DlmmRpc,
+  lbPair: Address,
+  programAddress: Address,
+  binArrayIndexes: bigint[],
+): Promise<{ index: bigint; address: Address; exists: boolean }[]> {
+  const addresses = await Promise.all(
+    binArrayIndexes.map(
+      async (index) => (await deriveBinArray(lbPair, index, programAddress))[0],
+    ),
+  );
+  const accounts = await chunkedGetMultipleAccountInfos(rpc, addresses);
+
+  return binArrayIndexes.map((index, i) => ({
+    index,
+    address: addresses[i],
+    exists: accounts[i].exists && accounts[i].programAddress === programAddress,
+  }));
 }
 
 /**
@@ -268,13 +282,13 @@ export async function chunkedGetMultipleAccountInfos(
  *
  * This function uses a two-phase approach to avoid RPC timeouts and response size limits:
  * 1. First fetches only account pubkeys using dataSlice with zero length
- * 2. Then fetches full account data in chunks using getMultipleAccountsInfo
+ * 2. Then fetches full account data in chunks using getMultipleAccounts
  *
  * This is particularly useful when fetching many accounts (e.g., 1000+ positions)
  * where a single getProgramAccounts call might timeout or exceed the 50MB response limit.
  *
- * @param connection - The Solana connection object
- * @param programId - The program ID to fetch accounts from
+ * @param rpc - The Solana RPC object
+ * @param programAddress - The program address to fetch accounts from
  * @param filters - Array of filters to apply (e.g., account discriminator, owner filter)
  * @param chunkSize - Optional number of accounts to fetch per chunk (default: 100)
  * @param onChunkFetched - Optional callback called as each chunk completes (in parallel mode, order not guaranteed)
@@ -282,18 +296,23 @@ export async function chunkedGetMultipleAccountInfos(
  * @returns Array of objects containing pubkey and account info
  */
 export async function chunkedGetProgramAccounts(
-  connection: Connection,
-  programId: PublicKey,
-  filters: GetProgramAccountsFilter[],
+  rpc: DlmmRpc,
+  programAddress: Address,
+  filters: (
+    GetProgramAccountsMemcmpFilter | GetProgramAccountsDatasizeFilter
+  )[],
   chunkSize: number = 100,
   onChunkFetched?: ChunkCallback,
   isParallelExecution: boolean = false,
-): Promise<{ pubkey: PublicKey; account: AccountInfo<Buffer> }[]> {
+): Promise<{ pubkey: Address; account: EncodedAccount }[]> {
   // Fetch only pubkeys using dataSlice with zero length
-  const accountsWithoutData = await connection.getProgramAccounts(programId, {
-    filters,
-    dataSlice: { offset: 0, length: 0 },
-  });
+  const accountsWithoutData = await rpc
+    .getProgramAccounts(programAddress, {
+      encoding: "base64",
+      filters,
+      dataSlice: { offset: 0, length: 0 },
+    })
+    .send();
 
   if (accountsWithoutData.length === 0) {
     return [];
@@ -311,22 +330,22 @@ export async function chunkedGetProgramAccounts(
   let accountsLoaded = 0;
 
   // Results array to maintain order
-  const chunkResults: (AccountInfo<Buffer> | null)[][] = new Array(totalChunks);
+  const chunkResults: MaybeEncodedAccount[][] = new Array(totalChunks);
 
-  const processChunk = async (chunk: PublicKey[], chunkIndex: number) => {
-    const chunkAccountInfos = await connection.getMultipleAccountsInfo(chunk);
+  const processChunk = async (chunk: Address[], chunkIndex: number) => {
+    const chunkAccountInfos = await fetchEncodedAccounts(rpc, chunk);
     chunkResults[chunkIndex] = chunkAccountInfos;
 
     // Call callback if provided
     if (onChunkFetched) {
       const chunkAccounts: {
-        pubkey: PublicKey;
-        account: AccountInfo<Buffer>;
+        pubkey: Address;
+        account: EncodedAccount;
       }[] = [];
       const startIdx = chunkIndex * chunkSize;
       for (let i = 0; i < chunkAccountInfos.length; i++) {
         const accountInfo = chunkAccountInfos[i];
-        if (accountInfo) {
+        if (accountInfo.exists) {
           chunkAccounts.push({
             pubkey: pubkeys[startIdx + i],
             account: accountInfo,
@@ -359,13 +378,13 @@ export async function chunkedGetProgramAccounts(
   }
 
   // Combine all results in order
-  const result: { pubkey: PublicKey; account: AccountInfo<Buffer> }[] = [];
+  const result: { pubkey: Address; account: EncodedAccount }[] = [];
   for (let chunkIndex = 0; chunkIndex < chunkResults.length; chunkIndex++) {
     const chunkAccountInfos = chunkResults[chunkIndex];
     const startIdx = chunkIndex * chunkSize;
     for (let i = 0; i < chunkAccountInfos.length; i++) {
       const accountInfo = chunkAccountInfos[i];
-      if (accountInfo) {
+      if (accountInfo.exists) {
         result.push({
           pubkey: pubkeys[startIdx + i],
           account: accountInfo,
@@ -377,123 +396,39 @@ export async function chunkedGetProgramAccounts(
   return result;
 }
 
-/**
- * Gets the estimated compute unit usage with a buffer.
- * @param connection A Solana connection object.
- * @param instructions The instructions of the transaction to simulate.
- * @param feePayer The public key of the fee payer.
- * @param buffer The buffer to add to the estimated compute unit usage. Max value is 1. Default value is 0.1 if not provided, and will be capped between 50k - 200k.
- * @returns The estimated compute unit usage with the buffer.
- */
-export const getEstimatedComputeUnitUsageWithBuffer = async (
-  connection: Connection,
-  instructions: TransactionInstruction[],
-  feePayer: PublicKey,
-  buffer?: number,
-  altAddress?: PublicKey,
-) => {
-  if (!buffer) {
-    buffer = 0.1;
-  }
-  // Avoid negative value
-  buffer = Math.max(0, buffer);
-  // Limit buffer to 1
-  buffer = Math.min(1, buffer);
-
-  const altAccounts = [];
-
-  if (altAddress) {
-    const altAccountInfo = await connection.getAddressLookupTable(altAddress);
-    altAccounts.push(altAccountInfo.value);
-  }
-
-  const estimatedComputeUnitUsage = await getSimulationComputeUnits(
-    connection,
-    instructions,
-    feePayer,
-    altAccounts,
-  );
-
-  let extraComputeUnitBuffer = estimatedComputeUnitUsage * buffer;
-  if (extraComputeUnitBuffer > MAX_CU_BUFFER) {
-    extraComputeUnitBuffer = MAX_CU_BUFFER;
-  } else if (extraComputeUnitBuffer < MIN_CU_BUFFER) {
-    extraComputeUnitBuffer = MIN_CU_BUFFER;
-  }
-
-  return estimatedComputeUnitUsage + extraComputeUnitBuffer;
-};
-
-/**
- * Gets the estimated compute unit usage with a buffer and converts it to a SetComputeUnitLimit instruction.
- * If the estimated compute unit usage cannot be retrieved, returns a SetComputeUnitLimit instruction with the fallback unit.
- * @param connection A Solana connection object.
- * @param instructions The instructions of the transaction to simulate.
- * @param feePayer The public key of the fee payer.
- * @param buffer The buffer to add to the estimated compute unit usage. Max value is 1. Default value is 0.1 if not provided, and will be capped between 50k - 200k.
- * @returns A SetComputeUnitLimit instruction with the estimated compute unit usage.
- */
-export const getEstimatedComputeUnitIxWithBuffer = async (
-  connection: Connection,
-  instructions: TransactionInstruction[],
-  feePayer: PublicKey,
-  buffer?: number,
-  altAddress?: PublicKey,
-) => {
-  const units = await getEstimatedComputeUnitUsageWithBuffer(
-    connection,
-    instructions,
-    feePayer,
-    buffer,
-    altAddress,
-  ).catch((error) => {
-    console.error("Error::getEstimatedComputeUnitUsageWithBuffer", error);
-    return 1_400_000;
-  });
-
-  return ComputeBudgetProgram.setComputeUnitLimit({ units });
-};
+export type Cluster = "devnet" | "mainnet-beta";
 
 export type Opt = {
   cluster?: Cluster | "localhost";
-  programId?: PublicKey;
+  programAddress?: Address;
   skipSolWrappingOperation?: boolean;
 };
 
-export function createProgram(connection: Connection, opt?: Opt) {
+export function getProgramAddress(opt?: Opt) {
   const cluster = opt?.cluster || "mainnet-beta";
-  const provider = new AnchorProvider(
-    connection,
-    {} as any,
-    AnchorProvider.defaultOptions(),
-  );
 
-  return new Program<LbClmm>(
-    { ...IDL, address: opt?.programId ?? LBCLMM_PROGRAM_IDS[cluster] },
-    provider,
-  );
+  return opt?.programAddress ?? LBCLMM_PROGRAM_IDS[cluster];
 }
 
-export function decodeAccount<
-  T extends
-    | LbPair
-    | BinArrayBitmapExtension
-    | BinArray
-    | PositionV2
-    | PresetParameter
-    | LimitOrder
-    | PresetParameter2
-    | Oracle,
->(program: Program<LbClmm>, accountName: AccountName, buffer: Buffer): T {
-  return program.coder.accounts.decode(accountName, buffer);
-}
+const ACCOUNT_DISCRIMINATORS: Record<AccountName, ReadonlyUint8Array> = {
+  binArray: BIN_ARRAY_DISCRIMINATOR,
+  binArrayBitmapExtension: BIN_ARRAY_BITMAP_EXTENSION_DISCRIMINATOR,
+  claimFeeOperator: CLAIM_FEE_OPERATOR_DISCRIMINATOR,
+  dummyZcAccount: DUMMY_ZC_ACCOUNT_DISCRIMINATOR,
+  lbPair: LB_PAIR_DISCRIMINATOR,
+  limitOrder: LIMIT_ORDER_DISCRIMINATOR,
+  operator: OPERATOR_DISCRIMINATOR,
+  oracle: ORACLE_DISCRIMINATOR,
+  positionV2: POSITION_V2_DISCRIMINATOR,
+  presetParameter: PRESET_PARAMETER_DISCRIMINATOR,
+  presetParameter2: PRESET_PARAMETER2_DISCRIMINATOR,
+  tokenBadge: TOKEN_BADGE_DISCRIMINATOR,
+};
 
 export function getAccountDiscriminator(
   accountName: AccountName,
-): IdlDiscriminator {
-  return IDL.accounts.find(
-    (acc) => acc.name.toLowerCase() === accountName.toLowerCase(),
-  )?.discriminator;
+): ReadonlyUint8Array {
+  return ACCOUNT_DISCRIMINATORS[accountName];
 }
 
 /**
@@ -551,19 +486,19 @@ export function getBinCount(minBinId: number, maxBinId: number) {
  * @returns The maximum amount of tokens after applying slippage. If the slippage is 100%, the maximum amount is U64_MAX.
  *
  **/
-export function getSlippageMaxAmount(amount: BN, slippage: number) {
+export function getSlippageMaxAmount(amount: bigint, slippage: number) {
   if (slippage == 100) {
     return U64_MAX;
   }
 
   const amountDecimal = new Decimal(amount.toString());
 
-  const slippageAppliedAmount = new BN(
+  const slippageAppliedAmount = BigInt(
     amountDecimal
       .mul(new Decimal(100 + slippage))
       .div(new Decimal(100))
       .floor()
-      .toString(),
+      .toFixed(),
   );
 
   return slippageAppliedAmount;
@@ -576,14 +511,14 @@ export function getSlippageMaxAmount(amount: BN, slippage: number) {
  * @param slippage The percentage of slippage to apply.
  * @returns The minimum amount of tokens after applying slippage.
  */
-export function getSlippageMinAmount(amount: BN, slippage: number) {
+export function getSlippageMinAmount(amount: bigint, slippage: number) {
   const amountDecimal = new Decimal(amount.toString());
-  return new BN(
+  return BigInt(
     amountDecimal
       .mul(new Decimal(100 - slippage))
       .div(new Decimal(100))
       .ceil()
-      .toString(),
+      .toFixed(),
   );
 }
 
@@ -594,7 +529,7 @@ export function getSlippageMinAmount(amount: BN, slippage: number) {
  * @returns The number of positions required to cover the range of bins.
  */
 export function getPositionCountByBinCount(binCount: number) {
-  return Math.ceil(binCount / MAX_BINS_PER_POSITION.toNumber());
+  return Math.ceil(binCount / Number(MAX_BINS_PER_POSITION));
 }
 
 /**
@@ -615,27 +550,27 @@ export function getPositionCountByBinCount(binCount: number) {
  */
 
 export function resetUninvolvedLiquidityParams(
-  minDeltaId: BN,
-  maxDeltaId: BN,
+  minDeltaId: number,
+  maxDeltaId: number,
   favorXInActiveId: boolean,
   params: LiquidityStrategyParameters,
 ) {
-  const endBidSideDeltaId = favorXInActiveId ? new BN(-1) : new BN(0);
-  const startAskSideDeltaId = endBidSideDeltaId.addn(1);
+  const endBidSideDeltaId = favorXInActiveId ? -1 : 0;
+  const startAskSideDeltaId = endBidSideDeltaId + 1;
 
   let x0 = params.x0;
   let y0 = params.y0;
   let deltaX = params.deltaX;
   let deltaY = params.deltaY;
 
-  if (maxDeltaId.lte(endBidSideDeltaId)) {
-    deltaX = new BN(0);
-    x0 = new BN(0);
+  if (maxDeltaId <= endBidSideDeltaId) {
+    deltaX = 0n;
+    x0 = 0n;
   }
 
-  if (minDeltaId.gte(startAskSideDeltaId)) {
-    deltaY = new BN(0);
-    y0 = new BN(0);
+  if (minDeltaId >= startAskSideDeltaId) {
+    deltaY = 0n;
+    y0 = 0n;
   }
 
   return {
@@ -651,12 +586,12 @@ export async function chunkDepositWithRebalanceEndpoint(
   strategy: StrategyParameters,
   slippagePercentage: number,
   maxActiveBinSlippage: number,
-  position: PublicKey,
+  position: Address,
   positionMinBinId: number,
   positionMaxBinId: number,
   liquidityStrategyParameters: LiquidityStrategyParameters,
-  owner: PublicKey,
-  payer: PublicKey,
+  owner: TransactionSigner,
+  payer: TransactionSigner,
   // When isParallel = false, instructions must be executed sequentially
   isParallel: boolean,
   skipSolWrappingOperation: boolean = false,
@@ -664,58 +599,70 @@ export async function chunkDepositWithRebalanceEndpoint(
   const { slices, accounts: transferHookAccounts } =
     dlmm.getPotentialToken2022IxDataAndAccounts(ActionType.Liquidity);
 
-  const userTokenX = getAssociatedTokenAddressSync(
-    dlmm.lbPair.tokenXMint,
-    owner,
-    true,
-    dlmm.tokenX.owner,
-  );
+  const [[userTokenX], [userTokenY]] = await Promise.all([
+    findAssociatedTokenPda({
+      mint: dlmm.lbPair.tokenXMint,
+      owner: owner.address,
+      tokenProgram: dlmm.tokenX.owner,
+    }),
+    findAssociatedTokenPda({
+      mint: dlmm.lbPair.tokenYMint,
+      owner: owner.address,
+      tokenProgram: dlmm.tokenY.owner,
+    }),
+  ]);
 
-  const userTokenY = getAssociatedTokenAddressSync(
-    dlmm.lbPair.tokenYMint,
-    owner,
-    true,
-    dlmm.tokenY.owner,
-  );
-
-  const createUserTokenXIx = createAssociatedTokenAccountIdempotentInstruction(
+  const createUserTokenXIx = getCreateAssociatedTokenIdempotentInstruction({
     payer,
-    userTokenX,
-    owner,
-    dlmm.lbPair.tokenXMint,
-    dlmm.tokenX.owner,
-  );
+    ata: userTokenX,
+    owner: owner.address,
+    mint: dlmm.lbPair.tokenXMint,
+    tokenProgram: dlmm.tokenX.owner,
+  });
 
-  const createUserTokenYIx = createAssociatedTokenAccountIdempotentInstruction(
+  const createUserTokenYIx = getCreateAssociatedTokenIdempotentInstruction({
     payer,
-    userTokenY,
-    owner,
-    dlmm.lbPair.tokenYMint,
-    dlmm.tokenY.owner,
-  );
+    ata: userTokenY,
+    owner: owner.address,
+    mint: dlmm.lbPair.tokenYMint,
+    tokenProgram: dlmm.tokenY.owner,
+  });
 
-  const bitmapPubkey = deriveBinArrayBitmapExtension(
-    dlmm.pubkey,
-    dlmm.program.programId,
+  const bitmapPubkey = (
+    await deriveBinArrayBitmapExtension(dlmm.pubkey, dlmm.programAddress)
   )[0];
 
-  let calculatedAddLiquidityCU = 0;
+  const eventAuthority = (await deriveEventAuthority(dlmm.programAddress))[0];
 
-  const chunkedAddLiquidityIx: TransactionInstruction[][] = [];
+  const chunkedAddLiquidityIx: Instruction[][] = [];
   const chunkedBinRange = chunkBinRange(positionMinBinId, positionMaxBinId);
 
   const binArrayOrBitmapInitTracking = new Set<String>();
+
+  const windowBinArrays = new Map(
+    (
+      await fetchBinArrayExistence(
+        dlmm.rpc,
+        dlmm.pubkey,
+        dlmm.programAddress,
+        getBinArrayIndexesCoverage(
+          positionMinBinId - maxActiveBinSlippage,
+          positionMaxBinId + maxActiveBinSlippage,
+        ),
+      )
+    ).map((binArray) => [binArray.index, binArray]),
+  );
 
   for (let i = 0; i < chunkedBinRange.length; i++) {
     const chunkMinBinId = chunkedBinRange[i].lowerBinId;
     const chunkMaxBinId = chunkedBinRange[i].upperBinId;
 
-    const initBinArrayIxs: TransactionInstruction[] = [];
-    const initBitmapIxs: TransactionInstruction[] = [];
+    const initBinArrayIxs: Instruction[] = [];
+    const initBitmapIxs: Instruction[] = [];
 
     const binArrayIndexes = getBinArrayIndexesCoverage(
-      new BN(chunkMinBinId),
-      new BN(chunkMaxBinId),
+      chunkMinBinId,
+      chunkMaxBinId,
     );
 
     const overflowDefaultBinArrayBitmap = binArrayIndexes.reduce(
@@ -725,45 +672,58 @@ export async function chunkDepositWithRebalanceEndpoint(
     );
 
     if (overflowDefaultBinArrayBitmap) {
-      const initBitmapIx = await dlmm.program.methods
-        .initializeBinArrayBitmapExtension()
-        .accountsPartial({
+      const initBitmapIx = getInitializeBinArrayBitmapExtensionInstruction(
+        {
           binArrayBitmapExtension: bitmapPubkey,
           lbPair: dlmm.pubkey,
           funder: payer,
-          rent: SYSVAR_RENT_PUBKEY,
-        })
-        .instruction();
+        },
+        { programAddress: dlmm.programAddress },
+      );
 
       initBitmapIxs.push(initBitmapIx);
-      binArrayOrBitmapInitTracking.add(bitmapPubkey.toBase58());
+      binArrayOrBitmapInitTracking.add(bitmapPubkey);
     }
 
-    const binArrayPubkeys = binArrayIndexes.map(
-      (index) => deriveBinArray(dlmm.pubkey, index, dlmm.program.programId)[0],
-    );
+    const requiredBinArrayIndexes = new Set(binArrayIndexes);
+    const passedBinArrays = getBinArrayIndexesCoverage(
+      chunkMinBinId - maxActiveBinSlippage,
+      chunkMaxBinId + maxActiveBinSlippage,
+    )
+      .map((index) => windowBinArrays.get(index)!)
+      .filter(
+        ({ index, exists }) => exists || requiredBinArrayIndexes.has(index),
+      );
 
-    for (const [idx, binArrayPubkey] of binArrayPubkeys.entries()) {
-      const initBinArrayIx = await dlmm.program.methods
-        .initializeBinArray(binArrayIndexes[idx])
-        .accountsPartial({
-          binArray: binArrayPubkey,
+    for (const { index, address, exists } of passedBinArrays) {
+      if (exists) continue;
+
+      const initBinArrayIx = getInitializeBinArrayInstruction(
+        {
+          binArray: address,
           funder: payer,
           lbPair: dlmm.pubkey,
-        })
-        .instruction();
+          index,
+        },
+        { programAddress: dlmm.programAddress },
+      );
 
       if (isParallel) {
         initBinArrayIxs.push(initBinArrayIx);
-      } else if (!binArrayOrBitmapInitTracking.has(binArrayPubkey.toBase58())) {
-        binArrayOrBitmapInitTracking.add(binArrayPubkey.toBase58());
+      } else if (!binArrayOrBitmapInitTracking.has(address)) {
+        binArrayOrBitmapInitTracking.add(address);
         initBinArrayIxs.push(initBinArrayIx);
-        calculatedAddLiquidityCU += DEFAULT_INIT_BIN_ARRAY_CU;
       }
     }
 
-    const minDeltaId = new BN(chunkMinBinId - dlmm.lbPair.activeId);
-    const maxDeltaId = new BN(chunkMaxBinId - dlmm.lbPair.activeId);
+    const passBitmap =
+      overflowDefaultBinArrayBitmap ||
+      passedBinArrays.some(({ index }) =>
+        isOverflowDefaultBinArrayBitmap(index),
+      );
+
+    const minDeltaId = chunkMinBinId - dlmm.lbPair.activeId;
+    const maxDeltaId = chunkMaxBinId - dlmm.lbPair.activeId;
 
     const { deltaX, deltaY, x0, y0 } = resetUninvolvedLiquidityParams(
       minDeltaId,
@@ -778,50 +738,66 @@ export async function chunkDepositWithRebalanceEndpoint(
       buildBitFlagAndNegateStrategyParameters(x0, y0, deltaX, deltaY);
 
     const addParam: RebalanceAddLiquidityParam = {
-      minDeltaId: minDeltaId.toNumber(),
-      maxDeltaId: maxDeltaId.toNumber(),
+      minDeltaId,
+      maxDeltaId,
       x0: baseAndDelta.x0,
       y0: baseAndDelta.y0,
       deltaX: baseAndDelta.deltaX,
       deltaY: baseAndDelta.deltaY,
       bitFlag,
       favorXInActiveId: strategy.singleSidedX,
-      padding: Array(36).fill(0),
+      padding: new Uint8Array(36),
     };
 
     const { totalXAmount, totalYAmount } = toAmountIntoBins(
-      new BN(dlmm.lbPair.activeId),
+      dlmm.lbPair.activeId,
       minDeltaId,
       maxDeltaId,
       deltaX,
       deltaY,
       x0,
       y0,
-      new BN(dlmm.lbPair.binStep),
+      dlmm.lbPair.binStep,
       strategy.singleSidedX,
     ).reduce(
       (acc, bin) => {
         return {
-          totalXAmount: acc.totalXAmount.add(bin.amountX),
-          totalYAmount: acc.totalYAmount.add(bin.amountY),
+          totalXAmount: acc.totalXAmount + bin.amountX,
+          totalYAmount: acc.totalYAmount + bin.amountY,
         };
       },
       {
-        totalXAmount: new BN(0),
-        totalYAmount: new BN(0),
+        totalXAmount: 0n,
+        totalYAmount: 0n,
       },
     );
 
     const totalXAmountIncludeTransferFee = calculateTransferFeeIncludedAmount(
       totalXAmount,
       dlmm.tokenX.mint,
-      dlmm.clock.epoch.toNumber(),
+      dlmm.clock.epoch,
     ).amount;
 
     const totalYAmountIncludeTransferFee = calculateTransferFeeIncludedAmount(
       totalYAmount,
       dlmm.tokenY.mint,
-      dlmm.clock.epoch.toNumber(),
+      dlmm.clock.epoch,
+    ).amount;
+
+    const maxTotalXAmount = calculateTransferFeeIncludedAmount(
+      toAmountIntoBins(
+        dlmm.lbPair.activeId - maxActiveBinSlippage,
+        minDeltaId,
+        maxDeltaId,
+        deltaX,
+        deltaY,
+        x0,
+        y0,
+        dlmm.lbPair.binStep,
+        strategy.singleSidedX,
+      ).reduce((sum, bin) => sum + bin.amountX, 0n),
+      dlmm.tokenX.mint,
+      dlmm.clock.epoch,
     ).amount;
 
     const maxDepositXAmount = getSlippageMaxAmount(
@@ -848,29 +824,9 @@ export async function chunkDepositWithRebalanceEndpoint(
       shrinkMode = ShrinkMode.ShrinkBoth;
     }
 
-    const rebalanceIx = await dlmm.program.methods
-      .rebalanceLiquidity(
-        {
-          activeId: dlmm.lbPair.activeId,
-          maxActiveBinSlippage,
-          shouldClaimFee: false,
-          shouldClaimReward: false,
-          minWithdrawXAmount: new BN(0),
-          minWithdrawYAmount: new BN(0),
-          maxDepositXAmount,
-          maxDepositYAmount,
-          removes: [],
-          adds: [addParam],
-          shrinkMode,
-          padding: REBALANCE_POSITION_PADDING,
-        },
-        {
-          slices,
-        },
-      )
-      .accountsPartial({
-        binArrayBitmapExtension:
-          initBitmapIxs.length > 0 ? bitmapPubkey : dlmm.program.programId,
+    const rebalanceIx = getRebalanceLiquidityInstruction(
+      {
+        binArrayBitmapExtension: passBitmap ? bitmapPubkey : null,
         lbPair: dlmm.pubkey,
         position,
         owner,
@@ -878,24 +834,48 @@ export async function chunkDepositWithRebalanceEndpoint(
         tokenYMint: dlmm.lbPair.tokenYMint,
         userTokenX,
         userTokenY,
+        reserveX: dlmm.lbPair.reserveX,
+        reserveY: dlmm.lbPair.reserveY,
         tokenXProgram: dlmm.tokenX.owner,
         tokenYProgram: dlmm.tokenY.owner,
         rentPayer: payer,
-      })
-      .remainingAccounts([
+        eventAuthority,
+        program: dlmm.programAddress,
+        params: {
+          activeId: dlmm.lbPair.activeId,
+          maxActiveBinSlippage,
+          shouldClaimFee: false,
+          shouldClaimReward: false,
+          minWithdrawXAmount: 0n,
+          minWithdrawYAmount: 0n,
+          maxDepositXAmount,
+          maxDepositYAmount,
+          removes: [],
+          adds: [addParam],
+          shrinkMode,
+          padding: REBALANCE_POSITION_PADDING,
+        },
+        remainingAccountsInfo: {
+          slices,
+        },
+      },
+      { programAddress: dlmm.programAddress },
+    );
+
+    const rebalanceIxWithRemainingAccounts = {
+      ...rebalanceIx,
+      accounts: [
+        ...rebalanceIx.accounts,
         ...transferHookAccounts,
-        ...binArrayPubkeys.map((baPubkey) => ({
-          pubkey: baPubkey,
-          isWritable: true,
-          isSigner: false,
+        ...passedBinArrays.map(({ address }) => ({
+          address,
+          role: AccountRole.WRITABLE,
         })),
-        derivePlaceHolderAccountMeta(dlmm.program.programId),
-      ])
-      .instruction();
+        derivePlaceHolderAccountMeta(dlmm.programAddress),
+      ],
+    };
 
-    calculatedAddLiquidityCU += DEFAULT_ADD_LIQUIDITY_CU;
-
-    const addLiquidityIxs: TransactionInstruction[] = [];
+    const addLiquidityIxs: Instruction[] = [];
 
     addLiquidityIxs.push(...initBitmapIxs, ...initBinArrayIxs);
 
@@ -904,14 +884,11 @@ export async function chunkDepositWithRebalanceEndpoint(
       addLiquidityIxs.push(createUserTokenYIx);
     }
 
-    if (
-      dlmm.tokenX.publicKey.equals(NATIVE_MINT) &&
-      !skipSolWrappingOperation
-    ) {
+    if (dlmm.tokenX.publicKey === NATIVE_MINT && !skipSolWrappingOperation) {
       const wrapSOLIx = wrapSOLInstruction(
         owner,
         userTokenX,
-        BigInt(totalXAmount.toString()),
+        maxDepositXAmount === U64_MAX ? maxTotalXAmount : maxDepositXAmount,
       );
 
       if (!isParallel) {
@@ -920,14 +897,11 @@ export async function chunkDepositWithRebalanceEndpoint(
       addLiquidityIxs.push(...wrapSOLIx);
     }
 
-    if (
-      dlmm.tokenY.publicKey.equals(NATIVE_MINT) &&
-      !skipSolWrappingOperation
-    ) {
+    if (dlmm.tokenY.publicKey === NATIVE_MINT && !skipSolWrappingOperation) {
       const wrapSOLIx = wrapSOLInstruction(
         owner,
         userTokenY,
-        BigInt(totalYAmount.toString()),
+        maxDepositYAmount === U64_MAX ? totalYAmount : maxDepositYAmount,
       );
 
       if (!isParallel) {
@@ -936,45 +910,31 @@ export async function chunkDepositWithRebalanceEndpoint(
       addLiquidityIxs.push(...wrapSOLIx);
     }
 
-    addLiquidityIxs.push(rebalanceIx);
+    addLiquidityIxs.push(rebalanceIxWithRemainingAccounts);
 
     if (
-      dlmm.tokenX.publicKey.equals(NATIVE_MINT) &&
-      !totalXAmount.isZero() &&
+      dlmm.tokenX.publicKey === NATIVE_MINT &&
+      totalXAmount !== 0n &&
       !skipSolWrappingOperation
     ) {
       addLiquidityIxs.push(
-        createCloseAccountInstruction(
-          userTokenX,
-          owner,
-          owner,
-          [],
-          TOKEN_PROGRAM_ID,
+        getCloseAccountInstruction(
+          { account: userTokenX, destination: owner.address, owner },
+          { programAddress: TOKEN_PROGRAM_ADDRESS },
         ),
       );
     }
 
     if (
-      dlmm.tokenY.publicKey.equals(NATIVE_MINT) &&
-      !totalYAmount.isZero() &&
+      dlmm.tokenY.publicKey === NATIVE_MINT &&
+      totalYAmount !== 0n &&
       !skipSolWrappingOperation
     ) {
       addLiquidityIxs.push(
-        createCloseAccountInstruction(
-          userTokenY,
-          owner,
-          owner,
-          [],
-          TOKEN_PROGRAM_ID,
+        getCloseAccountInstruction(
+          { account: userTokenY, destination: owner.address, owner },
+          { programAddress: TOKEN_PROGRAM_ADDRESS },
         ),
-      );
-    }
-
-    if (!isParallel) {
-      addLiquidityIxs.unshift(
-        ComputeBudgetProgram.setComputeUnitLimit({
-          units: Math.min(calculatedAddLiquidityCU, MAX_CU),
-        }),
       );
     }
 

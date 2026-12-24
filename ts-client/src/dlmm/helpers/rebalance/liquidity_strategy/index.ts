@@ -1,4 +1,3 @@
-import BN from "bn.js";
 import { StrategyType } from "../../../types";
 import { BidAskStrategyParameterBuilder } from "./bidAsk";
 import { CurveStrategyParameterBuilder } from "./curve";
@@ -8,47 +7,47 @@ import { getPriceOfBinByBinId } from "../../weight";
 import Decimal from "decimal.js";
 
 export interface LiquidityStrategyParameters {
-  x0: BN;
-  y0: BN;
-  deltaX: BN;
-  deltaY: BN;
+  x0: bigint;
+  y0: bigint;
+  deltaX: bigint;
+  deltaY: bigint;
 }
 
 export interface BidAskParameters {
-  base: BN;
-  delta: BN;
+  base: bigint;
+  delta: bigint;
 }
 
 export interface LiquidityStrategyParameterBuilder {
   findXParameters(
-    amountX: BN,
-    minDeltaId: BN,
-    maxDeltaId: BN,
-    binStep: BN,
-    activeId: BN
+    amountX: bigint,
+    minDeltaId: number,
+    maxDeltaId: number,
+    binStep: number,
+    activeId: number
   ): BidAskParameters;
   findYParameters(
-    amountY: BN,
-    minDeltaId: BN,
-    maxDeltaId: BN,
-    activeId: BN
+    amountY: bigint,
+    minDeltaId: number,
+    maxDeltaId: number,
+    activeId: number
   ): BidAskParameters;
   suggestBalancedXParametersFromY(
-    activeId: BN,
-    binStep: BN,
+    activeId: number,
+    binStep: number,
     favorXInActiveBin: boolean,
-    minDeltaId: BN,
-    maxDeltaId: BN,
-    amountY: BN
-  ): BidAskParameters & { amountX: BN };
+    minDeltaId: number,
+    maxDeltaId: number,
+    amountY: bigint
+  ): BidAskParameters & { amountX: bigint };
   suggestBalancedYParametersFromX(
-    activeId: BN,
-    binStep: BN,
+    activeId: number,
+    binStep: number,
     favorXInActiveBin: boolean,
-    minDeltaId: BN,
-    maxDeltaId: BN,
-    amountXInQuoteValue: BN
-  ): BidAskParameters & { amountY: BN };
+    minDeltaId: number,
+    maxDeltaId: number,
+    amountXInQuoteValue: bigint
+  ): BidAskParameters & { amountY: bigint };
 }
 
 export function getLiquidityStrategyParameterBuilder(
@@ -67,22 +66,22 @@ export function getLiquidityStrategyParameterBuilder(
 }
 
 export function suggestBalancedXParametersFromY(
-  y0: BN,
-  deltaY: BN,
-  minDeltaId: BN,
-  maxDeltaId: BN,
-  activeId: BN,
-  binStep: BN,
+  y0: bigint,
+  deltaY: bigint,
+  minDeltaId: number,
+  maxDeltaId: number,
+  activeId: number,
+  binStep: number,
   favorXInActiveBin: boolean,
   builder: LiquidityStrategyParameterBuilder
 ) {
-  const endDeltaIdBidSide = favorXInActiveBin ? new BN(-1) : new BN(0);
+  const endDeltaIdBidSide = favorXInActiveBin ? -1 : 0;
 
-  if (maxDeltaId.lte(endDeltaIdBidSide)) {
+  if (maxDeltaId <= endDeltaIdBidSide) {
     return {
-      base: new BN(0),
-      delta: new BN(0),
-      amountX: new BN(0),
+      base: 0n,
+      delta: 0n,
+      amountX: 0n,
     };
   }
 
@@ -93,17 +92,17 @@ export function suggestBalancedXParametersFromY(
     activeId,
     minYDeltaId,
     maxYDeltaId,
-    new BN(0),
+    0n,
     deltaY,
-    new BN(0),
+    0n,
     y0,
     binStep,
     favorXInActiveBin
   ).reduce((acc, bin) => {
-    return acc.add(bin.amountY);
-  }, new BN(0));
+    return acc + bin.amountY;
+  }, 0n);
 
-  const minXDeltaId = maxYDeltaId.addn(1);
+  const minXDeltaId = maxYDeltaId + 1;
   const maxXDeltaId = maxDeltaId;
 
   return builder.suggestBalancedXParametersFromY(
@@ -120,11 +119,11 @@ export function getAutoFillAmountByRebalancedPosition(
   rebalancePosition: RebalancePosition,
   strategyType: StrategyType
 ): {
-  amount: BN;
+  amount: bigint;
   isBidSide: boolean;
 } {
-  let liquidityInBidSide = new BN(0);
-  let liquidityInAskSide = new BN(0);
+  let liquidityInBidSide = 0n;
+  let liquidityInAskSide = 0n;
 
   const builder = getLiquidityStrategyParameterBuilder(strategyType);
   const { lbPair } = rebalancePosition;
@@ -140,110 +139,110 @@ export function getAutoFillAmountByRebalancedPosition(
     const liquidityAsk = new Decimal(binData.price)
       .mul(new Decimal(binData.amountX.toString()))
       .floor()
-      .toString();
+      .toFixed();
 
-    liquidityInBidSide = liquidityInBidSide.add(liquidityBid);
-    liquidityInAskSide = liquidityInAskSide.add(new BN(liquidityAsk));
+    liquidityInBidSide = liquidityInBidSide + liquidityBid;
+    liquidityInAskSide = liquidityInAskSide + BigInt(liquidityAsk);
 
     if (binData.binId == lbPair.activeId) {
-      favorXInActiveBin = binData.amountX.gt(binData.amountY);
+      favorXInActiveBin = binData.amountX > binData.amountY;
       activeIdIndex = idx;
     }
   }
 
-  if (liquidityInAskSide.gt(liquidityInBidSide)) {
+  if (liquidityInAskSide > liquidityInBidSide) {
     const minBinId = rebalancePosition.rebalancePositionBinData[0].binId;
-    let maxBinId: number;
+    const maxBinId =
+      activeIdIndex == -1
+        ? rebalancePosition.rebalancePositionBinData[
+            rebalancePosition.rebalancePositionBinData.length - 1
+          ].binId
+        : favorXInActiveBin
+          ? lbPair.activeId - 1
+          : lbPair.activeId;
 
-    if (activeIdIndex == -1) {
-      maxBinId =
-        rebalancePosition.rebalancePositionBinData[
-          rebalancePosition.rebalancePositionBinData.length - 1
-        ].binId;
-    } else {
-      maxBinId =
-        rebalancePosition.rebalancePositionBinData[
-          favorXInActiveBin ? activeIdIndex - 1 : activeIdIndex
-        ].binId;
+    if (maxBinId < minBinId) {
+      return { amount: 0n, isBidSide: true };
     }
 
     const minDeltaId = minBinId - lbPair.activeId;
     const maxDeltaId = maxBinId - lbPair.activeId;
 
     const { amountY } = builder.suggestBalancedYParametersFromX(
-      new BN(lbPair.activeId),
-      new BN(lbPair.binStep),
+      lbPair.activeId,
+      lbPair.binStep,
       favorXInActiveBin,
-      new BN(minDeltaId),
-      new BN(maxDeltaId),
+      minDeltaId,
+      maxDeltaId,
       liquidityInAskSide
     );
 
     const [_, positionAmountY] = rebalancePosition.totalAmounts();
 
     return {
-      amount: BN.max(amountY.sub(positionAmountY), new BN(0)),
+      amount: amountY - positionAmountY > 0n ? amountY - positionAmountY : 0n,
       isBidSide: true,
     };
-  } else if (liquidityInAskSide.lt(liquidityInBidSide)) {
+  } else if (liquidityInAskSide < liquidityInBidSide) {
     const maxBinId =
       rebalancePosition.rebalancePositionBinData[
         rebalancePosition.rebalancePositionBinData.length - 1
       ].binId;
 
-    let minBinId: number;
-    if (activeIdIndex == -1) {
-      minBinId = rebalancePosition.rebalancePositionBinData[0].binId;
-    } else {
-      minBinId =
-        rebalancePosition.rebalancePositionBinData[
-          favorXInActiveBin ? activeIdIndex - 1 : activeIdIndex
-        ].binId;
+    const minBinId =
+      activeIdIndex == -1
+        ? rebalancePosition.rebalancePositionBinData[0].binId
+        : favorXInActiveBin
+          ? lbPair.activeId
+          : lbPair.activeId + 1;
+
+    if (minBinId > maxBinId) {
+      return { amount: 0n, isBidSide: false };
     }
 
     const minDeltaId = minBinId - lbPair.activeId;
     const maxDeltaId = maxBinId - lbPair.activeId;
 
     const { amountX } = builder.suggestBalancedXParametersFromY(
-      new BN(lbPair.activeId),
-      new BN(lbPair.binStep),
+      lbPair.activeId,
+      lbPair.binStep,
       favorXInActiveBin,
-      new BN(minDeltaId),
-      new BN(maxDeltaId),
+      minDeltaId,
+      maxDeltaId,
       liquidityInBidSide
     );
 
     const [positionAmountX] = rebalancePosition.totalAmounts();
 
     return {
-      amount: BN.max(amountX.sub(positionAmountX), new BN(0)),
+      amount: amountX - positionAmountX > 0n ? amountX - positionAmountX : 0n,
       isBidSide: false,
     };
   } else {
     return {
-      amount: new BN(0),
+      amount: 0n,
       isBidSide: false,
     };
   }
 }
 
 export function suggestBalancedYParametersFromX(
-  x0: BN,
-  deltaX: BN,
-  minDeltaId: BN,
-  maxDeltaId: BN,
-  activeId: BN,
-  binStep: BN,
+  x0: bigint,
+  deltaX: bigint,
+  minDeltaId: number,
+  maxDeltaId: number,
+  activeId: number,
+  binStep: number,
   favorXInActiveBin: boolean,
   builder: LiquidityStrategyParameterBuilder
 ) {
-  const startDeltaIdAskSide = favorXInActiveBin ? new BN(0) : new BN(1);
+  const startDeltaIdAskSide = favorXInActiveBin ? 0 : 1;
 
-  if (minDeltaId.gte(startDeltaIdAskSide)) {
+  if (minDeltaId >= startDeltaIdAskSide) {
     return {
-      base: new BN(0),
-      delta: new BN(0),
-      amountY: new BN(0),
+      base: 0n,
+      delta: 0n,
+      amountY: 0n,
     };
   }
 
@@ -255,25 +254,24 @@ export function suggestBalancedYParametersFromX(
     minXDeltaId,
     maxXDeltaId,
     deltaX,
-    new BN(0),
+    0n,
     x0,
-    new BN(0),
+    0n,
     binStep,
     favorXInActiveBin
   );
 
   const totalAmountXInQuote = amountXInBins.reduce((acc, bin) => {
-    const price = getPriceOfBinByBinId(
-      bin.binId.toNumber(),
-      binStep.toNumber()
-    );
+    const price = getPriceOfBinByBinId(bin.binId, binStep);
     return acc.add(price.mul(new Decimal(bin.amountX.toString())));
   }, new Decimal(0));
 
-  const totalAmountXInQuoteBN = new BN(totalAmountXInQuote.floor().toString());
+  const totalAmountXInQuoteBigInt = BigInt(
+    totalAmountXInQuote.floor().toFixed()
+  );
 
   const minYDeltaId = minDeltaId;
-  const maxYDeltaId = startDeltaIdAskSide.subn(1);
+  const maxYDeltaId = startDeltaIdAskSide - 1;
 
   return builder.suggestBalancedYParametersFromX(
     activeId,
@@ -281,34 +279,33 @@ export function suggestBalancedYParametersFromX(
     favorXInActiveBin,
     minYDeltaId,
     maxYDeltaId,
-    totalAmountXInQuoteBN
+    totalAmountXInQuoteBigInt
   );
 }
 
 export function buildLiquidityStrategyParameters(
-  amountX: BN,
-  amountY: BN,
-  minDeltaId: BN,
-  maxDeltaId: BN,
-  binStep: BN,
+  amountX: bigint,
+  amountY: bigint,
+  minDeltaId: number,
+  maxDeltaId: number,
+  binStep: number,
   favorXInActiveId: boolean,
-  activeId: BN,
+  activeId: number,
   strategyParameterBuilder: LiquidityStrategyParameterBuilder
 ): LiquidityStrategyParameters {
-  if (minDeltaId.gt(maxDeltaId)) {
+  if (minDeltaId > maxDeltaId) {
     return {
-      x0: new BN(0),
-      y0: new BN(0),
-      deltaX: new BN(0),
-      deltaY: new BN(0),
+      x0: 0n,
+      y0: 0n,
+      deltaX: 0n,
+      deltaY: 0n,
     };
   }
 
   const depositOnlyY =
-    maxDeltaId.lt(new BN(0)) || (maxDeltaId.isZero() && !favorXInActiveId);
+    maxDeltaId < 0 || (maxDeltaId === 0 && !favorXInActiveId);
 
-  const depositOnlyX =
-    minDeltaId.gt(new BN(0)) || (minDeltaId.isZero() && favorXInActiveId);
+  const depositOnlyX = minDeltaId > 0 || (minDeltaId === 0 && favorXInActiveId);
 
   if (depositOnlyY) {
     const { base, delta } = strategyParameterBuilder.findYParameters(
@@ -318,8 +315,8 @@ export function buildLiquidityStrategyParameters(
       activeId
     );
     return {
-      x0: new BN(0),
-      deltaX: new BN(0),
+      x0: 0n,
+      deltaX: 0n,
       y0: base,
       deltaY: delta,
     };
@@ -336,13 +333,13 @@ export function buildLiquidityStrategyParameters(
     return {
       x0: base,
       deltaX: delta,
-      y0: new BN(0),
-      deltaY: new BN(0),
+      y0: 0n,
+      deltaY: 0n,
     };
   }
 
-  const maxDeltaIdBidSide = favorXInActiveId ? new BN(-1) : new BN(0);
-  const minDeltaIdAskSide = favorXInActiveId ? new BN(0) : new BN(1);
+  const maxDeltaIdBidSide = favorXInActiveId ? -1 : 0;
+  const minDeltaIdAskSide = favorXInActiveId ? 0 : 1;
 
   const { base: y0, delta: deltaY } = strategyParameterBuilder.findYParameters(
     amountY,

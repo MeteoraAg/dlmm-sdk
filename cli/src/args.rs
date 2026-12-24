@@ -118,7 +118,6 @@ pub enum DLMMCommand {
     /// Show information of the given position.
     ShowPosition(ShowPositionParams),
     ClaimReward(ClaimRewardParams),
-    UpdateRewardDuration(UpdateRewardDurationParams),
     UpdateRewardFunder(UpdateRewardFunderParams),
     /// Close liquidity position.
     ClosePosition(ClosePositionParams),
@@ -167,9 +166,6 @@ pub enum AdminCommand {
     /// Remove liquidity by price range
     RemoveLiquidityByPriceRange(RemoveLiquidityByPriceRangeParameters),
     SetActivationPoint(SetActivationPointParam),
-    WithdrawProtocolFee(WithdrawProtocolFeeParams),
-    InitializeReward(InitializeRewardParams),
-    FundReward(FundRewardParams),
     InitializePresetParameter(InitPresetParameters),
     ClosePresetParameter(ClosePresetAccountParams),
     SetPreActivationDuration(SetPreactivationDurationParam),

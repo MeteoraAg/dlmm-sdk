@@ -72,7 +72,7 @@ impl DynamicPosition {
             return Ok(fee_pending);
         }
         let scaled_share = liquidity_share >> SCALE_OFFSET as u32;
-        let fee_delta = bin_fee_per_token.saturating_sub(fee_per_token_complete);
+        let fee_delta = bin_fee_per_token.wrapping_sub(fee_per_token_complete);
         let new_fee: u64 = mul_shr(scaled_share, fee_delta, SCALE_OFFSET, Rounding::Down)
             .and_then(|v| v.try_into().ok())
             .unwrap_or(0);
@@ -234,12 +234,12 @@ impl DynamicPosition {
                                 .and_then(|v| v.checked_div(liquidity_supply_scaled))
                                 .unwrap_or(0);
                             reward_per_token_stored =
-                                reward_per_token_stored.saturating_add(reward_delta);
+                                reward_per_token_stored.wrapping_add(reward_delta);
                         }
                     }
 
                     let delta = reward_per_token_stored
-                        .saturating_sub(reward_info.reward_per_token_completes[j]);
+                        .wrapping_sub(reward_info.reward_per_token_completes[j]);
 
                     let new_reward: u64 = if liquidity_share == 0 {
                         0

@@ -1,4 +1,3 @@
-import { BN } from "@coral-xyz/anchor";
 import {
   BASIS_POINT_MAX,
   FEE_PRECISION,
@@ -8,10 +7,12 @@ import {
 import { sParameters, vParameters } from "../types";
 
 export function getBaseFee(binStep: number, sParameter: sParameters) {
-  return new BN(sParameter.baseFactor)
-    .mul(new BN(binStep))
-    .mul(new BN(10))
-    .mul(new BN(10).pow(new BN(sParameter.baseFeePowerFactor)));
+  return (
+    BigInt(sParameter.baseFactor) *
+    BigInt(binStep) *
+    10n *
+    10n ** BigInt(sParameter.baseFeePowerFactor)
+  );
 }
 
 export function getVariableFee(
@@ -20,14 +21,13 @@ export function getVariableFee(
   vParameter: vParameters,
 ) {
   if (sParameter.variableFeeControl > 0) {
-    const square_vfa_bin = new BN(vParameter.volatilityAccumulator)
-      .mul(new BN(binStep))
-      .pow(new BN(2));
-    const v_fee = new BN(sParameter.variableFeeControl).mul(square_vfa_bin);
+    const square_vfa_bin =
+      (BigInt(vParameter.volatilityAccumulator) * BigInt(binStep)) ** 2n;
+    const v_fee = BigInt(sParameter.variableFeeControl) * square_vfa_bin;
 
-    return v_fee.add(new BN(99_999_999_999)).div(new BN(100_000_000_000));
+    return (v_fee + 99_999_999_999n) / 100_000_000_000n;
   }
-  return new BN(0);
+  return 0n;
 }
 
 export function getTotalFee(
@@ -35,59 +35,51 @@ export function getTotalFee(
   sParameter: sParameters,
   vParameter: vParameters,
 ) {
-  const totalFee = getBaseFee(binStep, sParameter).add(
-    getVariableFee(binStep, sParameter, vParameter),
-  );
-  return totalFee.gt(MAX_FEE_RATE) ? MAX_FEE_RATE : totalFee;
+  const totalFee =
+    getBaseFee(binStep, sParameter) +
+    getVariableFee(binStep, sParameter, vParameter);
+  return totalFee > MAX_FEE_RATE ? MAX_FEE_RATE : totalFee;
 }
 
 export function computeFee(
   binStep: number,
   sParameter: sParameters,
   vParameter: vParameters,
-  inAmount: BN,
+  inAmount: bigint,
 ) {
   const totalFee = getTotalFee(binStep, sParameter, vParameter);
-  const denominator = FEE_PRECISION.sub(totalFee);
+  const denominator = FEE_PRECISION - totalFee;
 
-  return inAmount
-    .mul(totalFee)
-    .add(denominator)
-    .sub(new BN(1))
-    .div(denominator);
+  return (inAmount * totalFee + denominator - 1n) / denominator;
 }
 
 export function computeFeeFromAmount(
   binStep: number,
   sParameter: sParameters,
   vParameter: vParameters,
-  inAmountWithFees: BN,
+  inAmountWithFees: bigint,
 ) {
   const totalFee = getTotalFee(binStep, sParameter, vParameter);
-  return inAmountWithFees
-    .mul(totalFee)
-    .add(FEE_PRECISION.sub(new BN(1)))
-    .div(FEE_PRECISION);
+  return (inAmountWithFees * totalFee + (FEE_PRECISION - 1n)) / FEE_PRECISION;
 }
 
-export function computeProtocolFee(feeAmount: BN, sParameter: sParameters) {
-  return feeAmount
-    .mul(new BN(sParameter.protocolShare))
-    .div(new BN(BASIS_POINT_MAX));
+export function computeProtocolFee(feeAmount: bigint, sParameter: sParameters) {
+  return (
+    (feeAmount * BigInt(sParameter.protocolShare)) / BigInt(BASIS_POINT_MAX)
+  );
 }
 
 export function getExcludedFeeAmount(
-  includedFeeAmount: BN,
-  tradeFeeNumerator: BN,
+  includedFeeAmount: bigint,
+  tradeFeeNumerator: bigint,
 ): {
-  excludedFeeAmount: BN;
-  fee: BN;
+  excludedFeeAmount: bigint;
+  fee: bigint;
 } {
-  const tradingFee = includedFeeAmount
-    .mul(tradeFeeNumerator)
-    .add(FEE_PRECISION.sub(new BN(1)))
-    .div(FEE_PRECISION);
-  const excludedFeeAmount = includedFeeAmount.sub(tradingFee);
+  const tradingFee =
+    (includedFeeAmount * tradeFeeNumerator + (FEE_PRECISION - 1n)) /
+    FEE_PRECISION;
+  const excludedFeeAmount = includedFeeAmount - tradingFee;
   return {
     excludedFeeAmount,
     fee: tradingFee,
@@ -95,20 +87,18 @@ export function getExcludedFeeAmount(
 }
 
 export function getIncludedFeeAmount(
-  excludedFeeAmount: BN,
-  tradeFeeNumerator: BN,
+  excludedFeeAmount: bigint,
+  tradeFeeNumerator: bigint,
 ): {
-  includedFeeAmount: BN;
-  fee: BN;
+  includedFeeAmount: bigint;
+  fee: bigint;
 } {
-  const denominator = FEE_PRECISION.sub(tradeFeeNumerator);
+  const denominator = FEE_PRECISION - tradeFeeNumerator;
 
-  const includedFeeAmount = excludedFeeAmount
-    .mul(FEE_PRECISION)
-    .add(denominator.sub(new BN(1)))
-    .div(denominator);
+  const includedFeeAmount =
+    (excludedFeeAmount * FEE_PRECISION + (denominator - 1n)) / denominator;
 
-  const fee = includedFeeAmount.sub(excludedFeeAmount);
+  const fee = includedFeeAmount - excludedFeeAmount;
   return {
     includedFeeAmount,
     fee,
@@ -116,34 +106,35 @@ export function getIncludedFeeAmount(
 }
 
 export function splitFee(
-  tradingFee: BN,
-  protocolShare: BN,
-  mmAmountIn: BN,
-  totalAmountIn: BN,
+  tradingFee: bigint,
+  protocolShare: number,
+  mmAmountIn: bigint,
+  totalAmountIn: bigint,
+  hasLimitOrderOut: boolean,
 ) {
-  if (totalAmountIn.isZero()) {
+  if (totalAmountIn === 0n) {
     return {
-      fee: new BN(0),
-      protocolFee: new BN(0),
+      fee: 0n,
+      protocolFee: tradingFee,
     };
   }
 
-  const mmFee = tradingFee
-    .mul(mmAmountIn)
-    .add(totalAmountIn.sub(new BN(1)))
-    .div(totalAmountIn);
+  const mmFee =
+    (tradingFee * mmAmountIn + (totalAmountIn - 1n)) / totalAmountIn;
 
-  const totalLoFee = tradingFee.sub(mmFee);
+  const totalLoFee = tradingFee - mmFee;
 
-  const loFee = totalLoFee
-    .mul(LIMIT_ORDER_FEE_SHARE)
-    .div(new BN(BASIS_POINT_MAX));
+  // Without limit order output, makers earn nothing and the protocol takes the whole limit order part.
+  const loFee = hasLimitOrderOut
+    ? (totalLoFee * BigInt(LIMIT_ORDER_FEE_SHARE)) / BigInt(BASIS_POINT_MAX)
+    : 0n;
 
-  const loProtocolFee = totalLoFee.sub(loFee);
-  const mmProtocolFee = mmFee.mul(protocolShare).div(new BN(BASIS_POINT_MAX));
+  const loProtocolFee = totalLoFee - loFee;
+  const mmProtocolFee =
+    (mmFee * BigInt(protocolShare)) / BigInt(BASIS_POINT_MAX);
 
-  const totalProtocolFee = loProtocolFee.add(mmProtocolFee);
-  const totalUserFee = tradingFee.sub(totalProtocolFee);
+  const totalProtocolFee = loProtocolFee + mmProtocolFee;
+  const totalUserFee = tradingFee - totalProtocolFee;
 
   return {
     fee: totalUserFee,

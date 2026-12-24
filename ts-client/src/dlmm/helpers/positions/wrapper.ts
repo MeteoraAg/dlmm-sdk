@@ -1,4 +1,5 @@
-import BN from "bn.js";
+import { bytesEqual, type Address, type EncodedAccount } from "@solana/kit";
+import { decodePositionV2 } from "../../../generated";
 import {
   ExtendedPositionBinData,
   POSITION_MIN_SIZE,
@@ -7,38 +8,35 @@ import {
   UserFeeInfo,
   UserRewardInfo,
 } from "../../types";
-import { AccountInfo, PublicKey } from "@solana/web3.js";
-import { Program } from "@coral-xyz/anchor";
-import { LbClmm } from "../../idl/idl";
 import { decodeExtendedPosition, getBinArrayIndexesCoverage } from ".";
 import { binIdToBinArrayIndex } from "../binArray";
 import { deriveBinArray } from "../derive";
-import { decodeAccount, getAccountDiscriminator } from "..";
+import { getAccountDiscriminator } from "..";
 
 export interface IPosition {
-  address(): PublicKey;
-  lowerBinId(): BN;
-  upperBinId(): BN;
-  liquidityShares(): BN[];
+  address(): Address;
+  lowerBinId(): number;
+  upperBinId(): number;
+  liquidityShares(): bigint[];
   rewardInfos(): UserRewardInfo[];
   feeInfos(): UserFeeInfo[];
-  lastUpdatedAt(): BN;
-  lbPair(): PublicKey;
-  totalClaimedFeeXAmount(): BN;
-  totalClaimedFeeYAmount(): BN;
-  totalClaimedRewards(): BN[];
-  operator(): PublicKey;
-  lockReleasePoint(): BN;
-  feeOwner(): PublicKey;
-  owner(): PublicKey;
-  getBinArrayIndexesCoverage(): BN[];
-  getBinArrayKeysCoverage(programId: PublicKey): PublicKey[];
+  lastUpdatedAt(): bigint;
+  lbPair(): Address;
+  totalClaimedFeeXAmount(): bigint;
+  totalClaimedFeeYAmount(): bigint;
+  totalClaimedRewards(): bigint[];
+  operator(): Address;
+  lockReleasePoint(): bigint;
+  feeOwner(): Address;
+  owner(): Address;
+  getBinArrayIndexesCoverage(): bigint[];
+  getBinArrayKeysCoverage(programAddress: Address): Promise<Address[]>;
   version(): PositionVersion;
-  width(): BN;
+  width(): number;
 }
 
 interface CombinedPositionBinData {
-  liquidityShares: BN[];
+  liquidityShares: bigint[];
   rewardInfos: UserRewardInfo[];
   feeInfos: UserFeeInfo[];
 }
@@ -65,21 +63,15 @@ function combineBaseAndExtendedPositionBinData(
 }
 
 export function wrapPosition(
-  program: Program<LbClmm>,
-  key: PublicKey,
-  account: AccountInfo<Buffer>
+  key: Address,
+  account: EncodedAccount
 ): IPosition {
   const disc = account.data.subarray(0, 8);
-  if (disc.equals(Buffer.from(getAccountDiscriminator("positionV2")))) {
-    const state = decodeAccount<PositionV2>(
-      program,
-      "positionV2",
-      account.data
-    );
+  if (bytesEqual(disc, getAccountDiscriminator("positionV2"))) {
+    const state = decodePositionV2(account).data;
 
     const extended = decodeExtendedPosition(
       state,
-      program,
       account.data.subarray(8 + POSITION_MIN_SIZE)
     );
 
@@ -96,53 +88,53 @@ export function wrapPosition(
 
 export class PositionV2Wrapper implements IPosition {
   constructor(
-    public positionAddress: PublicKey,
+    public positionAddress: Address,
     public inner: PositionV2,
     public extended: ExtendedPositionBinData[],
     public combinedPositionBinData: CombinedPositionBinData
   ) {}
 
-  address(): PublicKey {
+  address(): Address {
     return this.positionAddress;
   }
 
-  totalClaimedRewards(): BN[] {
+  totalClaimedRewards(): bigint[] {
     return this.inner.totalClaimedRewards;
   }
 
-  feeOwner(): PublicKey {
+  feeOwner(): Address {
     return this.inner.feeOwner;
   }
 
-  lockReleasePoint(): BN {
+  lockReleasePoint(): bigint {
     return this.inner.lockReleasePoint;
   }
 
-  operator(): PublicKey {
+  operator(): Address {
     return this.inner.operator;
   }
 
-  totalClaimedFeeYAmount(): BN {
+  totalClaimedFeeYAmount(): bigint {
     return this.inner.totalClaimedFeeYAmount;
   }
 
-  totalClaimedFeeXAmount(): BN {
+  totalClaimedFeeXAmount(): bigint {
     return this.inner.totalClaimedFeeXAmount;
   }
 
-  lbPair(): PublicKey {
+  lbPair(): Address {
     return this.inner.lbPair;
   }
 
-  lowerBinId(): BN {
-    return new BN(this.inner.lowerBinId);
+  lowerBinId(): number {
+    return this.inner.lowerBinId;
   }
 
-  upperBinId(): BN {
-    return new BN(this.inner.upperBinId);
+  upperBinId(): number {
+    return this.inner.upperBinId;
   }
 
-  liquidityShares(): BN[] {
+  liquidityShares(): bigint[] {
     return this.combinedPositionBinData.liquidityShares;
   }
 
@@ -154,24 +146,27 @@ export class PositionV2Wrapper implements IPosition {
     return this.combinedPositionBinData.feeInfos;
   }
 
-  lastUpdatedAt(): BN {
+  lastUpdatedAt(): bigint {
     return this.inner.lastUpdatedAt;
   }
 
-  getBinArrayIndexesCoverage(): BN[] {
+  getBinArrayIndexesCoverage(): bigint[] {
     const isExtended = this.extended.length > 0;
     if (isExtended) {
       return getBinArrayIndexesCoverage(this.lowerBinId(), this.upperBinId());
     } else {
       const lowerBinArrayIndex = binIdToBinArrayIndex(this.lowerBinId());
-      const upperBinArrayIndex = lowerBinArrayIndex.add(new BN(1));
+      const upperBinArrayIndex = lowerBinArrayIndex + 1n;
       return [lowerBinArrayIndex, upperBinArrayIndex];
     }
   }
 
-  getBinArrayKeysCoverage(programId: PublicKey): PublicKey[] {
-    return this.getBinArrayIndexesCoverage().map(
-      (index) => deriveBinArray(this.lbPair(), index, programId)[0]
+  getBinArrayKeysCoverage(programAddress: Address): Promise<Address[]> {
+    return Promise.all(
+      this.getBinArrayIndexesCoverage().map(
+        async (index) =>
+          (await deriveBinArray(this.lbPair(), index, programAddress))[0]
+      )
     );
   }
 
@@ -179,11 +174,11 @@ export class PositionV2Wrapper implements IPosition {
     return PositionVersion.V2;
   }
 
-  owner(): PublicKey {
+  owner(): Address {
     return this.inner.owner;
   }
 
-  width(): BN {
-    return this.upperBinId().sub(this.lowerBinId()).add(new BN(1));
+  width(): number {
+    return this.upperBinId() - this.lowerBinId() + 1;
   }
 }
