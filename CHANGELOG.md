@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The TypeScript declaration build includes Node types, so Codama's generated `process.env` checks typecheck.
+
 ### Security
 
 ## @meteora-ag/dlmm [2.0.0]

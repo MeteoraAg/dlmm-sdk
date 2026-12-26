@@ -41,6 +41,7 @@
     "@types/babar": "^0.2.1",
     "@types/express": "^4.17.21",
     "@types/gaussian": "^1.2.0",
+    "@types/node": "^22.20.8",
     "babar": "^0.2.3",
     "codama": "^1.11.0",
     "dotenv-cli": "^7.2.1",
