@@ -1,7 +1,7 @@
 {
   "name": "@meteora-ag/dlmm",
   "version": "2.0.1",
-  "description": "",
+  "description": "TypeScript SDK for the Meteora DLMM program.",
   "main": "./dist/index.js",
   "module": "./dist/index.mjs",
   "source": "./src/index.ts",
@@ -11,16 +11,26 @@
     "url": "git+https://github.com/MeteoraAg/dlmm-sdk.git",
     "directory": "ts-client"
   },
+  "homepage": "https://github.com/MeteoraAg/dlmm-sdk/tree/main/ts-client#readme",
+  "bugs": {
+    "url": "https://github.com/MeteoraAg/dlmm-sdk/issues"
+  },
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.mjs",
-      "require": "./dist/index.js",
-      "default": "./dist/index.mjs"
-    }
+      "import": {
+        "types": "./dist/index.d.mts",
+        "default": "./dist/index.mjs"
+      },
+      "require": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    },
+    "./package.json": "./package.json"
   },
   "files": [
     "dist/**",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "scripts": {
@@ -32,6 +42,7 @@
     "unit-test": "vitest run src/test/sdk_token2022.test.ts",
     "example": "tsup src/examples/example.ts --no-config --format cjs --out-dir dist/examples && dotenv -e .env node dist/examples/example.js",
     "start-server": "tsup src/server/index.ts --no-config --format cjs --out-dir dist/server && node dist/server/index.js",
+    "prepack": "cp ../CHANGELOG.md CHANGELOG.md",
     "pre-release": "npm publish --tag next",
     "release": "npm publish --access public"
   },
@@ -61,8 +72,14 @@
   "peerDependencies": {
     "@solana/kit": "^8.6.0"
   },
-  "keywords": [],
+  "keywords": [
+    "meteora-ag",
+    "dlmm"
+  ],
   "author": "McSam",
   "license": "ISC",
-  "packageManager": "pnpm@10.33.1"
+  "packageManager": "pnpm@10.33.1",
+  "publishConfig": {
+    "access": "public"
+  }
 }

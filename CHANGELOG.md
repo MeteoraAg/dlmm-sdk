@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The TypeScript declaration build includes Node types, so Codama's generated `process.env` checks typecheck.
 - The published package includes the ISC `LICENSE` file.
+- The published package includes `CHANGELOG.md`, and `package.json` has a description, homepage, and keywords.
 
 ### Security
 
