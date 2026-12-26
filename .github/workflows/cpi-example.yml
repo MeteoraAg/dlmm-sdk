@@ -1,0 +1,89 @@
+name: CPI Example
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/cpi-example.yml"
+      - "examples/cpi/**"
+      - "idls/dlmm.json"
+      - "artifacts/lb_clmm.so"
+      - "artifacts/transfer_hook_counter.so"
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/cpi-example.yml"
+      - "examples/cpi/**"
+      - "idls/dlmm.json"
+      - "artifacts/lb_clmm.so"
+      - "artifacts/transfer_hook_counter.so"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SOLANA_VERSION: 4.1.2
+  SOLANA_SHA256: 5991d027a686eb419a709a479178b33eb83501e8a2bfbf599a81a286bfcbf770
+
+jobs:
+  cpi_example:
+    name: Build, lint and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: examples/cpi
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master (2026-12-10)
+        with:
+          toolchain: 1.97.1
+          components: rustfmt, clippy
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: examples/cpi
+          # Solana versions can share a rustc version, and Cargo would then reuse the other's build.
+          key: solana-${{ env.SOLANA_VERSION }}
+
+      - name: Solana cache
+        id: solana
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cache/solana
+            ~/solana-release
+          key: solana-${{ runner.os }}-${{ env.SOLANA_VERSION }}-${{ env.SOLANA_SHA256 }}
+
+      - name: Install Solana CLI
+        if: steps.solana.outputs.cache-hit != 'true'
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -sSfLO "https://github.com/anza-xyz/agave/releases/download/v$SOLANA_VERSION/solana-release-x86_64-unknown-linux-gnu.tar.bz2"
+          echo "$SOLANA_SHA256  solana-release-x86_64-unknown-linux-gnu.tar.bz2" | sha256sum --check
+          tar -xjf solana-release-x86_64-unknown-linux-gnu.tar.bz2 -C ~
+
+      - name: Add Solana CLI to PATH
+        run: echo "$HOME/solana-release/bin" >> "$GITHUB_PATH"
+
+      - name: Format
+        run: cargo fmt -- --check
+
+      - name: Build
+        run: cargo build-sbf -- --locked
+
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --locked
