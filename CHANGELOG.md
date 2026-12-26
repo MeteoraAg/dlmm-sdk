@@ -17,9 +17,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- Moved `express` to `devDependencies`. Only the unpublished quote server imports it.
+- The published package no longer includes source maps.
+
 ### Fixed
 
 - The TypeScript declaration build includes Node types, so Codama's generated `process.env` checks typecheck.
+- The published package includes the ISC `LICENSE` file.
 
 ### Security
 

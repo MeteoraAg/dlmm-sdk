@@ -1,6 +1,6 @@
 {
   "name": "@meteora-ag/dlmm",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "",
   "main": "./dist/index.js",
   "module": "./dist/index.mjs",
@@ -20,7 +20,8 @@
     }
   },
   "files": [
-    "dist/**"
+    "dist/**",
+    "LICENSE"
   ],
   "scripts": {
     "build": "tsup",
@@ -45,6 +46,7 @@
     "babar": "^0.2.3",
     "codama": "^1.11.0",
     "dotenv-cli": "^7.2.1",
+    "express": "^4.19.2",
     "litesvm": "1.6.1",
     "tsup": "^8.5.1",
     "typescript": "^5.8.2",
@@ -54,7 +56,6 @@
     "@solana-program/system": "^0.16.0",
     "@solana-program/token-2022": "^0.20.2",
     "decimal.js": "^10.4.2",
-    "express": "^4.19.2",
     "gaussian": "^1.3.0"
   },
   "peerDependencies": {
