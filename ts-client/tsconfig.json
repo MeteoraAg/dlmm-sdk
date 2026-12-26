@@ -1,7 +1,7 @@
 {
   "compilerOptions": {
     "outDir": "dist",
-    "types": ["vitest/globals"],
+    "types": ["node", "vitest/globals"],
     "module": "esnext",
     "target": "ESNext",
     "moduleResolution": "bundler",
