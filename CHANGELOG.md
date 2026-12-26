@@ -9,8 +9,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Added `findBinsBelowMinimumLiquidity`. It returns the bins of a deposit that program 0.13.1 rejects because the position's liquidity share in the bin would stay below `MINIMUM_LIQUIDITY`, counting the composition fee of a deposit into the active bin. In a bin without liquidity, that is a deposit worth less than one base unit of token Y. The strategy deposit methods send a deposit as given, so call it first to warn before sending.
-
 ### Changed
 
 ### Deprecated
@@ -19,9 +17,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- The TypeScript declaration build includes Node types, so Codama's generated `process.env` checks typecheck.
-
 ### Security
+
+## @meteora-ag/dlmm [2.0.1] - [PR #342](https://github.com/MeteoraAg/dlmm-sdk/pull/342)
+
+### Changed
+
+- `package.json` has a description, homepage, bugs, keywords, dual `exports`, and `publishConfig.access`.
+
+### Removed
+
+- Moved `express` to `devDependencies`. Only the unpublished quote server imports it.
+- The published package no longer includes source maps.
+
+### Fixed
+
+- The published package includes the ISC `LICENSE` file.
+- The published package includes `CHANGELOG.md`.
 
 ## @meteora-ag/dlmm [2.0.0]
 
@@ -29,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Added a client generated from the program IDL with Codama, exported next to `DLMM`. For each instruction of the program it has a builder and a parser (`get<Name>Instruction`, `parse<Name>Instruction`), for each account a decoder and fetchers (`decode<Name>`, `fetch<Name>`, `fetchAll<Name>`), and for each event a decoder, with the program's errors as `LB_CLMM_ERROR__<NAME>`.
 - Added the types `DlmmRpc`, `ProgramAccount`, `Cluster`, `TAddLiquidityParams` and `TAddLiquidityParamsByStrategy`, the constants `DEFAULT_ADDRESS`, `NATIVE_MINT` and `LAMPORTS_PER_SOL`, and the function `getProgramAddress`.
+- Added `findBinsBelowMinimumLiquidity`. It returns the bins of a deposit that program 0.13.1 rejects because the position's liquidity share in the bin would stay below `MINIMUM_LIQUIDITY`, counting the composition fee of a deposit into the active bin. In a bin without liquidity, that is a deposit worth less than one base unit of token Y. The strategy deposit methods send a deposit as given, so call it first to warn before sending.
 
 ### Changed
 
@@ -45,6 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The TypeScript declaration build includes Node types, so Codama's generated `process.env` checks typecheck.
 - `setPairStatus` passes the operator account of the signer, which the program requires. It could not build the instruction before.
 - `createLbPair` looks for an existing pair in the program that `opt` names. It looked in the default program before.
 - `isSwapDisabled` compares the current point with the activation point as numbers. It compared their decimal strings before, which gave the wrong answer when the two had a different number of digits.

@@ -17,5 +17,7 @@ deployment
 ts-client/dist
 ts-client/.env
 ts-client/scripts
+ts-client/CHANGELOG.md
 
 .pnpm-debug.log
+/pnpm-lock.yaml
