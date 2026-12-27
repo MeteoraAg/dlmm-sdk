@@ -16,4 +16,4 @@ cargo t -p commons --test '*'
 
 #### CPI Example
 
-[`examples/cpi`](./examples/cpi) is an Anchor program that swaps and manages a position on DLMM from its own instructions.
+[`examples/cpi`](./examples/cpi) is an Anchor program with one instruction for each DLMM instruction a user can call, from swaps and liquidity to limit orders.

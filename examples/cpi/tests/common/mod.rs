@@ -1,3 +1,6 @@
+// Each test file uses its own part of these helpers.
+#![allow(dead_code)]
+
 use anchor_lang::{
     prelude::*,
     solana_program::{instruction::Instruction, system_instruction},
@@ -12,15 +15,18 @@ use anchor_spl::{
         state::{Account as TokenAccount, Mint},
     },
 };
-use cpi_example::dlmm::{
-    self,
-    accounts::{LbPair, TokenBadge},
-    client::{accounts, args},
-    constants::{BIN_ARRAY, MAX_BIN_PER_ARRAY, ORACLE},
-    types::{
-        AccountsType, CustomizableParams, LiquidityParameterByStrategy, RemainingAccountsInfo,
-        RemainingAccountsSlice, StrategyParameters, StrategyType,
+use cpi_example::{
+    accounts,
+    dlmm::{
+        self,
+        accounts::{LbPair, PositionV2, TokenBadge},
+        constants::{BIN_ARRAY, MAX_BIN_PER_ARRAY, ORACLE},
+        types::{
+            AccountsType, CustomizableParams, LiquidityParameterByStrategy, RemainingAccountsInfo,
+            RemainingAccountsSlice, StrategyParameters, StrategyType,
+        },
     },
+    instruction,
 };
 use litesvm::{
     types::{FailedTransactionMetadata, TransactionMetadata},
@@ -34,26 +40,25 @@ use solana_transaction::{InstructionError, Transaction, TransactionError};
 
 pub const TOKENS: u64 = 1_000_000;
 
+pub const RENT_SYSVAR: Pubkey = pubkey!("SysvarRent111111111111111111111111111111111");
+
 /// Positions cover bins -34 to 34, which lie in the bin arrays -1 and 0.
 pub const LOWER_BIN_ID: i32 = -34;
 pub const WIDTH: i32 = 69;
 
 /// The base key of customizable permissionless pools, which the IDL does not list.
-const CUSTOMIZABLE_POOL_BASE: Pubkey = pubkey!("MFGQxwAmB91SwuYX36okv2Qmdc9aMuHTwWGUrp4AtB1");
+pub const CUSTOMIZABLE_POOL_BASE: Pubkey = pubkey!("MFGQxwAmB91SwuYX36okv2Qmdc9aMuHTwWGUrp4AtB1");
 
 /// The program of `artifacts/transfer_hook_counter.so`, which counts the transfers of a mint.
 const HOOK_PROGRAM: Pubkey = pubkey!("abcSyangMHdGzUGKhBhKoQzSFdJKUdkPGf5cbXVHpEw");
 
-/// A pool with a price of 1, a bin step of 1% and a base fee of 1%, with liquidity from a third
-/// party. Token X is a Token 2022 mint, token Y an SPL Token mint.
+/// A limit order pool with a price of 1, a bin step of 1% and a base fee of 1%, with liquidity from
+/// a third party. Token X is a Token 2022 mint, token Y an SPL Token mint.
 pub struct Market {
     pub svm: LiteSVM,
     pub lb_pair: Pubkey,
     pub token_x: Token,
     pub token_y: Token,
-    /// The third party and its position.
-    pub provider: Keypair,
-    pub provider_position: Pubkey,
     minter: Keypair,
 }
 
@@ -66,6 +71,15 @@ pub struct Token {
 }
 
 impl Token {
+    pub fn new(lb_pair: &Pubkey, mint: Pubkey, program: Pubkey, has_hook: bool) -> Self {
+        Self {
+            mint,
+            program,
+            reserve: dlmm_pda(&[lb_pair.as_ref(), mint.as_ref()]),
+            has_hook,
+        }
+    }
+
     /// The owner's associated token account.
     pub fn account(&self, owner: &Pubkey) -> Pubkey {
         get_associated_token_address_with_program_id(owner, &self.mint, &self.program)
@@ -119,48 +133,62 @@ impl Market {
         };
         let mint_y = create_mint(&mut svm, &minter, spl_token::ID);
 
-        let lb_pair = dlmm_pda(&[
-            CUSTOMIZABLE_POOL_BASE.as_ref(),
-            mint_x.min(mint_y).as_ref(),
-            mint_x.max(mint_y).as_ref(),
-        ]);
-        let token = |mint: Pubkey, program: Pubkey, has_hook: bool| Token {
-            mint,
-            program,
-            reserve: dlmm_pda(&[lb_pair.as_ref(), mint.as_ref()]),
-            has_hook,
-        };
-
+        let lb_pair = customizable_pool_address(&mint_x, &mint_y);
         let mut market = Self {
             svm,
             lb_pair,
-            token_x: token(mint_x, spl_token_2022::ID, has_hook),
-            token_y: token(mint_y, spl_token::ID, false),
-            provider: Keypair::new(),
-            provider_position: Pubkey::default(),
+            token_x: Token::new(&lb_pair, mint_x, spl_token_2022::ID, has_hook),
+            token_y: Token::new(&lb_pair, mint_y, spl_token::ID, false),
             minter,
         };
-        market.initialize_pool();
-        market.provide_liquidity();
+
+        let creator = market.funded_wallet(TOKENS);
+        // DLMM takes a mint with a transfer hook only when Meteora has issued a token badge for
+        // it, so the test writes the badge account itself.
+        let token_badge_x = has_hook.then(|| market.set_token_badge(&mint_x));
+        let initialize_pool =
+            market.initialize_pool(&creator.pubkey(), token_badge_x, pool_params());
+        market.send(initialize_pool, &[&creator]).unwrap();
+        for index in [-1, 0] {
+            let initialize_bin_array = market.initialize_bin_array(&creator.pubkey(), index);
+            market.send(initialize_bin_array, &[&creator]).unwrap();
+        }
+
+        let provider = market.funded_wallet(1_000 * TOKENS);
+        market.open_position(&provider, 1_000 * TOKENS);
+
         // Liquidity can be removed from the slot after the pool starts.
-        let slot = market.svm.get_sysvar::<Clock>().slot;
-        market.svm.warp_to_slot(slot + 1);
+        market.next_slot();
         market
     }
 
-    fn initialize_pool(&mut self) {
-        let creator = self.funded_wallet(TOKENS);
+    /// Creates a second pool, of a new mint and token Y, and makes it the market's pool.
+    pub fn open_pool(&mut self, creator: &Keypair, params: CustomizableParams) {
+        let mint_x = self.create_mint(spl_token::ID);
+        let lb_pair = customizable_pool_address(&mint_x, &self.token_y.mint);
+        self.lb_pair = lb_pair;
+        self.token_x = Token::new(&lb_pair, mint_x, spl_token::ID, false);
+        self.token_y = Token::new(&lb_pair, self.token_y.mint, self.token_y.program, false);
+        self.fund(&self.token_x.clone(), &creator.pubkey(), TOKENS);
+        let initialize_pool = self.initialize_pool(&creator.pubkey(), None, params);
+        self.send(initialize_pool, &[creator]).unwrap();
+    }
+
+    pub fn next_slot(&mut self) {
+        let slot = self.svm.get_sysvar::<Clock>().slot;
+        self.svm.warp_to_slot(slot + 1);
+    }
+
+    /// Creates the customizable pool of the market's mints.
+    pub fn initialize_pool(
+        &self,
+        creator: &Pubkey,
+        token_badge_x: Option<Pubkey>,
+        params: CustomizableParams,
+    ) -> Instruction {
         let (token_x, token_y) = (self.token_x, self.token_y);
-
-        // DLMM takes a mint with a transfer hook only when Meteora has issued a token badge for
-        // it, so the test writes the badge account itself.
-        let token_badge_x = token_x
-            .has_hook
-            .then(|| self.set_token_badge(&token_x.mint));
-
-        let instruction = Instruction {
-            program_id: dlmm::ID,
-            accounts: accounts::InitializeCustomizablePermissionlessLbPair2 {
+        cpi(
+            accounts::InitializeCustomizablePermissionlessLbPair2 {
                 lb_pair: self.lb_pair,
                 bin_array_bitmap_extension: None,
                 token_mint_x: token_x.mint,
@@ -168,152 +196,299 @@ impl Market {
                 reserve_x: token_x.reserve,
                 reserve_y: token_y.reserve,
                 oracle: self.oracle(),
-                user_token_x: token_x.account(&creator.pubkey()),
-                funder: creator.pubkey(),
+                user_token_x: token_x.account(creator),
+                funder: *creator,
                 token_badge_x,
                 token_badge_y: None,
                 token_program_x: token_x.program,
                 token_program_y: token_y.program,
                 system_program: System::id(),
-                user_token_y: token_y.account(&creator.pubkey()),
-                event_authority: event_authority(),
-                program: dlmm::ID,
-            }
-            .to_account_metas(None),
-            data: args::InitializeCustomizablePermissionlessLbPair2 {
-                params: CustomizableParams {
-                    active_id: 0,
-                    bin_step: 100,
-                    base_factor: 10_000,
-                    activation_type: 0,
-                    has_alpha_vault: false,
-                    activation_point: None,
-                    creator_pool_on_off_control: false,
-                    base_fee_power_factor: 0,
-                    concrete_function_type: 0,
-                    collect_fee_mode: 0,
-                    padding: [0; 60],
-                },
-            }
-            .data(),
-        };
-        self.send(instruction, &[&creator]).unwrap();
+                user_token_y: token_y.account(creator),
+                dlmm_event_authority: event_authority(),
+                dlmm_program: dlmm::ID,
+            },
+            instruction::InitializeCustomizablePermissionlessLbPair2 { params },
+            Vec::new(),
+        )
+    }
 
-        for index in [-1, 0] {
-            let instruction = Instruction {
-                program_id: dlmm::ID,
-                accounts: accounts::InitializeBinArray {
-                    lb_pair: self.lb_pair,
-                    bin_array: self.bin_array(index),
-                    funder: creator.pubkey(),
-                    system_program: System::id(),
-                }
-                .to_account_metas(None),
-                data: args::InitializeBinArray { index }.data(),
-            };
-            self.send(instruction, &[&creator]).unwrap();
+    pub fn initialize_bin_array(&self, funder: &Pubkey, index: i64) -> Instruction {
+        cpi(
+            accounts::InitializeBinArray {
+                lb_pair: self.lb_pair,
+                bin_array: self.bin_array(index),
+                funder: *funder,
+                system_program: System::id(),
+                dlmm_program: dlmm::ID,
+            },
+            instruction::InitializeBinArray { index },
+            Vec::new(),
+        )
+    }
+
+    /// An empty position over `LOWER_BIN_ID` and `WIDTH` bins.
+    pub fn create_position(&mut self, owner: &Keypair) -> Pubkey {
+        let position = Keypair::new();
+        let initialize_position = cpi(
+            accounts::InitializePosition2 {
+                payer: owner.pubkey(),
+                position: position.pubkey(),
+                lb_pair: self.lb_pair,
+                owner: owner.pubkey(),
+                system_program: System::id(),
+                dlmm_event_authority: event_authority(),
+                dlmm_program: dlmm::ID,
+            },
+            instruction::InitializePosition2 {
+                lower_bin_id: LOWER_BIN_ID,
+                width: WIDTH,
+            },
+            Vec::new(),
+        );
+        self.send(initialize_position, &[owner, &position]).unwrap();
+        position.pubkey()
+    }
+
+    /// A position with `amount` of each token.
+    pub fn open_position(&mut self, owner: &Keypair, amount: u64) -> Pubkey {
+        let position = self.create_position(owner);
+        let add_liquidity = self.add_liquidity(&owner.pubkey(), &position, amount, 0);
+        self.send(add_liquidity, &[owner]).unwrap();
+        position
+    }
+
+    pub fn add_liquidity(
+        &self,
+        sender: &Pubkey,
+        position: &Pubkey,
+        amount: u64,
+        active_id: i32,
+    ) -> Instruction {
+        let (remaining_accounts_info, remaining_accounts) = self.liquidity_remaining_accounts();
+        cpi(
+            self.add_liquidity_accounts(sender, position),
+            instruction::AddLiquidityByStrategy2 {
+                liquidity_parameter: liquidity(amount, active_id),
+                remaining_accounts_info,
+            },
+            remaining_accounts,
+        )
+    }
+
+    /// `add_liquidity2` and `add_liquidity_by_weight2` take these accounts too, in this order.
+    pub fn add_liquidity_accounts(
+        &self,
+        sender: &Pubkey,
+        position: &Pubkey,
+    ) -> accounts::AddLiquidityByStrategy2 {
+        let (token_x, token_y) = (self.token_x, self.token_y);
+        accounts::AddLiquidityByStrategy2 {
+            position: *position,
+            lb_pair: self.lb_pair,
+            bin_array_bitmap_extension: None,
+            user_token_x: token_x.account(sender),
+            user_token_y: token_y.account(sender),
+            reserve_x: token_x.reserve,
+            reserve_y: token_y.reserve,
+            token_x_mint: token_x.mint,
+            token_y_mint: token_y.mint,
+            sender: *sender,
+            token_x_program: token_x.program,
+            token_y_program: token_y.program,
+            dlmm_event_authority: event_authority(),
+            dlmm_program: dlmm::ID,
         }
     }
 
-    fn provide_liquidity(&mut self) {
-        let provider = self.funded_wallet(1_000 * TOKENS);
-        let position = Keypair::new();
+    /// `remove_liquidity2` takes these accounts too, in this order.
+    pub fn remove_liquidity_accounts(
+        &self,
+        sender: &Pubkey,
+        position: &Pubkey,
+    ) -> accounts::RemoveLiquidityByRange2 {
         let (token_x, token_y) = (self.token_x, self.token_y);
+        accounts::RemoveLiquidityByRange2 {
+            position: *position,
+            lb_pair: self.lb_pair,
+            bin_array_bitmap_extension: None,
+            user_token_x: token_x.account(sender),
+            user_token_y: token_y.account(sender),
+            reserve_x: token_x.reserve,
+            reserve_y: token_y.reserve,
+            token_x_mint: token_x.mint,
+            token_y_mint: token_y.mint,
+            sender: *sender,
+            token_x_program: token_x.program,
+            token_y_program: token_y.program,
+            memo_program: anchor_spl::memo::ID,
+            dlmm_event_authority: event_authority(),
+            dlmm_program: dlmm::ID,
+        }
+    }
 
-        let initialize_position = Instruction {
-            program_id: dlmm::ID,
-            accounts: accounts::InitializePosition2 {
-                payer: provider.pubkey(),
-                position: position.pubkey(),
-                lb_pair: self.lb_pair,
-                owner: provider.pubkey(),
-                system_program: System::id(),
-                event_authority: event_authority(),
-                program: dlmm::ID,
-            }
-            .to_account_metas(None),
-            data: args::InitializePosition2 {
-                lower_bin_id: LOWER_BIN_ID,
-                width: WIDTH,
-            }
-            .data(),
+    pub fn close_position(&self, sender: &Pubkey, position: &Pubkey) -> Instruction {
+        cpi(
+            accounts::ClosePosition2 {
+                position: *position,
+                sender: *sender,
+                rent_receiver: *sender,
+                dlmm_event_authority: event_authority(),
+                dlmm_program: dlmm::ID,
+            },
+            instruction::ClosePosition2 {},
+            Vec::new(),
+        )
+    }
+
+    /// The accounts of `swap2`, which `swap_exact_out2` and `swap_with_price_impact2` take too, in
+    /// this order, and the remaining accounts of the route.
+    pub fn swap_accounts(
+        &self,
+        user: &Pubkey,
+        (input, output): (&Token, &Token),
+    ) -> (accounts::Swap2, RemainingAccountsInfo, Vec<AccountMeta>) {
+        // The bin arrays of the route, starting at the active bin and following the price.
+        let active_index = i64::from(self.pool().active_id).div_euclid(MAX_BIN_PER_ARRAY as i64);
+        let step = if input.mint == self.token_x.mint {
+            -1
+        } else {
+            1
         };
-        self.send(initialize_position, &[&provider, &position])
-            .unwrap();
+        let (remaining_accounts_info, mut remaining_accounts) = self.transfer_hook_accounts();
+        remaining_accounts.extend(
+            [active_index, active_index + step]
+                .into_iter()
+                .filter(|index| self.svm.get_account(&self.bin_array(*index)).is_some())
+                .map(|index| AccountMeta::new(self.bin_array(index), false)),
+        );
 
-        let (remaining_accounts_info, remaining_accounts) = self.liquidity_remaining_accounts();
-        let mut add_liquidity = Instruction {
-            program_id: dlmm::ID,
-            accounts: accounts::AddLiquidityByStrategy2 {
-                position: position.pubkey(),
-                lb_pair: self.lb_pair,
-                bin_array_bitmap_extension: None,
-                user_token_x: token_x.account(&provider.pubkey()),
-                user_token_y: token_y.account(&provider.pubkey()),
-                reserve_x: token_x.reserve,
-                reserve_y: token_y.reserve,
-                token_x_mint: token_x.mint,
-                token_y_mint: token_y.mint,
-                sender: provider.pubkey(),
-                token_x_program: token_x.program,
-                token_y_program: token_y.program,
-                event_authority: event_authority(),
-                program: dlmm::ID,
-            }
-            .to_account_metas(None),
-            data: args::AddLiquidityByStrategy2 {
-                liquidity_parameter: liquidity(1_000 * TOKENS, 0),
+        let accounts = accounts::Swap2 {
+            lb_pair: self.lb_pair,
+            bin_array_bitmap_extension: None,
+            reserve_x: self.token_x.reserve,
+            reserve_y: self.token_y.reserve,
+            user_token_in: input.account(user),
+            user_token_out: output.account(user),
+            token_x_mint: self.token_x.mint,
+            token_y_mint: self.token_y.mint,
+            oracle: self.oracle(),
+            host_fee_in: None,
+            user: *user,
+            token_x_program: self.token_x.program,
+            token_y_program: self.token_y.program,
+            memo_program: anchor_spl::memo::ID,
+            dlmm_event_authority: event_authority(),
+            dlmm_program: dlmm::ID,
+        };
+        (accounts, remaining_accounts_info, remaining_accounts)
+    }
+
+    pub fn swap(
+        &self,
+        user: &Pubkey,
+        tokens: (&Token, &Token),
+        amount_in: u64,
+        min_amount_out: u64,
+    ) -> Instruction {
+        let (accounts, remaining_accounts_info, remaining_accounts) =
+            self.swap_accounts(user, tokens);
+        cpi(
+            accounts,
+            instruction::Swap2 {
+                amount_in,
+                min_amount_out,
                 remaining_accounts_info,
-            }
-            .data(),
-        };
-        add_liquidity.accounts.extend(remaining_accounts);
-        self.send(add_liquidity, &[&provider]).unwrap();
+            },
+            remaining_accounts,
+        )
+    }
 
-        self.provider_position = position.pubkey();
-        self.provider = provider;
+    /// Swaps in both directions, so that positions earn fees in both tokens.
+    pub fn trade(&mut self) {
+        let trader = self.funded_wallet(100 * TOKENS);
+        let (token_x, token_y) = (self.token_x, self.token_y);
+        for tokens in [(&token_x, &token_y), (&token_y, &token_x)] {
+            let swap = self.swap(&trader.pubkey(), tokens, 50 * TOKENS, 0);
+            self.send(swap, &[&trader]).unwrap();
+        }
     }
 
     fn set_token_badge(&mut self, mint: &Pubkey) -> Pubkey {
         let address = dlmm_pda(&[b"token_badge", mint.as_ref()]);
+        let data = [TokenBadge::DISCRIMINATOR, mint.as_ref(), &[0; 128]].concat();
+        self.set_dlmm_account(address, data);
+        address
+    }
+
+    /// Writes an account that only an operator of DLMM can create.
+    pub fn set_dlmm_account(&mut self, address: Pubkey, data: Vec<u8>) {
         let mut account = self.svm.get_account(&self.lb_pair).unwrap_or_default();
-        account.data = [TokenBadge::DISCRIMINATOR, mint.as_ref(), &[0; 128]].concat();
-        account.lamports = self
-            .svm
-            .minimum_balance_for_rent_exemption(account.data.len());
+        account.lamports = self.svm.minimum_balance_for_rent_exemption(data.len());
+        account.data = data;
         account.owner = dlmm::ID;
         self.svm.set_account(address, account).unwrap();
-        address
     }
 
     /// A wallet with SOL and `amount` of each token.
     pub fn funded_wallet(&mut self, amount: u64) -> Keypair {
         let wallet = Keypair::new();
         self.svm.airdrop(&wallet.pubkey(), 1_000_000_000).unwrap();
-        self.fund(&wallet.pubkey(), amount);
+        for token in [self.token_x, self.token_y] {
+            self.fund(&token, &wallet.pubkey(), amount);
+        }
         wallet
     }
 
-    /// Creates the owner's token accounts with `amount` of each token.
-    pub fn fund(&mut self, owner: &Pubkey, amount: u64) {
-        for token in [self.token_x, self.token_y] {
-            let account =
-                CreateAssociatedTokenAccount::new(&mut self.svm, &self.minter, &token.mint)
-                    .owner(owner)
-                    .token_program_id(&token.program)
-                    .send()
-                    .unwrap();
-            MintTo::new(&mut self.svm, &self.minter, &token.mint, &account, amount)
-                .token_program_id(&token.program)
-                .send()
-                .unwrap();
-        }
+    /// Creates the owner's token account with `amount` of the token.
+    pub fn fund(&mut self, token: &Token, owner: &Pubkey, amount: u64) {
+        let account = CreateAssociatedTokenAccount::new(&mut self.svm, &self.minter, &token.mint)
+            .owner(owner)
+            .token_program_id(&token.program)
+            .send()
+            .unwrap();
+        MintTo::new(&mut self.svm, &self.minter, &token.mint, &account, amount)
+            .token_program_id(&token.program)
+            .send()
+            .unwrap();
+    }
+
+    /// A new SPL Token or Token 2022 mint.
+    pub fn create_mint(&mut self, program: Pubkey) -> Pubkey {
+        create_mint(&mut self.svm, &self.minter, program)
     }
 
     pub fn balance(&self, token: &Token, owner: &Pubkey) -> u64 {
         get_spl_account::<TokenAccount>(&self.svm, &token.account(owner))
             .unwrap()
             .amount
+    }
+
+    /// The owner's balances of token X and token Y.
+    pub fn balances(&self, owner: &Pubkey) -> [u64; 2] {
+        [self.token_x, self.token_y].map(|token| self.balance(&token, owner))
+    }
+
+    /// The state of a DLMM account.
+    pub fn read<T: bytemuck::Pod + Discriminator>(&self, address: &Pubkey) -> T {
+        let data = self.svm.get_account(address).unwrap().data;
+        assert_eq!(&data[..8], T::DISCRIMINATOR);
+        bytemuck::pod_read_unaligned(&data[8..8 + size_of::<T>()])
+    }
+
+    pub fn pool(&self) -> LbPair {
+        self.read(&self.lb_pair)
+    }
+
+    /// The liquidity share of the position in the bin.
+    pub fn share(&self, position: &Pubkey, bin_id: i32) -> u128 {
+        let position: PositionV2 = self.read(position);
+        position.liquidity_shares[(bin_id - position.lower_bin_id) as usize]
+    }
+
+    pub fn exists(&self, address: &Pubkey) -> bool {
+        self.svm
+            .get_account(address)
+            .is_some_and(|account| account.lamports > 0)
     }
 
     /// How many transfers the hook of the mint has seen.
@@ -326,12 +501,12 @@ impl Market {
         dlmm_pda(&[ORACLE, self.lb_pair.as_ref()])
     }
 
-    fn bin_array(&self, index: i64) -> Pubkey {
+    pub fn bin_array(&self, index: i64) -> Pubkey {
         dlmm_pda(&[BIN_ARRAY, self.lb_pair.as_ref(), &index.to_le_bytes()])
     }
 
     /// The hook accounts of both mints and the slices that describe them.
-    fn transfer_hook_accounts(&self) -> (RemainingAccountsInfo, Vec<AccountMeta>) {
+    pub fn transfer_hook_accounts(&self) -> (RemainingAccountsInfo, Vec<AccountMeta>) {
         let mut slices = Vec::new();
         let mut accounts = Vec::new();
         for (token, accounts_type) in [
@@ -357,63 +532,6 @@ impl Market {
         (info, accounts)
     }
 
-    pub fn swap(
-        &self,
-        user: &Pubkey,
-        (input, output): (&Token, &Token),
-        amount_in: u64,
-        minimum_amount_out: u64,
-    ) -> Instruction {
-        // The bin arrays of the route, starting at the active bin and following the price.
-        let data = self.svm.get_account(&self.lb_pair).unwrap().data;
-        let active_id = bytemuck::pod_read_unaligned::<LbPair>(&data[8..]).active_id;
-        let active_index = i64::from(active_id).div_euclid(MAX_BIN_PER_ARRAY as i64);
-        let step = if input.mint == self.token_x.mint {
-            -1
-        } else {
-            1
-        };
-
-        let (remaining_accounts_info, mut remaining_accounts) = self.transfer_hook_accounts();
-        remaining_accounts.extend(
-            [active_index, active_index + step]
-                .map(|index| self.bin_array(index))
-                .into_iter()
-                .filter(|bin_array| self.svm.get_account(bin_array).is_some())
-                .map(|bin_array| AccountMeta::new(bin_array, false)),
-        );
-
-        let mut instruction = Instruction {
-            program_id: cpi_example::ID,
-            accounts: cpi_example::accounts::Swap {
-                user: *user,
-                user_token_in: input.account(user),
-                user_token_out: output.account(user),
-                lb_pair: self.lb_pair,
-                bin_array_bitmap_extension: None,
-                reserve_x: self.token_x.reserve,
-                reserve_y: self.token_y.reserve,
-                token_x_mint: self.token_x.mint,
-                token_y_mint: self.token_y.mint,
-                oracle: self.oracle(),
-                token_x_program: self.token_x.program,
-                token_y_program: self.token_y.program,
-                memo_program: anchor_spl::memo::ID,
-                dlmm_event_authority: event_authority(),
-                dlmm_program: dlmm::ID,
-            }
-            .to_account_metas(None),
-            data: cpi_example::instruction::Swap {
-                amount_in,
-                minimum_amount_out,
-                remaining_accounts_info,
-            }
-            .data(),
-        };
-        instruction.accounts.extend(remaining_accounts);
-        instruction
-    }
-
     /// Sends the instruction after a compute unit limit. The first signer pays the fee.
     pub fn send(
         &mut self,
@@ -422,6 +540,45 @@ impl Market {
     ) -> std::result::Result<TransactionMetadata, Box<FailedTransactionMetadata>> {
         send(&mut self.svm, &[instruction], signers)
     }
+}
+
+/// An instruction of the example.
+pub fn cpi(
+    accounts: impl ToAccountMetas,
+    args: impl InstructionData,
+    remaining_accounts: Vec<AccountMeta>,
+) -> Instruction {
+    let mut instruction = Instruction {
+        program_id: cpi_example::ID,
+        accounts: accounts.to_account_metas(None),
+        data: args.data(),
+    };
+    instruction.accounts.extend(remaining_accounts);
+    instruction
+}
+
+pub fn pool_params() -> CustomizableParams {
+    CustomizableParams {
+        active_id: 0,
+        bin_step: 100,
+        base_factor: 10_000,
+        activation_type: 0,
+        has_alpha_vault: false,
+        activation_point: None,
+        creator_pool_on_off_control: false,
+        base_fee_power_factor: 0,
+        concrete_function_type: 0,
+        collect_fee_mode: 0,
+        padding: [0; 60],
+    }
+}
+
+fn customizable_pool_address(mint_x: &Pubkey, mint_y: &Pubkey) -> Pubkey {
+    dlmm_pda(&[
+        CUSTOMIZABLE_POOL_BASE.as_ref(),
+        mint_x.min(mint_y).as_ref(),
+        mint_x.max(mint_y).as_ref(),
+    ])
 }
 
 /// Deposits `amount` of each token evenly over the position, quoted at `active_id`.
@@ -444,7 +601,7 @@ pub fn event_authority() -> Pubkey {
     dlmm_pda(&[b"__event_authority"])
 }
 
-fn dlmm_pda(seeds: &[&[u8]]) -> Pubkey {
+pub fn dlmm_pda(seeds: &[&[u8]]) -> Pubkey {
     Pubkey::find_program_address(seeds, &dlmm::ID).0
 }
 
