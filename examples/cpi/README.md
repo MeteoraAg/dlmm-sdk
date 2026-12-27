@@ -70,6 +70,6 @@ Keep these properties when you change the code:
 - **Bitmap extension:** pass `bin_array_bitmap_extension` when the swap or position reaches bin arrays outside indexes -512 to 511. Otherwise leave it out.
 - **Compute units:** the default limit of 200,000 is too low for some calls. In the tests, adding to a position of 69 bins takes more than 400,000 and removing from it more than 250,000, so request a higher limit.
 - **Positions:** a new position holds at most 70 bins, and `increase_position_length2` extends it. It closes only with no liquidity, fees or rewards left, so claim after the last removal.
-- **Rewards:** DLMM does not create new rewards. `claim_reward2` and `withdraw_ineligible_reward` are for pools that already have one.
+- **Rewards:** liquidity mining is deprecated. `fund_reward` fails with `Deprecated`, so it is left out, and `claim_reward2` and `withdraw_ineligible_reward` are for pools that already have a reward.
 
 The [CPI guide](https://docs.meteora.ag/developer-guides/dlmm/rust-integration/cpi) explains CPI into DLMM. This program is an example and has not been audited.
