@@ -80,7 +80,7 @@ jobs:
         run: cargo fmt -- --check
 
       - name: Build
-        run: cargo build-sbf -- --locked
+        run: cargo build-sbf --arch v3 -- --locked
 
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings

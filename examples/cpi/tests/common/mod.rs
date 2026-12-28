@@ -115,7 +115,7 @@ impl Market {
             cpi_example::ID,
             format!("{example}/target/deploy/cpi_example.so"),
         )
-        .expect("run `cargo build-sbf` first");
+        .expect("run `cargo build-sbf --arch v3` first");
         for (program, name) in [
             (dlmm::ID, "lb_clmm"),
             (HOOK_PROGRAM, "transfer_hook_counter"),
