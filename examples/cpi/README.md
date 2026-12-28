@@ -53,7 +53,7 @@ cargo test
 ## Use It in Your Program
 
 1. Copy the instruction files you need, and `idls/dlmm.json` into an `idls` folder next to your `Cargo.toml`. In this example `declare_program!` finds the file in the root of the repository.
-2. Add `declare_program!(dlmm);` and the dependencies of [`Cargo.toml`](./Cargo.toml), and set your own program ID in `declare_id!`.
+2. Add [`declare_program!(dlmm);`](https://www.anchor-lang.com/docs/features/declare-program) and the dependencies of [`Cargo.toml`](./Cargo.toml), and set your own program ID in `declare_id!`.
 
 Keep these properties when you change the code:
 
@@ -67,6 +67,7 @@ Keep these properties when you change the code:
 
 - **Bin arrays** follow the other accounts as remaining accounts. A swap takes the arrays of its route, in the order of the quote. Adding, removing and claiming take the arrays that cover their bins, in ascending order. They must exist, and anyone can create one with `initialize_bin_array`.
 - **Transfer hooks:** put the hook accounts of token X and then of token Y before the bin arrays, and describe them in `RemainingAccountsInfo`. An instruction that moves one token takes only the accounts of that token.
+- **Host fee:** a swap with `host_fee_in` pays the host fee in a transfer of its own. When the token of that fee has a transfer hook, pass its hook accounts once more and describe them as a `TransferHookReferral` slice. DLMM reads the hook accounts in the order of the slices.
 - **Bitmap extension:** pass `bin_array_bitmap_extension` when the swap or position reaches bin arrays outside indexes -512 to 511. Otherwise leave it out.
 - **Compute units:** the default limit of 200,000 is too low for some calls. In the tests, adding to a position of 69 bins takes more than 400,000 and removing from it more than 250,000, so request a higher limit.
 - **Positions:** a new position holds at most 70 bins, and `increase_position_length2` extends it. It closes only with no liquidity, fees or rewards left, so claim after the last removal.
