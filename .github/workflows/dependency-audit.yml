@@ -21,6 +21,10 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
         with:
           command: check
+      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+        with:
+          command: check
+          manifest-path: examples/cpi/Cargo.toml
 
   # advisories of the published dependencies, ignored ones are in ts-client/pnpm-workspace.yaml
   audit:

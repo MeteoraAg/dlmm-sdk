@@ -1,0 +1,47 @@
+[package]
+name = "cpi-example"
+version = "0.1.0"
+edition = "2021"
+description = "Anchor program that calls DLMM"
+license = "ISC"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "cpi_example"
+
+[features]
+default = []
+cpi = ["no-entrypoint"]
+no-entrypoint = []
+no-idl = []
+no-log-ix-name = []
+idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build"]
+
+[dependencies]
+anchor-lang = { version = "1.2.1", default-features = false, features = ["solana-v4"] }
+anchor-spl = { version = "1.2.1", default-features = false, features = ["solana-v4", "memo", "token", "token_2022"] }
+bytemuck = { version = "1.25.0", features = ["derive", "min_const_generics"] }
+
+[dev-dependencies]
+anchor-spl = { version = "1.2.1", default-features = false, features = ["associated_token"] }
+litesvm = "0.18.2"
+litesvm-token = { version = "0.18.2", features = ["token-2022"] }
+solana-compute-budget-interface = { version = "3", features = ["borsh"] }
+solana-keypair = "3.1.2"
+solana-signer = "3.0.1"
+solana-transaction = "4.1.5"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = [
+    'cfg(target_os, values("solana"))',
+    'cfg(feature, values("anchor-debug", "custom-heap", "custom-panic"))',
+] }
+
+[profile.release]
+overflow-checks = true
+lto = "fat"
+codegen-units = 1
+
+# Keeps this package out of any workspace above it.
+[workspace]
