@@ -3219,13 +3219,8 @@ export class DLMM {
       );
     }
 
-    for (let i = 1; i < binCount; i++) {
-      const prevBinId = bins[i - 1].id;
-      const currentBinId = bins[i].id;
-
-      if (currentBinId <= prevBinId) {
-        throw new Error(`Bin IDs must be in increasing order`);
-      }
+    if (new Set(bins.map(({ id }) => id)).size !== binCount) {
+      throw new Error("Bin IDs must be unique");
     }
 
     const resolvedBinIds = bins.map((bin) =>
@@ -4509,15 +4504,33 @@ export class DLMM {
         });
       }
 
+      const { activeId } = this.lbPair;
       const isOneSideDeposit =
         totalChunkedXAmount === 0n || totalChunkedYAmount === 0n;
 
+      // By weight, the program deposits one token over the active bin only when that bin holds no other token
+      let skipActiveBin = false;
+      if (
+        isOneSideDeposit &&
+        lowerBinId <= activeId &&
+        activeId <= upperBinId
+      ) {
+        const [{ xAmount, yAmount }] = await this.getBins(
+          this.pubkey,
+          activeId,
+          activeId,
+          this.tokenX.mint.data.decimals,
+          this.tokenY.mint.data.decimals,
+        );
+        const [deposited, other] =
+          totalChunkedYAmount === 0n ? [xAmount, yAmount] : [yAmount, xAmount];
+        skipActiveBin = deposited === 0n || other > 0n;
+      }
+
       const chunkedBinLiquidityDistribution = chunkedQuoteDistribution
-        // The active bin takes both tokens by weight, so with one token the program would deposit nothing
         .filter(
           ({ binId, yValue }) =>
-            yValue > 0n &&
-            !(isOneSideDeposit && binId === this.lbPair.activeId),
+            yValue > 0n && !(skipActiveBin && binId === activeId),
         )
         .map(({ binId, yValue }) => {
           // Max weight = 65535
@@ -7627,7 +7640,7 @@ export class DLMM {
    * @param length The amount of length to decrease.
    * @param owner The owner of the position.
    * @param allowParallelExecution If true, the instructions will be grouped to allow parallel execution. Otherwise, the instructions will be executed sequentially.
-   * @returns One transaction per resize step, or an empty array when the position is already one bin wide.
+   * @returns One transaction per resize step, or an empty array when there is nothing to remove.
    */
   public async decreasePositionLength(
     position: Address,

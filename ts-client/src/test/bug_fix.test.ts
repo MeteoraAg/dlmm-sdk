@@ -618,9 +618,13 @@ describe("Bug fixes", () => {
       expect(orders.length).toBe(1);
     });
 
-    it("placeLimitOrder takes the bins in any order", async () => {
+    it("placeLimitOrder and quoteCreateLimitOrder take the bins in any order", async () => {
       const { user, dlmm } = await createPair();
       advanceTimeBy(svm, 2);
+      const bins = [3, 1, 2].map((id) => ({ id, amount: 1_000_000n }));
+      const quote = await dlmm.quoteCreateLimitOrder({ bins });
+      expect(quote.binArraysCount).toBe(1);
+
       const { instructions } = await dlmm.placeLimitOrder({
         owner: user.address,
         sender: user,
@@ -629,7 +633,7 @@ describe("Bug fixes", () => {
         params: {
           isAskSide: true,
           relativeBin: null,
-          bins: [3, 1, 2].map((id) => ({ id, amount: 1_000_000n })),
+          bins,
         },
       });
       await sendTransaction(svm, instructions, user);
@@ -2429,6 +2433,37 @@ describe("Bug fixes", () => {
       });
     }
 
+    for (const [side, minBinId, maxBinId] of [
+      ["above", 5, 75],
+      ["below", -120, -20],
+    ] as const) {
+      for (const order of [
+        [0, 1],
+        [1, 0],
+      ]) {
+        it(`addLiquidityByStrategyChunkable reaches ${side} the position when chunk ${order[0]} lands first`, async () => {
+          const { user, dlmm, position } = await openPosition();
+          const isAbove = side === "above";
+          const txs = await dlmm.addLiquidityByStrategyChunkable({
+            positionPubKey: position,
+            totalXAmount: isAbove ? 1_000_000_000n : 0n,
+            totalYAmount: isAbove ? 0n : 1_000_000_000n,
+            strategy: { strategyType: StrategyType.Spot, minBinId, maxBinId },
+            user,
+            slippage: 0,
+          });
+          expect(txs.length).toBe(order.length);
+          for (const index of order) {
+            await sendTransaction(svm, txs[index].instructions, user);
+          }
+
+          const { data } = await fetchPositionV2(rpc, position);
+          expect(data.lowerBinId).toBe(Math.min(1, minBinId));
+          expect(data.upperBinId).toBe(Math.max(5, maxBinId));
+        });
+      }
+    }
+
     it("addLiquidityByStrategyChunkable moves an empty position without creating the bin arrays in between", async () => {
       const user = await createAndFundWallet(svm);
       const dlmm = await newPair(user, await generateKeyPairSigner());
@@ -2526,6 +2561,41 @@ describe("Bug fixes", () => {
       }
     });
   }
+
+  it("addLiquidityByWeight2 adds to an active bin that holds only the deposited token", async () => {
+    const user = await createAndFundWallet(svm);
+    const dlmm = await newPair(user, await generateKeyPairSigner());
+    const position = await generateKeyPairSigner();
+    const createTx = await dlmm.initializePositionAndAddLiquidityByStrategy({
+      positionPubKey: position,
+      totalXAmount: 1_000_000_000n,
+      totalYAmount: 0n,
+      strategy: {
+        strategyType: StrategyType.Spot,
+        minBinId: 0,
+        maxBinId: 4,
+        singleSidedX: true,
+      },
+      user,
+      slippage: 0,
+    });
+    await sendTransaction(svm, createTx.instructions, user);
+    const before = (await dlmm.getActiveBin()).xAmount;
+
+    const [tx] = await dlmm.addLiquidityByWeight2({
+      positionPubKey: position.address,
+      totalXAmount: 1_000_000_000n,
+      totalYAmount: 0n,
+      xYAmountDistribution: [
+        { binId: 0, xAmountBpsOfTotal: 10_000, yAmountBpsOfTotal: 0 },
+      ],
+      user,
+      slippage: 0,
+    });
+    await sendTransaction(svm, tx.instructions, user);
+    const added = (await dlmm.getActiveBin()).xAmount - before;
+    expect(1_000_000_000n - added <= 1n).toBe(true);
+  });
 
   it("addLiquidityByWeight2 skips the bins whose share is too small for a weight", async () => {
     const user = await createAndFundWallet(svm);

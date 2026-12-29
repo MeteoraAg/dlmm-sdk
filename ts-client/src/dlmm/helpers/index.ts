@@ -656,8 +656,7 @@ export async function chunkDepositWithRebalanceEndpoint(
 
   const binArrayOrBitmapInitTracking = new Set<String>();
 
-  let coveredMinBinId = positionMinBinId;
-  let coveredMaxBinId = positionMaxBinId;
+  let readBinRanges = chunkedBinRange;
   const [positionAccount] = await chunkedGetMultipleAccountInfos(dlmm.rpc, [
     position,
   ]);
@@ -673,19 +672,18 @@ export async function chunkDepositWithRebalanceEndpoint(
         .rewardInfos()
         .flatMap(({ rewardPendings }) => rewardPendings),
     ].some((amount) => amount > 0n);
-    if (keepsBins) {
-      coveredMinBinId = Math.min(
-        positionMinBinId,
-        currentPosition.upperBinId() + 1,
-      );
-    }
-    // A single parallel chunk never shrinks the upper side
-    if (keepsBins || (isParallel && chunkedBinRange.length === 1)) {
-      coveredMaxBinId = Math.max(
-        positionMaxBinId,
-        currentPosition.lowerBinId() - 1,
-      );
-    }
+    const lastChunk = chunkedBinRange.length - 1;
+    // Any parallel chunk can land first. Only the first one can shrink the lower side and only the last of several the upper side
+    readBinRanges = chunkedBinRange.map(({ lowerBinId, upperBinId }, i) => ({
+      lowerBinId:
+        keepsBins || (isParallel && i > 0)
+          ? Math.min(lowerBinId, currentPosition.upperBinId() + 1)
+          : lowerBinId,
+      upperBinId:
+        keepsBins || (isParallel && (i === 0 || i < lastChunk))
+          ? Math.max(upperBinId, currentPosition.lowerBinId() - 1)
+          : upperBinId,
+    }));
   }
 
   const windowBinArrays = new Map(
@@ -695,8 +693,10 @@ export async function chunkDepositWithRebalanceEndpoint(
         dlmm.pubkey,
         dlmm.programAddress,
         getBinArrayIndexesCoverage(
-          coveredMinBinId - maxActiveBinSlippage,
-          coveredMaxBinId + maxActiveBinSlippage,
+          Math.min(...readBinRanges.map((range) => range.lowerBinId)) -
+            maxActiveBinSlippage,
+          Math.max(...readBinRanges.map((range) => range.upperBinId)) +
+            maxActiveBinSlippage,
         ),
       )
     ).map((binArray) => [binArray.index, binArray]),
@@ -706,9 +706,8 @@ export async function chunkDepositWithRebalanceEndpoint(
     const chunkMinBinId = chunkedBinRange[i].lowerBinId;
     const chunkMaxBinId = chunkedBinRange[i].upperBinId;
 
-    const lowestReadBinId = i === 0 ? coveredMinBinId : chunkMinBinId;
-    const highestReadBinId =
-      i === chunkedBinRange.length - 1 ? coveredMaxBinId : chunkMaxBinId;
+    const { lowerBinId: lowestReadBinId, upperBinId: highestReadBinId } =
+      readBinRanges[i];
 
     const initBinArrayIxs: Instruction[] = [];
     const initBitmapIxs: Instruction[] = [];
