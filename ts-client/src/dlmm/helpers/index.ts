@@ -59,7 +59,6 @@ import {
 } from "../../generated";
 import {
   AccountName,
-  ActionType,
   ChunkCallback,
   DlmmRpc,
   GetOrCreateATAResponse,
@@ -79,11 +78,7 @@ import {
   derivePlaceHolderAccountMeta,
 } from "./derive";
 import { Rounding, mulShr, shlDiv } from "./math";
-import {
-  chunkBinRange,
-  getBinArrayIndexesCoverage,
-  wrapPosition,
-} from "./positions";
+import { chunkBinRange, getBinArrayIndexesCoverage } from "./positions";
 import {
   LiquidityStrategyParameters,
   buildBitFlagAndNegateStrategyParameters,
@@ -614,7 +609,7 @@ export async function chunkDepositWithRebalanceEndpoint(
   skipSolWrappingOperation: boolean = false,
 ) {
   const { slices, accounts: transferHookAccounts } =
-    dlmm.getPotentialToken2022IxDataAndAccounts(ActionType.Liquidity);
+    await dlmm.getTransferHookAccounts(owner.address, "toPool", "toPool");
 
   const [[userTokenX], [userTokenY]] = await Promise.all([
     findAssociatedTokenPda({
@@ -656,36 +651,6 @@ export async function chunkDepositWithRebalanceEndpoint(
 
   const binArrayOrBitmapInitTracking = new Set<String>();
 
-  let readBinRanges = chunkedBinRange;
-  const [positionAccount] = await chunkedGetMultipleAccountInfos(dlmm.rpc, [
-    position,
-  ]);
-  if (positionAccount.exists) {
-    // A position that keeps its bins grows over the gap to the deposit, and the program reads the bin arrays in between
-    const currentPosition = wrapPosition(position, positionAccount);
-    const keepsBins = [
-      ...currentPosition.liquidityShares(),
-      ...currentPosition
-        .feeInfos()
-        .flatMap(({ feeXPending, feeYPending }) => [feeXPending, feeYPending]),
-      ...currentPosition
-        .rewardInfos()
-        .flatMap(({ rewardPendings }) => rewardPendings),
-    ].some((amount) => amount > 0n);
-    const lastChunk = chunkedBinRange.length - 1;
-    // Any parallel chunk can land first. Only the first one can shrink the lower side and only the last of several the upper side
-    readBinRanges = chunkedBinRange.map(({ lowerBinId, upperBinId }, i) => ({
-      lowerBinId:
-        keepsBins || (isParallel && i > 0)
-          ? Math.min(lowerBinId, currentPosition.upperBinId() + 1)
-          : lowerBinId,
-      upperBinId:
-        keepsBins || (isParallel && (i === 0 || i < lastChunk))
-          ? Math.max(upperBinId, currentPosition.lowerBinId() - 1)
-          : upperBinId,
-    }));
-  }
-
   const windowBinArrays = new Map(
     (
       await fetchBinArrayExistence(
@@ -693,10 +658,8 @@ export async function chunkDepositWithRebalanceEndpoint(
         dlmm.pubkey,
         dlmm.programAddress,
         getBinArrayIndexesCoverage(
-          Math.min(...readBinRanges.map((range) => range.lowerBinId)) -
-            maxActiveBinSlippage,
-          Math.max(...readBinRanges.map((range) => range.upperBinId)) +
-            maxActiveBinSlippage,
+          positionMinBinId - maxActiveBinSlippage,
+          positionMaxBinId + maxActiveBinSlippage,
         ),
       )
     ).map((binArray) => [binArray.index, binArray]),
@@ -706,15 +669,12 @@ export async function chunkDepositWithRebalanceEndpoint(
     const chunkMinBinId = chunkedBinRange[i].lowerBinId;
     const chunkMaxBinId = chunkedBinRange[i].upperBinId;
 
-    const { lowerBinId: lowestReadBinId, upperBinId: highestReadBinId } =
-      readBinRanges[i];
-
     const initBinArrayIxs: Instruction[] = [];
     const initBitmapIxs: Instruction[] = [];
 
     const binArrayIndexes = getBinArrayIndexesCoverage(
-      lowestReadBinId,
-      highestReadBinId,
+      chunkMinBinId,
+      chunkMaxBinId,
     );
 
     const overflowDefaultBinArrayBitmap = binArrayIndexes.reduce(
@@ -739,8 +699,8 @@ export async function chunkDepositWithRebalanceEndpoint(
 
     const requiredBinArrayIndexes = new Set(binArrayIndexes);
     const passedBinArrays = getBinArrayIndexesCoverage(
-      lowestReadBinId - maxActiveBinSlippage,
-      highestReadBinId + maxActiveBinSlippage,
+      chunkMinBinId - maxActiveBinSlippage,
+      chunkMaxBinId + maxActiveBinSlippage,
     )
       .map((index) => windowBinArrays.get(index)!)
       .filter(

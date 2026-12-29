@@ -558,6 +558,8 @@ export class RebalancePosition {
   public currentTimestamp: bigint;
   public pairAddress: Address;
   public programAddress: Address;
+  /** Width of the position before the simulated rebalance. */
+  public readonly initialWidth: number;
   /** Bins the simulated rebalance adds to the position. */
   public expandedBinRanges: [number, number][] = [];
 
@@ -576,6 +578,7 @@ export class RebalancePosition {
     this.rebalancePositionBinData = toRebalancePositionBinData(positionData);
     this.lowerBinId = positionData.lowerBinId;
     this.upperBinId = positionData.upperBinId;
+    this.initialWidth = positionData.upperBinId - positionData.lowerBinId + 1;
     this.lbPair = lbPair;
     this.shouldClaimFee = shouldClaimFee;
     this.shouldClaimReward = shouldClaimReward;

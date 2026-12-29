@@ -91,8 +91,12 @@ export interface TokenReserve {
   mint: Account<Mint>;
   amount: bigint;
   owner: Address;
+  /** Accounts that depend on the transfer are placeholders. `getTransferHookAccounts` resolves them. */
   transferHookAccountMetas: AccountMeta[];
 }
+
+/** Which way a token moves between the pool and the user. */
+export type TransferDirection = "toPool" | "fromPool" | "both";
 
 export type AccountName =
   | "binArray"

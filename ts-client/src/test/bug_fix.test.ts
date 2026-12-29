@@ -2434,35 +2434,65 @@ describe("Bug fixes", () => {
     }
 
     for (const [side, minBinId, maxBinId] of [
-      ["above", 5, 75],
-      ["below", -120, -20],
+      ["above", 5, 500],
+      ["far above", 300, 500],
+      ["below", -500, 0],
+      ["far below", -500, -300],
+      ["on both sides of", -250, 250],
     ] as const) {
-      for (const order of [
-        [0, 1],
-        [1, 0],
-      ]) {
-        it(`addLiquidityByStrategyChunkable reaches ${side} the position when chunk ${order[0]} lands first`, async () => {
-          const { user, dlmm, position } = await openPosition();
-          const isAbove = side === "above";
-          const txs = await dlmm.addLiquidityByStrategyChunkable({
-            positionPubKey: position,
-            totalXAmount: isAbove ? 1_000_000_000n : 0n,
-            totalYAmount: isAbove ? 0n : 1_000_000_000n,
-            strategy: { strategyType: StrategyType.Spot, minBinId, maxBinId },
-            user,
-            slippage: 0,
-          });
-          expect(txs.length).toBe(order.length);
-          for (const index of order) {
-            await sendTransaction(svm, txs[index].instructions, user);
-          }
-
-          const { data } = await fetchPositionV2(rpc, position);
-          expect(data.lowerBinId).toBe(Math.min(1, minBinId));
-          expect(data.upperBinId).toBe(Math.max(5, maxBinId));
+      it(`addLiquidityByStrategyChunkable deposits ${side} the position in the returned order`, async () => {
+        const { user, dlmm, position } = await openPosition();
+        const txs = await dlmm.addLiquidityByStrategyChunkable({
+          positionPubKey: position,
+          totalXAmount: maxBinId > 0 ? 10_000_000_000n : 0n,
+          totalYAmount: minBinId < 0 ? 10_000_000_000n : 0n,
+          strategy: { strategyType: StrategyType.Spot, minBinId, maxBinId },
+          user,
+          slippage: 0,
         });
-      }
+        for (const { instructions } of txs) {
+          await sendTransaction(svm, instructions, user);
+        }
+
+        const { data } = await fetchPositionV2(rpc, position);
+        expect(data.lowerBinId).toBe(Math.min(1, minBinId));
+        expect(data.upperBinId).toBe(Math.max(5, maxBinId));
+      });
     }
+
+    it("rebalancePosition grows a position by more bins than one instruction can add", async () => {
+      const { user, dlmm, position } = await openPosition();
+      const { positionData } = await dlmm.getPosition(position);
+      const response = await dlmm.simulateRebalancePosition(
+        position,
+        positionData,
+        true,
+        true,
+        [
+          {
+            minDeltaId: 6,
+            maxDeltaId: 200,
+            x0: 1_000_000n,
+            y0: 0n,
+            deltaX: 0n,
+            deltaY: 0n,
+            favorXInActiveBin: false,
+          },
+        ],
+        [],
+      );
+      const { initBinArrayInstructions, rebalancePositionInstruction } =
+        await dlmm.rebalancePosition(response, 0, user);
+      await sendTransaction(
+        svm,
+        [...initBinArrayInstructions, ...rebalancePositionInstruction],
+        user,
+      );
+
+      const { data } = await fetchPositionV2(rpc, position);
+      expect(data.lowerBinId).toBe(1);
+      expect(data.upperBinId).toBe(200);
+    });
 
     it("addLiquidityByStrategyChunkable moves an empty position without creating the bin arrays in between", async () => {
       const user = await createAndFundWallet(svm);

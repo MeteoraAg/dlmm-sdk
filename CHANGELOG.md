@@ -21,13 +21,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## @meteora-ag/dlmm [2.0.2] - [PR #346](https://github.com/MeteoraAg/dlmm-sdk/pull/346)
 
+### Added
+
+- `getTransferHookAccounts` returns the slices and accounts of the transfer hooks for a transfer between the pool and a wallet. Each token takes a `TransferDirection`: `"toPool"`, `"fromPool"` or `"both"`.
+- `getExtraAccountMetasForTransferHook` takes an optional `transfer`, for a hook whose accounts depend on the transfer.
+
+### Deprecated
+
+- `getPotentialToken2022IxDataAndAccounts`. Use `getTransferHookAccounts`.
+
 ### Fixed
 
+- Every builder resolves a transfer hook with the token accounts and the authority of the transfer. `DLMM.create` threw before when the hook reads one of them, and the transaction failed when the accounts of the hook depend on them.
+- `seedLiquidity` and `seedLiquiditySingleBin` pass the transfer hook accounts of both tokens where the program needs them. The transaction failed before when the quote token has a hook.
 - `removeLiquidity` with `shouldClaimAndClose` closes a position that has no liquidity, fees or rewards. It threw a `TypeError` before.
-- `addLiquidityByStrategyChunkable` and `initializeMultiplePositionAndAddLiquidityByStrategy2` keep every bin of the deposit range in whatever order their transactions land. The last one could shrink the position before. A deposit further from the position than the program can grow it in one instruction still has to land from the nearest bins outward.
+- `addLiquidityByStrategyChunkable` and `initializeMultiplePositionAndAddLiquidityByStrategy2` keep every bin of the deposit range in whatever order their transactions land. The last one could shrink the position before. The transactions of `addLiquidityByStrategyChunkable` have to land in the returned order when the deposit reaches bins outside the position.
+- `addLiquidityByStrategyChunkable` and `rebalancePosition` can add more bins to a position than one instruction can. The transaction failed before.
 - `addLiquidityByStrategyChunkable` reads an omitted `slippage` as 0. It threw `Cannot convert NaN to a BigInt` before.
 - `getLimitOrder` and the other limit order reads return every amount in plain decimals. An amount below `0.000001` came back as `1e-7` before.
-- `rebalancePosition` and `addLiquidityByStrategyChunkable` create the bin arrays between the position and a deposit outside its range. The transaction failed before when one of them did not exist. The quote of a simulated rebalance counts them too. `getRebalanceBinArrayIndexesAndBitmapCoverage` takes these bins as an optional last parameter, and `RebalancePosition` lists them in `expandedBinRanges`.
+- `rebalancePosition` creates the bin arrays between the position and a deposit outside its range, and `addLiquidityByStrategyChunkable` no longer needs them. The transaction failed before when one of them did not exist. The quote of a simulated rebalance counts them too. `getRebalanceBinArrayIndexesAndBitmapCoverage` takes these bins as an optional last parameter, and `RebalancePosition` lists them in `expandedBinRanges`.
 - `addLiquidityByWeight` and `initializePositionAndAddLiquidityByWeight` can deposit one token past the default bitmap, and every deposit creates the bitmap extension it needs. Creating the extension in an earlier transaction is no longer needed.
 - `removeLiquidity` and the fee and reward claims skip the bins of a wide position that hold nothing. They failed before when the bin array of those bins did not exist. Splitting the range by hand is no longer needed.
 - `removeLiquidity` withdraws from bins past the default bitmap when the bitmap extension was created after the `DLMM` instance. It failed until `refetchStates` before.
