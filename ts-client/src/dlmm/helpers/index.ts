@@ -13,7 +13,10 @@ import {
   type ReadonlyUint8Array,
   type TransactionSigner,
 } from "@solana/kit";
-import { getTransferSolInstruction } from "@solana-program/system";
+import {
+  getTransferSolInstruction,
+  SYSTEM_PROGRAM_ADDRESS,
+} from "@solana-program/system";
 import {
   fetchToken,
   findAssociatedTokenPda,
@@ -76,7 +79,11 @@ import {
   derivePlaceHolderAccountMeta,
 } from "./derive";
 import { Rounding, mulShr, shlDiv } from "./math";
-import { chunkBinRange, getBinArrayIndexesCoverage } from "./positions";
+import {
+  chunkBinRange,
+  getBinArrayIndexesCoverage,
+  wrapPosition,
+} from "./positions";
 import {
   LiquidityStrategyParameters,
   buildBitFlagAndNegateStrategyParameters,
@@ -193,7 +200,12 @@ export const getOrCreateATAInstruction = async (
 
   const account = await fetchEncodedAccount(rpc, toAccount);
 
-  if (account.exists && account.programAddress === programId) {
+  // A wrapped SOL account can be closed by an earlier instruction of the same transaction
+  if (
+    tokenMint !== NATIVE_MINT &&
+    account.exists &&
+    account.programAddress === programId
+  ) {
     return { ataPubKey: toAccount, ix: undefined };
   }
 
@@ -254,7 +266,12 @@ export async function chunkedGetMultipleAccountInfos(
     )
   ).flat();
 
-  return accountInfos;
+  // An account the System Program owns is not initialized
+  return accountInfos.map((account): MaybeEncodedAccount =>
+    account.exists && account.programAddress === SYSTEM_PROGRAM_ADDRESS
+      ? { address: account.address, exists: false }
+      : account,
+  );
 }
 
 export async function fetchBinArrayExistence(
@@ -639,6 +656,38 @@ export async function chunkDepositWithRebalanceEndpoint(
 
   const binArrayOrBitmapInitTracking = new Set<String>();
 
+  let coveredMinBinId = positionMinBinId;
+  let coveredMaxBinId = positionMaxBinId;
+  const [positionAccount] = await chunkedGetMultipleAccountInfos(dlmm.rpc, [
+    position,
+  ]);
+  if (positionAccount.exists) {
+    // A position that keeps its bins grows over the gap to the deposit, and the program reads the bin arrays in between
+    const currentPosition = wrapPosition(position, positionAccount);
+    const keepsBins = [
+      ...currentPosition.liquidityShares(),
+      ...currentPosition
+        .feeInfos()
+        .flatMap(({ feeXPending, feeYPending }) => [feeXPending, feeYPending]),
+      ...currentPosition
+        .rewardInfos()
+        .flatMap(({ rewardPendings }) => rewardPendings),
+    ].some((amount) => amount > 0n);
+    if (keepsBins) {
+      coveredMinBinId = Math.min(
+        positionMinBinId,
+        currentPosition.upperBinId() + 1,
+      );
+    }
+    // A single parallel chunk never shrinks the upper side
+    if (keepsBins || (isParallel && chunkedBinRange.length === 1)) {
+      coveredMaxBinId = Math.max(
+        positionMaxBinId,
+        currentPosition.lowerBinId() - 1,
+      );
+    }
+  }
+
   const windowBinArrays = new Map(
     (
       await fetchBinArrayExistence(
@@ -646,8 +695,8 @@ export async function chunkDepositWithRebalanceEndpoint(
         dlmm.pubkey,
         dlmm.programAddress,
         getBinArrayIndexesCoverage(
-          positionMinBinId - maxActiveBinSlippage,
-          positionMaxBinId + maxActiveBinSlippage,
+          coveredMinBinId - maxActiveBinSlippage,
+          coveredMaxBinId + maxActiveBinSlippage,
         ),
       )
     ).map((binArray) => [binArray.index, binArray]),
@@ -657,12 +706,16 @@ export async function chunkDepositWithRebalanceEndpoint(
     const chunkMinBinId = chunkedBinRange[i].lowerBinId;
     const chunkMaxBinId = chunkedBinRange[i].upperBinId;
 
+    const lowestReadBinId = i === 0 ? coveredMinBinId : chunkMinBinId;
+    const highestReadBinId =
+      i === chunkedBinRange.length - 1 ? coveredMaxBinId : chunkMaxBinId;
+
     const initBinArrayIxs: Instruction[] = [];
     const initBitmapIxs: Instruction[] = [];
 
     const binArrayIndexes = getBinArrayIndexesCoverage(
-      chunkMinBinId,
-      chunkMaxBinId,
+      lowestReadBinId,
+      highestReadBinId,
     );
 
     const overflowDefaultBinArrayBitmap = binArrayIndexes.reduce(
@@ -687,8 +740,8 @@ export async function chunkDepositWithRebalanceEndpoint(
 
     const requiredBinArrayIndexes = new Set(binArrayIndexes);
     const passedBinArrays = getBinArrayIndexesCoverage(
-      chunkMinBinId - maxActiveBinSlippage,
-      chunkMaxBinId + maxActiveBinSlippage,
+      lowestReadBinId - maxActiveBinSlippage,
+      highestReadBinId + maxActiveBinSlippage,
     )
       .map((index) => windowBinArrays.get(index)!)
       .filter(
@@ -912,11 +965,7 @@ export async function chunkDepositWithRebalanceEndpoint(
 
     addLiquidityIxs.push(rebalanceIxWithRemainingAccounts);
 
-    if (
-      dlmm.tokenX.publicKey === NATIVE_MINT &&
-      totalXAmount !== 0n &&
-      !skipSolWrappingOperation
-    ) {
+    if (dlmm.tokenX.publicKey === NATIVE_MINT && !skipSolWrappingOperation) {
       addLiquidityIxs.push(
         getCloseAccountInstruction(
           { account: userTokenX, destination: owner.address, owner },
@@ -925,11 +974,7 @@ export async function chunkDepositWithRebalanceEndpoint(
       );
     }
 
-    if (
-      dlmm.tokenY.publicKey === NATIVE_MINT &&
-      totalYAmount !== 0n &&
-      !skipSolWrappingOperation
-    ) {
+    if (dlmm.tokenY.publicKey === NATIVE_MINT && !skipSolWrappingOperation) {
       addLiquidityIxs.push(
         getCloseAccountInstruction(
           { account: userTokenY, destination: owner.address, owner },

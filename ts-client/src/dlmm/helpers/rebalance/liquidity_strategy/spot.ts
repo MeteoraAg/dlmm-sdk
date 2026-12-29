@@ -78,29 +78,34 @@ function findX0(
   if (minDeltaId > maxDeltaId || amountX <= 0n || amountX === 0n) {
     return 0n;
   }
-  let x0 = findBaseX0(amountX, minDeltaId, maxDeltaId, binStep, activeId);
-
-  while (true) {
-    const amountInBins = getAmountInBinsAskSide(
+  const fits = (x0: bigint) =>
+    getAmountInBinsAskSide(
       activeId,
       binStep,
       minDeltaId,
       maxDeltaId,
       0n,
       x0
-    );
+    ).reduce((acc, bin) => acc + bin.amountX, 0n) <= amountX;
 
-    const totalAmountX = amountInBins.reduce((acc, bin) => {
-      return acc + bin.amountX;
-    }, 0n);
-
-    if (totalAmountX < amountX) {
-      x0 = x0 + 1n;
-    } else {
-      x0 = x0 - 1n;
-      return x0;
-    }
+  let x0 = findBaseX0(amountX, minDeltaId, maxDeltaId, binStep, activeId);
+  while (x0 > 0n && !fits(x0)) {
+    x0 = x0 - 1n;
   }
+
+  // Every bin rounds down, so at a high price the largest x0 that fits can be far above the estimate
+  let step = 1n;
+  while (fits(x0 + step)) {
+    step = step * 2n;
+  }
+  while (step > 0n) {
+    if (fits(x0 + step)) {
+      x0 = x0 + step;
+    }
+    step = step / 2n;
+  }
+
+  return x0;
 }
 
 export class SpotStrategyParameterBuilder

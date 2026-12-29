@@ -13,15 +13,14 @@ function findBaseY0(amountY: bigint, minDeltaId: number, maxDeltaId: number) {
   // min_delta_id = -m1, max_delta_id = -m2
   //
   // active_id - m2 = y0 + delta_y * m2
-  // active_id - (m2 + 1) = y0 + delta_y * (m2-1)
+  // active_id - (m2 + 1) = y0 + delta_y * (m2 + 1)
   // ...
   // active_id - m1 = y0 + delta_y * m1
   //
-  // sum(amounts) = y0 * (m1-m2+1) + delta_y * (m1 * (m1+1)/2 - m2 * (m2-1)/2)
-  // set delta_y = -y0 / m1
-  // sum(amounts) = y0 * (m1-m2+1) - y0 * (m1 * (m1+1)/2 - m2 * (m2-1)/2) / m1
-  // A = (m1-m2+1) - (m1 * (m1+1)/2 - m2 * (m2-1)/2) / m1
-  // y0 = sum(amounts) / A
+  // set delta_y = -y0 / (m1 + 1) so the last bid bin is not zero
+  // sum(amounts) = -delta_y * (1 + 2 + ... + n) = -delta_y * n * (n + 1) / 2, n = m1 - m2 + 1
+  // y0 = sum(amounts) * (m1 + 1) / (n * (n + 1) / 2)
+  // n = 1: y0 = sum(amounts), delta_y = 0
   if (minDeltaId > maxDeltaId || amountY <= 0n) {
     return 0n;
   }
@@ -30,21 +29,11 @@ function findBaseY0(amountY: bigint, minDeltaId: number, maxDeltaId: number) {
     return amountY;
   }
 
-  const m1 = -minDeltaId;
-  const m2 = -maxDeltaId;
-
-  // A = b - (c - d) / m1
-  // b = (m1-m2+1)
-  // c = m1 * (m1+1)/2
-  // d =  m2 * (m2-1)/2
-
-  // seems like if we set delta_y = -y0 / (m1 + 1) the amount will be closer to desired amount
-  const b = m1 - m2 + 1;
-  const c = (m1 * (m1 + 1)) / 2;
-  const d = (m2 * (m2 - 1)) / 2;
-
-  const a = b - Math.trunc((c - d) / (m1 + 1));
-  return amountY / BigInt(a);
+  const binCount = maxDeltaId - minDeltaId + 1;
+  return (
+    (amountY * BigInt(-minDeltaId + 1)) /
+    BigInt((binCount * (binCount + 1)) / 2)
+  );
 }
 
 function findY0AndDeltaY(
@@ -63,7 +52,8 @@ function findY0AndDeltaY(
   let baseY0 = findBaseY0(amountY, minDeltaId, maxDeltaId);
 
   while (true) {
-    const deltaY = -baseY0 / BigInt(-minDeltaId + 1);
+    const deltaY =
+      minDeltaId === maxDeltaId ? 0n : -baseY0 / BigInt(-minDeltaId + 1);
 
     const amountInBins = getAmountInBinsBidSide(
       activeId,
@@ -262,28 +252,10 @@ export class CurveStrategyParameterBuilder
     maxDeltaId: number,
     amountXInQuoteValue: bigint
   ): BidAskParameters & { amountY: bigint } {
-    // sum(amounts) = y0 * (m1-m2+1) + delta_y * (m1 * (m1+1)/2 - m2 * (m2-1)/2)
-    // set delta_y = -y0 / m1
-    // sum(amounts) = y0 * (m1-m2+1) - y0 * (m1 * (m1+1)/2 - m2 * (m2-1)/2) / m1
-    // A = (m1-m2+1) - (m1 * (m1+1)/2 - m2 * (m2-1)/2) / m1
-    // y0 = sum(amounts) / A
-    //
-    // pm = (1+b)(active_id + m)
-    //
-    // Total quote = sum(amounts) = x0 * (p(m1)+..+p(m2)) + delta_x * (m1 * p(m1) + ... + m2 * p(m2))
-    // y0 = x0 * (p(m1)+..+p(m2)) + delta_x * (m1 * p(m1) + ... + m2 * p(m2)) / A
-
-    const m1 = -minDeltaId;
-    const m2 = -maxDeltaId;
-
-    const a1 = m1 - m2 + 1;
-    const a2 = (m1 * (m1 + 1)) / 2;
-    const a3 = (m2 * (m2 - 1)) / 2;
-
-    const a = Math.trunc((m1 - (a3 - a2)) / m1);
-
-    const y0 = amountXInQuoteValue / BigInt(a);
-    const deltaY = -y0 / BigInt(m1);
+    // Total quote = sum(amounts), split with the formula of findBaseY0
+    const y0 = findBaseY0(amountXInQuoteValue, minDeltaId, maxDeltaId);
+    const deltaY =
+      minDeltaId === maxDeltaId ? 0n : -y0 / BigInt(-minDeltaId + 1);
 
     const amountY = toAmountIntoBins(
       activeId,

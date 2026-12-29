@@ -1,5 +1,6 @@
 import {
   AccountRole,
+  fetchEncodedAccount,
   unwrapOption,
   type Account,
   type AccountMeta,
@@ -10,6 +11,7 @@ import {
 } from "@solana/kit";
 import {
   decodeMint,
+  findExtraAccountMetaListPda,
   resolveExtraAccountMetasForExecute,
   TOKEN_2022_PROGRAM_ADDRESS,
   TOKEN_PROGRAM_ADDRESS,
@@ -113,8 +115,20 @@ export async function getExtraAccountMetasForTransferHook(
   if (!transferHook || transferHook.programId === DEFAULT_ADDRESS) {
     return [];
   } else {
+    const [extraAccountMetaList] = await findExtraAccountMetaListPda(
+      { mint: mintAddress },
+      { programAddress: transferHook.programId }
+    );
+    const listAccount = await fetchEncodedAccount(rpc, extraAccountMetaList);
+
+    // Token 2022 program allow transfer hook program to be invoked without any accounts. https://github.com/solana-program/transfer-hook/blob/e00f3b5c591fd55b4aed6a1e9b1ccc502cb6da05/interface/src/onchain.rs#L37
+    // A list account without data is not initialized
+    if (!listAccount.exists || listAccount.data.length === 0) {
+      return [{ address: transferHook.programId, role: AccountRole.READONLY }];
+    }
+
     // We just need the metas, therefore we do not need source and destination key
-    const transferHookAccounts = await resolveExtraAccountMetasForExecute({
+    return resolveExtraAccountMetasForExecute({
       rpc,
       transferHookProgramAddress: transferHook.programId,
       source: DEFAULT_ADDRESS,
@@ -123,16 +137,6 @@ export async function getExtraAccountMetasForTransferHook(
       owner: DEFAULT_ADDRESS,
       amount: 0n,
     });
-
-    // Token 2022 program allow transfer hook program to be invoked without any accounts. https://github.com/solana-program/transfer-hook/blob/e00f3b5c591fd55b4aed6a1e9b1ccc502cb6da05/interface/src/onchain.rs#L37
-    if (transferHookAccounts.length == 0) {
-      transferHookAccounts.push({
-        address: transferHook.programId,
-        role: AccountRole.READONLY,
-      });
-    }
-
-    return transferHookAccounts;
   }
 }
 

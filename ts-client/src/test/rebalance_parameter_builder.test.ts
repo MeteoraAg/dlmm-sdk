@@ -327,6 +327,31 @@ describe("Rebalance liquidity parameter builder", () => {
     }
   });
 
+  for (const strategyType of [StrategyType.Curve, StrategyType.BidAsk]) {
+    it(`${StrategyType[strategyType]} suggests a bid side worth the quote value`, () => {
+      const quote = 1_000_000_000n;
+      for (const [minDeltaId, maxDeltaId] of [
+        [0, 0],
+        [-1, 0],
+        [-2, -1],
+        [-12, -8],
+        [-34, -1],
+      ]) {
+        const { amountY } = getLiquidityStrategyParameterBuilder(
+          strategyType
+        ).suggestBalancedYParametersFromX(
+          activeId,
+          binStep,
+          false,
+          minDeltaId,
+          maxDeltaId,
+          quote
+        );
+        expect(Number(amountY) / Number(quote)).toBeCloseTo(1, 5);
+      }
+    });
+  }
+
   describe("Auto fill amount", () => {
     const binData = (binId: number, amountX: bigint, amountY: bigint) => ({
       binId,
@@ -388,6 +413,35 @@ describe("Rebalance liquidity parameter builder", () => {
     });
 
     const builder = getLiquidityStrategyParameterBuilder(StrategyType.Spot);
+
+    it("finds the largest x0 at a high price", { timeout: 1_000 }, () => {
+      const amountX = 3_957_174_376_163n;
+      const [highActiveId, highBinStep, minDeltaId, maxDeltaId] = [
+        327, 400, 41, 109,
+      ];
+      const { base, delta } = builder.findXParameters(
+        amountX,
+        minDeltaId,
+        maxDeltaId,
+        highBinStep,
+        highActiveId
+      );
+
+      const quoteX = (x0: bigint) =>
+        toAmountIntoBins(
+          highActiveId,
+          minDeltaId,
+          maxDeltaId,
+          delta,
+          0n,
+          x0,
+          0n,
+          highBinStep,
+          false
+        ).reduce((total, bin) => total + bin.amountX, 0n);
+      expect(quoteX(base) <= amountX).toBe(true);
+      expect(quoteX(base + 1n) > amountX).toBe(true);
+    });
 
     it("Bid side", () => {
       const amountX = 0n;
@@ -831,6 +885,37 @@ describe("Rebalance liquidity parameter builder", () => {
     }
 
     const builder = getLiquidityStrategyParameterBuilder(StrategyType.Curve);
+
+    it("deposits the whole Y amount over any bid range", () => {
+      const amountY = 1_000_000_000n;
+      for (const [minDeltaId, maxDeltaId] of [
+        [0, 0],
+        [-48, -48],
+        [-3, -1],
+        [-60, -50],
+        [-34, 0],
+      ]) {
+        const { base, delta } = builder.findYParameters(
+          amountY,
+          minDeltaId,
+          maxDeltaId,
+          activeId
+        );
+        const total = toAmountIntoBins(
+          activeId,
+          minDeltaId,
+          maxDeltaId,
+          0n,
+          delta,
+          0n,
+          base,
+          binStep,
+          false
+        ).reduce((sum, bin) => sum + bin.amountY, 0n);
+        expect(total <= amountY).toBe(true);
+        expect(amountY - total <= 1_000n).toBe(true);
+      }
+    });
 
     it("Bid side", () => {
       const amountX = 0n;

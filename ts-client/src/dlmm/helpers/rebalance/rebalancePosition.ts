@@ -16,7 +16,6 @@ import {
 } from "../../constants";
 import {
   decodeBinArray,
-  fetchMaybeBinArray,
   getLbPairDecoder,
   LB_PAIR_DISCRIMINATOR,
 } from "../../../generated";
@@ -559,6 +558,8 @@ export class RebalancePosition {
   public currentTimestamp: bigint;
   public pairAddress: Address;
   public programAddress: Address;
+  /** Bins the simulated rebalance adds to the position. */
+  public expandedBinRanges: [number, number][] = [];
 
   constructor(
     positionAddress: Address,
@@ -613,9 +614,11 @@ export class RebalancePosition {
       binIdToBinArrayIndex(lbPair.activeId),
       lbPairAccount.programAddress,
     );
-    const activeBinArray = await fetchMaybeBinArray(rpc, activeBinArrayAddress);
+    const [activeBinArray] = await chunkedGetMultipleAccountInfos(rpc, [
+      activeBinArrayAddress,
+    ]);
     const activeBin = activeBinArray.exists
-      ? getBinFromBinArray(lbPair.activeId, activeBinArray.data)
+      ? getBinFromBinArray(lbPair.activeId, decodeBinArray(activeBinArray).data)
       : null;
 
     return new RebalancePosition(
@@ -864,7 +867,7 @@ export class RebalancePosition {
 
       rebalancePositionBinData.push({
         binId,
-        price: adjustedPrice.toString(),
+        price: price.toString(),
         pricePerToken: adjustedPrice.toString(),
         amountX: 0n,
         amountY: 0n,
@@ -879,6 +882,10 @@ export class RebalancePosition {
     }
 
     this.rebalancePositionBinData = rebalancePositionBinData;
+    this.expandedBinRanges = [
+      [newMinBinId, Math.min(newMaxBinId, this.lowerBinId - 1)],
+      [Math.max(newMinBinId, this.upperBinId + 1), newMaxBinId],
+    ];
     this.lowerBinId = newMinBinId;
     this.upperBinId = newMaxBinId;
   }
@@ -1275,6 +1282,7 @@ export async function getRebalanceBinArrayIndexesAndBitmapCoverage(
   maxActiveBinSlippage: number,
   pairAddress: Address,
   programAddress: Address,
+  expandedBinRanges: [number, number][] = [],
 ): Promise<{
   binArrayIndexes: bigint[];
   binArrayBitmap: Address | null;
@@ -1303,6 +1311,11 @@ export async function getRebalanceBinArrayIndexesAndBitmapCoverage(
       activeId - maxActiveBinSlippage + value.minDeltaId,
       activeId + maxActiveBinSlippage + value.maxDeltaId,
     );
+  });
+
+  // The program reads the bin array of every bin it adds to the position, not only of the bins it deposits into
+  expandedBinRanges.forEach(([minBinId, maxBinId]) => {
+    if (minBinId <= maxBinId) addBinArrayIndexes(minBinId, maxBinId);
   });
 
   const binArrayIndexes = Array.from(indexMap.keys()).map((idx) => BigInt(idx));

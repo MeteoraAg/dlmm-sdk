@@ -72,10 +72,8 @@ export async function getBinArrayAccountMetasCoverage(
   });
 }
 
-export function getPositionLowerUpperBinIdWithLiquidity(
-  position: PositionData,
-): { lowerBinId: number; upperBinId: number } | null {
-  const binWithLiquidity = position.positionBinData.filter(
+export function getPositionBinsWithLiquidity(position: PositionData) {
+  return position.positionBinData.filter(
     (b) =>
       BigInt(b.binLiquidity) !== 0n ||
       BigInt(b.positionFeeXAmount.toString()) !== 0n ||
@@ -83,6 +81,12 @@ export function getPositionLowerUpperBinIdWithLiquidity(
       BigInt(b.positionRewardAmount[0].toString()) !== 0n ||
       BigInt(b.positionRewardAmount[1].toString()) !== 0n,
   );
+}
+
+export function getPositionLowerUpperBinIdWithLiquidity(
+  position: PositionData,
+): { lowerBinId: number; upperBinId: number } | null {
+  const binWithLiquidity = getPositionBinsWithLiquidity(position);
 
   return binWithLiquidity.length > 0
     ? {
@@ -164,6 +168,27 @@ export function chunkBinRange(
     });
 
     startBinId += binPerChunk;
+  }
+
+  return chunkedBinRange;
+}
+
+/**
+ * Groups ascending bin IDs into chunks of up to DEFAULT_BIN_PER_POSITION bins that start and end at one of them.
+ * No chunk covers a bin array that none of the bins is in, which may not exist.
+ */
+export function chunkBinIds(
+  binIds: number[],
+): { lowerBinId: number; upperBinId: number }[] {
+  const chunkedBinRange: { lowerBinId: number; upperBinId: number }[] = [];
+
+  for (const binId of binIds) {
+    const chunk = chunkedBinRange[chunkedBinRange.length - 1];
+    if (chunk && binId < chunk.lowerBinId + Number(DEFAULT_BIN_PER_POSITION)) {
+      chunk.upperBinId = binId;
+    } else {
+      chunkedBinRange.push({ lowerBinId: binId, upperBinId: binId });
+    }
   }
 
   return chunkedBinRange;

@@ -1139,7 +1139,8 @@ describe("Rebalance", () => {
       [],
     );
     expect(quote.binArrayCount).toBe(2);
-    expect(quote.binArrayExistence.size).toBe(0);
+    // The bin array of the position holds the first bins of the gap to the deposit
+    expect(quote.binArrayExistence.size).toBe(1);
 
     const { initBinArrayInstructions } = await dlmm.rebalancePosition(
       quote,
@@ -1161,7 +1162,7 @@ describe("Rebalance", () => {
       [],
     );
     expect(requote.binArrayCount).toBe(1);
-    expect(requote.binArrayExistence.size).toBe(1);
+    expect(requote.binArrayExistence.size).toBe(2);
 
     const [bitmap] = await deriveBinArrayBitmapExtension(
       lbPairPubkey,

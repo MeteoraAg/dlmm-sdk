@@ -95,6 +95,18 @@ describe("calculate_distribution", () => {
     clock = ClockLayout.decode(accounts[2].data) as Clock;
   });
 
+  test("a normal distribution around bin 0 matches the one around any other bin", () => {
+    const shape = (activeBin: number) =>
+      calculateNormalDistribution(
+        activeBin,
+        Array.from({ length: 31 }, (_, i) => activeBin - 10 + i)
+      ).map(({ xAmountBpsOfTotal, yAmountBpsOfTotal }) => [
+        xAmountBpsOfTotal,
+        yAmountBpsOfTotal,
+      ]);
+    expect(shape(0)).toEqual(shape(100));
+  });
+
   describe("consists of only 1 bin id", () => {
     describe("when the deposit bin at the left of the active bin", () => {
       test("should return the distribution", () => {

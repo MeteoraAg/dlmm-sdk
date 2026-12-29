@@ -24,9 +24,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `removeLiquidity` with `shouldClaimAndClose` closes a position that has no liquidity, fees or rewards. It threw a `TypeError` before.
-- `addLiquidityByStrategyChunkable` and `initializeMultiplePositionAndAddLiquidityByStrategy` keep the full range of the position in whatever order their transactions land. The last one could shrink the position before.
+- `addLiquidityByStrategyChunkable` and `initializeMultiplePositionAndAddLiquidityByStrategy2` keep every bin of the deposit range in whatever order their transactions land. The last one could shrink the position before.
 - `addLiquidityByStrategyChunkable` reads an omitted `slippage` as 0. It threw `Cannot convert NaN to a BigInt` before.
 - `getLimitOrder` and the other limit order reads return every amount in plain decimals. An amount below `0.000001` came back as `1e-7` before.
+- `rebalancePosition` and `addLiquidityByStrategyChunkable` create the bin arrays between the position and a deposit outside its range. The transaction failed before when one of them did not exist. The quote of a simulated rebalance counts them too. `getRebalanceBinArrayIndexesAndBitmapCoverage` takes these bins as an optional last parameter, and `RebalancePosition` lists them in `expandedBinRanges`.
+- `addLiquidityByWeight` and `initializePositionAndAddLiquidityByWeight` can deposit one token past the default bitmap, and every deposit creates the bitmap extension it needs. Creating the extension in an earlier transaction is no longer needed.
+- `removeLiquidity` and the fee and reward claims skip the bins of a wide position that hold nothing. They failed before when the bin array of those bins did not exist. Splitting the range by hand is no longer needed.
+- `removeLiquidity` withdraws from bins past the default bitmap when the bitmap extension was created after the `DLMM` instance. It failed until `refetchStates` before.
+- `addLiquidityByWeight2` deposits a single token over a range that includes the active bin, skips a bin whose share is too small for a weight, and throws `No liquidity to add` when no bin is left. The transaction failed before.
+- `addLiquidityByWeight2` and `addLiquidityByStrategyChunkable` close the wrapped SOL account after a deposit without SOL. They left it open before.
+- Two swaps, deposits or rebalances that use SOL can share one transaction when the wallet already has a wrapped SOL account. The second one failed before.
+- `rebalancePosition` charges `rentPayer`, and `initializeMultiplePositionAndAddLiquidityByStrategy` charges `payer`, for every account they create. The owner paid for some of them before.
+- `seedLiquidity` creates the quote token account of the operator when it does not exist. Creating it first is no longer needed.
+- `swapQuoteExactOut` measures the price impact from the first bin that fills. It counted the empty bins before it as well.
+- `quoteCreateLimitOrder` counts bin arrays from `relativeBin.activeId`, as `placeLimitOrder` does. It used the active bin of the pair before.
+- `getPairPubkeyIfExists` compares the function type and the collect fee mode of every pair it finds, when they are given. `createLbPair2` threw `Pool already exists` for a pair that differs from an older one only by these.
+- `placeLimitOrder` takes the bins in any order. The transaction failed before unless they were ascending.
+- `createMultiple` returns the right tokens for every pair when the list repeats a pair.
+- The Curve strategy deposits the whole Y amount over any range below the active bin, including a single bin.
+- `suggestBalancedYParametersFromX` of the Curve and BidAsk strategies returns a Y amount worth the X amount over any range.
+- The Spot strategy finds the X amount per bin without a long loop when the price is high.
+- `calculateNormalDistribution` centers the distribution when the active bin is 0, and the by weight deposits reject a gap right after bin 0.
+- The `price` of the bins in a simulated rebalance uses the same unit as the `price` of a position's bins. It was adjusted for the token decimals before, which is what `pricePerToken` returns.
+- `increasePositionLength` and `decreasePositionLength` return an empty array when there is nothing to change. They returned `undefined` before.
+- An account that is not initialized is read as missing: a bitmap extension, a bin array, a token badge, a pair, or the extra account list of a transfer hook. `DLMM.create`, `createMultiple`, `refetchStates` and the deposits threw or left out its creation before. `chunkedGetMultipleAccountInfos` returns `exists: false` for every account the System Program owns, which includes a wallet.
 
 ## @meteora-ag/dlmm [2.0.1] - [PR #342](https://github.com/MeteoraAg/dlmm-sdk/pull/342)
 
