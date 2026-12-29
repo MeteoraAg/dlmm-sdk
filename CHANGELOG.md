@@ -19,6 +19,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+## @meteora-ag/dlmm [2.0.2] - [PR #346](https://github.com/MeteoraAg/dlmm-sdk/pull/346)
+
+### Fixed
+
+- `removeLiquidity` with `shouldClaimAndClose` closes a position that has no liquidity, fees or rewards. It threw a `TypeError` before.
+- `addLiquidityByStrategyChunkable` and `initializeMultiplePositionAndAddLiquidityByStrategy` keep the full range of the position in whatever order their transactions land. The last one could shrink the position before.
+- `addLiquidityByStrategyChunkable` reads an omitted `slippage` as 0. It threw `Cannot convert NaN to a BigInt` before.
+- `getLimitOrder` and the other limit order reads return every amount in plain decimals. An amount below `0.000001` came back as `1e-7` before.
+
 ## @meteora-ag/dlmm [2.0.1] - [PR #342](https://github.com/MeteoraAg/dlmm-sdk/pull/342)
 
 ### Changed

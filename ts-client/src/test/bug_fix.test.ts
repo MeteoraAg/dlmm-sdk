@@ -18,6 +18,7 @@ import { DLMM } from "../dlmm";
 import {
   BIN_ARRAY_FEE,
   ConcreteFunctionType,
+  DEFAULT_BIN_PER_POSITION,
   LBCLMM_PROGRAM_IDS,
   NATIVE_MINT,
 } from "../dlmm/constants";
@@ -48,6 +49,7 @@ import {
 import {
   decodeBinArray,
   fetchLbPair,
+  fetchPositionV2,
   getBinArrayDecoder,
   getGoToABinInstruction,
   getInitializeBinArrayBitmapExtensionInstruction,
@@ -353,6 +355,111 @@ describe("Bug fixes", () => {
       positionKeypair.address,
     );
     expect(positionAccount.exists).toBe(false);
+  });
+
+  it("removeLiquidity with shouldClaimAndClose closes an empty position", async () => {
+    const user = await createAndFundWallet(svm);
+    const dlmm = await newPair(user, await generateKeyPairSigner());
+
+    const positionPubKey = await generateKeyPairSigner();
+    const initPositionTx = await dlmm.createEmptyPosition({
+      positionPubKey,
+      minBinId: -5,
+      maxBinId: 5,
+      user,
+    });
+    await sendTransaction(svm, initPositionTx.instructions, user);
+
+    const removeLiquidityTxs = await dlmm.removeLiquidity({
+      user,
+      position: positionPubKey.address,
+      fromBinId: -5,
+      toBinId: 5,
+      bps: 10_000,
+      shouldClaimAndClose: true,
+    });
+    expect(removeLiquidityTxs.length).toBe(1);
+    await sendTransaction(svm, removeLiquidityTxs[0].instructions, user);
+
+    expect(
+      (await fetchEncodedAccount(rpc, positionPubKey.address)).exists,
+    ).toBe(false);
+  });
+
+  it("addLiquidityByStrategyChunkable keeps the position range when its transactions land out of order", async () => {
+    const user = await createAndFundWallet(svm);
+    const dlmm = await newPair(user, await generateKeyPairSigner());
+    const minBinId = 0;
+    const maxBinId = 5 * Number(DEFAULT_BIN_PER_POSITION) - 1;
+
+    const positionPubKey = await generateKeyPairSigner();
+    const initPositionTxs = await dlmm.createExtendedEmptyPosition(
+      minBinId,
+      maxBinId,
+      positionPubKey,
+      user,
+    );
+    await sendTransaction(svm, initPositionTxs.instructions, user);
+
+    const addLiquidityTxs = await dlmm.addLiquidityByStrategyChunkable({
+      positionPubKey: positionPubKey.address,
+      totalXAmount: BigInt(100e9),
+      totalYAmount: 0n,
+      strategy: { minBinId, maxBinId, strategyType: StrategyType.Spot },
+      user,
+      slippage: 0,
+    });
+    expect(addLiquidityTxs.length).toBe(5);
+
+    for (const index of [2, 4, 3, 1, 0]) {
+      await sendTransaction(svm, addLiquidityTxs[index].instructions, user);
+
+      const position = await fetchPositionV2(rpc, positionPubKey.address);
+      expect(position.data.lowerBinId).toBe(minBinId);
+      expect(position.data.upperBinId).toBe(maxBinId);
+    }
+  });
+
+  it("addLiquidityByStrategyChunkable reads an omitted slippage as 0", async () => {
+    const user = await createAndFundWallet(svm);
+    const dlmm = await newPair(user, await generateKeyPairSigner());
+
+    const deposit = {
+      positionPubKey: (await generateKeyPairSigner()).address,
+      totalXAmount: BigInt(10e9),
+      totalYAmount: BigInt(10e9),
+      strategy: { minBinId: -5, maxBinId: 5, strategyType: StrategyType.Spot },
+      user,
+    };
+
+    expect(await dlmm.addLiquidityByStrategyChunkable(deposit)).toEqual(
+      await dlmm.addLiquidityByStrategyChunkable({ ...deposit, slippage: 0 }),
+    );
+  });
+
+  it("getLimitOrder writes small amounts without an exponent", async () => {
+    const user = await createAndFundWallet(svm);
+    const dlmm = await newPair(user, await generateKeyPairSigner());
+
+    const limitOrder = await generateKeyPairSigner();
+    const placeLimitOrderTx = await dlmm.placeLimitOrder({
+      owner: user.address,
+      sender: user,
+      payer: user,
+      limitOrder,
+      params: {
+        isAskSide: true,
+        relativeBin: null,
+        bins: [{ id: 0, amount: 100n }],
+      },
+    });
+    await sendTransaction(svm, placeLimitOrderTx.instructions, user);
+
+    const { limitOrderData } = await dlmm.getLimitOrder(limitOrder.address);
+    expect(limitOrderData.limitOrderBinData[0].depositAmountX).toBe(
+      "0.0000001",
+    );
+    expect(limitOrderData.totalDepositAmountX).toBe("0.0000001");
   });
 
   describe("matches the program", () => {

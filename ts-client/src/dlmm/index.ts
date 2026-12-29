@@ -3697,7 +3697,7 @@ export class DLMM {
     totalYAmount,
     strategy,
     user,
-    slippage,
+    slippage = 0,
   }: TAddLiquidityParamsByStrategy): Promise<
     { instructions: Instruction[] }[]
   > {
@@ -4921,6 +4921,24 @@ export class DLMM {
       ? binIdsWithLiquidityOrFees
       : binIdsWithLiquidity;
 
+    const [eventAuthority] = await deriveEventAuthority(this.programAddress);
+
+    const closePositionIx = getClosePositionIfEmptyInstruction(
+      {
+        rentReceiver: owner, // Must be position owner
+        position,
+        sender: user,
+        eventAuthority,
+        program: this.programAddress,
+      },
+      { programAddress: this.programAddress },
+    );
+
+    // The bin arrays of a position that never had liquidity may not exist
+    if (activeBins.length === 0) {
+      return [{ instructions: [closePositionIx] }];
+    }
+
     const lowerActiveBinId = activeBins[0].binId;
     const upperActiveBinId = activeBins[activeBins.length - 1].binId;
 
@@ -4992,8 +5010,6 @@ export class DLMM {
         mint: this.lbPair.tokenYMint,
         tokenProgram: this.tokenY.owner,
       });
-
-    const [eventAuthority] = await deriveEventAuthority(this.programAddress);
 
     const chunkedBinRange = chunkBinRange(fromBinId, toBinId);
     const groupedInstructions: Instruction[][] = [];
@@ -5104,17 +5120,6 @@ export class DLMM {
             ],
           });
         }
-
-        const closePositionIx = getClosePositionIfEmptyInstruction(
-          {
-            rentReceiver: owner, // Must be position owner
-            position,
-            sender: user,
-            eventAuthority,
-            program: this.programAddress,
-          },
-          { programAddress: this.programAddress },
-        );
 
         postInstructions.push(closePositionIx);
       }

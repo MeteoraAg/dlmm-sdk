@@ -254,35 +254,35 @@ export class LimitOrderV1Wrapper implements ILimitOrder {
         empty: loBin.isEmpty(),
         depositAmountX: new Decimal(depositAmountX.toString())
           .div(tokenXUiMultiplier)
-          .toString(),
+          .toFixed(),
         depositAmountY: new Decimal(depositAmountY.toString())
           .div(tokenYUiMultiplier)
-          .toString(),
+          .toFixed(),
         unfilledAmountX: new Decimal(unFilledAmountX.toString())
           .div(tokenXUiMultiplier)
-          .toString(),
+          .toFixed(),
         unfilledAmountY: new Decimal(unFilledAmountY.toString())
           .div(tokenYUiMultiplier)
-          .toString(),
+          .toFixed(),
         swappedAmountX: new Decimal(swappedAmountX.toString())
           .div(tokenXUiMultiplier)
-          .toString(),
+          .toFixed(),
         swappedAmountY: new Decimal(swappedAmountY.toString())
           .div(tokenYUiMultiplier)
-          .toString(),
+          .toFixed(),
         isAskSide: loBin.isAsk(),
         filledAmountX: new Decimal(filledAmountX.toString())
           .div(tokenXUiMultiplier)
-          .toString(),
+          .toFixed(),
         filledAmountY: new Decimal(filledAmountY.toString())
           .div(tokenYUiMultiplier)
-          .toString(),
+          .toFixed(),
         feeAmountX: new Decimal(feeAmountX.toString())
           .div(tokenXUiMultiplier)
-          .toString(),
+          .toFixed(),
         feeAmountY: new Decimal(feeAmountY.toString())
           .div(tokenYUiMultiplier)
-          .toString(),
+          .toFixed(),
         status: limitOrderStatus,
       });
     }
@@ -310,45 +310,45 @@ export class LimitOrderV1Wrapper implements ILimitOrder {
     return {
       totalDepositAmountX: new Decimal(totalAmountXDeposited.toString())
         .div(tokenXUiMultiplier)
-        .toString(),
+        .toFixed(),
       totalDepositAmountY: new Decimal(totalAmountYDeposited.toString())
         .div(tokenYUiMultiplier)
-        .toString(),
+        .toFixed(),
       limitOrderBinData: parsedLimitOrderBinData,
       totalUnfilledAmountX: new Decimal(totalUnfilledAmountX.toString())
         .div(tokenXUiMultiplier)
-        .toString(),
+        .toFixed(),
       totalUnfilledAmountY: new Decimal(totalUnfilledAmountY.toString())
         .div(tokenYUiMultiplier)
-        .toString(),
+        .toFixed(),
       totalFilledAmountX: new Decimal(totalFilledAmountX.toString())
         .div(tokenXUiMultiplier)
-        .toString(),
+        .toFixed(),
       totalFilledAmountY: new Decimal(totalFilledAmountY.toString())
         .div(tokenYUiMultiplier)
-        .toString(),
+        .toFixed(),
       totalSwappedAmountX: new Decimal(totalSwappedAmountX.toString())
         .div(tokenXUiMultiplier)
-        .toString(),
+        .toFixed(),
       totalSwappedAmountY: new Decimal(totalSwappedAmountY.toString())
         .div(tokenYUiMultiplier)
-        .toString(),
+        .toFixed(),
       totalFeeAmountX: new Decimal(totalFeeAmountX.toString())
         .div(tokenXUiMultiplier)
-        .toString(),
+        .toFixed(),
       totalFeeAmountY: new Decimal(totalFeeAmountY.toString())
         .div(tokenYUiMultiplier)
-        .toString(),
+        .toFixed(),
       transferFeeExcludedWithdrawableAmountX: new Decimal(
         transferFeeExcludedWithdrawableAmountX.toString(),
       )
         .div(tokenXUiMultiplier)
-        .toString(),
+        .toFixed(),
       transferFeeExcludedWithdrawableAmountY: new Decimal(
         transferFeeExcludedWithdrawableAmountY.toString(),
       )
         .div(tokenYUiMultiplier)
-        .toString(),
+        .toFixed(),
     };
   }
 }
