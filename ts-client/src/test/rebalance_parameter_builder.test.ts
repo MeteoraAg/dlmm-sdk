@@ -884,6 +884,28 @@ describe("Rebalance liquidity parameter builder", () => {
       });
     }
 
+    for (const [minDeltaId, maxDeltaId, quoteValue] of [
+      [-100, -99, 1_000n],
+      [-69, 0, 1_000_003n],
+    ] as const) {
+      it(`balanced bid side does not take more than the quote value, delta ids ${minDeltaId} to ${maxDeltaId}, value ${quoteValue}`, () => {
+        const { amountY } = getLiquidityStrategyParameterBuilder(
+          StrategyType.Curve
+        ).suggestBalancedYParametersFromX(
+          activeId,
+          binStep,
+          false,
+          minDeltaId,
+          maxDeltaId,
+          quoteValue
+        );
+
+        const bidBinCount = BigInt(maxDeltaId - minDeltaId + 1);
+        expect(amountY <= quoteValue).toBeTruthy();
+        expect(quoteValue - amountY < bidBinCount).toBeTruthy();
+      });
+    }
+
     const builder = getLiquidityStrategyParameterBuilder(StrategyType.Curve);
 
     it("deposits the whole Y amount over any bid range", () => {

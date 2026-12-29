@@ -53,7 +53,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `placeLimitOrder` and `quoteCreateLimitOrder` take the bins in any order. The transaction failed and the quote threw before unless they were ascending.
 - `createMultiple` takes a list that repeats a pair. It threw a `TypeError` before.
 - The Curve strategy deposits the whole Y amount over a range that ends at or below the active bin, including a single bin.
-- `suggestBalancedYParametersFromX` of the Curve and BidAsk strategies returns a Y amount worth the X amount over any range.
+- `suggestBalancedYParametersFromX` of the Curve and BidAsk strategies returns a Y amount worth the X amount over any range, and never more.
 - The Spot strategy finds the X amount per bin without a long loop when the price is high.
 - `calculateNormalDistribution` and `calculateBidAskDistribution` center the distribution when the active bin is 0.
 - The `price` of the bins in a simulated rebalance uses the same unit as the `price` of a position's bins. The `price` of the bins that the rebalance adds was adjusted for the token decimals before, which is what `pricePerToken` returns.

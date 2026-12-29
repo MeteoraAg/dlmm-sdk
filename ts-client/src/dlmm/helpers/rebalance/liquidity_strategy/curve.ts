@@ -252,10 +252,12 @@ export class CurveStrategyParameterBuilder
     maxDeltaId: number,
     amountXInQuoteValue: bigint
   ): BidAskParameters & { amountY: bigint } {
-    // Total quote = sum(amounts), split with the formula of findBaseY0
-    const y0 = findBaseY0(amountXInQuoteValue, minDeltaId, maxDeltaId);
-    const deltaY =
-      minDeltaId === maxDeltaId ? 0n : -y0 / BigInt(-minDeltaId + 1);
+    const { base: y0, delta: deltaY } = findY0AndDeltaY(
+      amountXInQuoteValue,
+      minDeltaId,
+      maxDeltaId,
+      activeId
+    );
 
     const amountY = toAmountIntoBins(
       activeId,
