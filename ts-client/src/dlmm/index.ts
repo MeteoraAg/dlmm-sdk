@@ -3732,6 +3732,30 @@ export class DLMM {
       getLiquidityStrategyParameterBuilder(strategy.strategyType),
     );
 
+    const [positionAccount] = await chunkedGetMultipleAccountInfos(this.rpc, [
+      positionPubKey,
+    ]);
+    const position = positionAccount.exists
+      ? wrapPosition(positionPubKey, positionAccount)
+      : null;
+    const keepsBins =
+      position !== null &&
+      [
+        ...position.liquidityShares(),
+        ...position
+          .feeInfos()
+          .flatMap(({ feeXPending, feeYPending }) => [
+            feeXPending,
+            feeYPending,
+          ]),
+        ...position
+          .rewardInfos()
+          .flatMap(({ rewardPendings }) => rewardPendings),
+      ].some((amount) => amount > 0n);
+    // An empty position moves to the deposit, so it drops the bins on the side it comes from
+    const movesDown =
+      position !== null && !keepsBins && maxBinId < position.lowerBinId();
+
     const chunkedAddLiquidityIx = await chunkDepositWithRebalanceEndpoint(
       this,
       strategy,
@@ -3745,14 +3769,10 @@ export class DLMM {
       user,
       true,
       this.opt?.skipSolWrappingOperation,
+      movesDown ? ShrinkMode.NoShrinkLeft : ShrinkMode.NoShrinkRight,
     );
 
-    const [positionAccount] = await chunkedGetMultipleAccountInfos(this.rpc, [
-      positionPubKey,
-    ]);
-    if (positionAccount.exists) {
-      const position = wrapPosition(positionPubKey, positionAccount);
-
+    if (position) {
       // Each chunk below the position continues from the one above it
       const chunksBelow = chunkBinRange(minBinId, maxBinId).filter(
         ({ lowerBinId }) => lowerBinId < position.lowerBinId(),
@@ -3761,34 +3781,20 @@ export class DLMM {
         ...chunkedAddLiquidityIx.splice(0, chunksBelow).reverse(),
       );
 
-      const keepsBins = [
-        ...position.liquidityShares(),
-        ...position
-          .feeInfos()
-          .flatMap(({ feeXPending, feeYPending }) => [
-            feeXPending,
-            feeYPending,
-          ]),
-        ...position
-          .rewardInfos()
-          .flatMap(({ rewardPendings }) => rewardPendings),
-      ].some((amount) => amount > 0n);
-      const gapAbove = keepsBins ? minBinId - position.upperBinId() - 1 : 0;
-      // A single chunk never shrinks the upper side of the position
-      const gapBelow =
-        keepsBins || chunkedAddLiquidityIx.length === 1
-          ? position.lowerBinId() - maxBinId - 1
-          : 0;
-      // The deposit can only add MAX_RESIZE_LENGTH bins, and needs the bin array of each one
-      const growPositionIxs = await this.increasePositionLengthIxs(
-        positionPubKey,
-        gapAbove > 0 ? ResizeSide.Upper : ResizeSide.Lower,
-        Math.max(gapAbove, gapBelow, 0),
-        user,
-        user,
-        false,
-      );
-      chunkedAddLiquidityIx[0].unshift(...growPositionIxs.flat());
+      if (keepsBins) {
+        const gapAbove = minBinId - position.upperBinId() - 1;
+        const gapBelow = position.lowerBinId() - maxBinId - 1;
+        // The deposit can only add MAX_RESIZE_LENGTH bins, and needs the bin array of each one
+        const growPositionIxs = await this.increasePositionLengthIxs(
+          positionPubKey,
+          gapAbove > 0 ? ResizeSide.Upper : ResizeSide.Lower,
+          Math.max(gapAbove, gapBelow, 0),
+          user,
+          user,
+          false,
+        );
+        chunkedAddLiquidityIx[0].unshift(...growPositionIxs.flat());
+      }
     }
 
     return chunkedAddLiquidityIx.map((ixs) => {
@@ -6629,7 +6635,7 @@ export class DLMM {
             source: seederTokenX,
             destination: ownerTokenX,
             authority: operator.address,
-            user: owner,
+            recipient: owner,
           },
         );
         sendPositionOwnerTokenProveIxs.push({
@@ -6842,8 +6848,7 @@ export class DLMM {
             this.tokenY.owner,
             payer,
           );
-          createSeederTokenYIx &&
-            initializeBinArraysAndPositionIxs.push([createSeederTokenYIx]);
+          createSeederTokenYIx && instructions.push(createSeederTokenYIx);
 
           const finalLossIncludesTransferFee =
             calculateTransferFeeIncludedAmount(
@@ -7074,7 +7079,7 @@ export class DLMM {
           source: operatorTokenX,
           destination: positionOwnerTokenX,
           authority: operator.address,
-          user: positionOwner,
+          recipient: positionOwner,
         },
       );
       const [positionOwnerTokenXAccount] = await chunkedGetMultipleAccountInfos(
@@ -9385,7 +9390,7 @@ export class DLMM {
       yAmountDistribution.push(binAndAmount.yAmountBpsOfTotal);
       binIds.push(binAndAmount.binId);
 
-      if (currentBinId !== null && binAndAmount.binId !== currentBinId + 1) {
+      if (currentBinId && binAndAmount.binId !== currentBinId + 1) {
         throw new Error("Discontinuous Bin ID");
       } else {
         currentBinId = binAndAmount.binId;
@@ -9886,7 +9891,6 @@ export class DLMM {
         source: userToken,
         destination: token.reserve,
         authority: owner,
-        user: owner,
       });
     }
     if (direction !== "toPool") {
@@ -9894,7 +9898,7 @@ export class DLMM {
         source: token.reserve,
         destination: userToken,
         authority: this.pubkey,
-        user: owner,
+        recipient: owner,
       });
     }
     const accounts = await Promise.all(

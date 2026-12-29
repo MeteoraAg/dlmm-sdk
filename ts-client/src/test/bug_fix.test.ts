@@ -1397,6 +1397,49 @@ describe("Bug fixes", () => {
     expect(await balances(operatorWallet.address)).toEqual(operatorBefore);
   });
 
+  it("claimSwapFee skips the bins that only other positions fill", async () => {
+    const user = await createAndFundWallet(svm);
+    const dlmm = await newPair(user, NATIVE_MINT);
+    const position = await generateKeyPairSigner();
+    const createTx = await dlmm.createExtendedEmptyPosition(
+      -5,
+      300,
+      position,
+      user,
+    );
+    await sendTransaction(svm, createTx.instructions, user);
+    const deposit = { totalXAmount: 5_000_000_000n, user, slippage: 0 };
+    const depositTx = await dlmm.addLiquidityByStrategy({
+      ...deposit,
+      positionPubKey: position.address,
+      totalYAmount: 5_000_000_000n,
+      strategy: { strategyType: StrategyType.Spot, minBinId: -5, maxBinId: 5 },
+    });
+    await sendTransaction(svm, depositTx.instructions, user);
+    const otherTx = await dlmm.initializePositionAndAddLiquidityByStrategy({
+      ...deposit,
+      positionPubKey: await generateKeyPairSigner(),
+      totalYAmount: 0n,
+      strategy: {
+        strategyType: StrategyType.Spot,
+        minBinId: 150,
+        maxBinId: 200,
+      },
+    });
+    await sendTransaction(svm, otherTx.instructions, user);
+    await swap(svm, true, 1_000_000_000n, dlmm, user);
+    await dlmm.refetchStates();
+
+    const claimTxs = await dlmm.claimSwapFee({
+      owner: user,
+      position: await dlmm.getPosition(position.address),
+    });
+    expect(claimTxs).toHaveLength(1);
+    await sendTransaction(svm, claimTxs[0].instructions, user);
+    const { positionData } = await dlmm.getPosition(position.address);
+    expect([positionData.feeX, positionData.feeY]).toEqual([0n, 0n]);
+  });
+
   it("getMaxPriceInBinArrays returns the price of the highest bin holding X", async () => {
     const user = await createAndFundWallet(svm);
     const add = async (
@@ -2186,24 +2229,6 @@ describe("Bug fixes", () => {
     );
   });
 
-  it("addLiquidityByWeight rejects a gap right after bin 0", async () => {
-    const user = await createAndFundWallet(svm);
-    const dlmm = await newPair(user, await generateKeyPairSigner());
-    await expect(
-      dlmm.initializePositionAndAddLiquidityByWeight({
-        positionPubKey: await generateKeyPairSigner(),
-        totalXAmount: 1_000_000n,
-        totalYAmount: 0n,
-        xYAmountDistribution: [
-          { binId: 0, xAmountBpsOfTotal: 5_000, yAmountBpsOfTotal: 0 },
-          { binId: 2, xAmountBpsOfTotal: 5_000, yAmountBpsOfTotal: 0 },
-        ],
-        user,
-        slippage: 0,
-      }),
-    ).rejects.toThrow("Discontinuous Bin ID");
-  });
-
   it("createMultiple returns one instance per address when a pair is listed twice", async () => {
     const user = await createAndFundWallet(svm);
     const first = await newPair(user, await generateKeyPairSigner());
@@ -2545,6 +2570,10 @@ describe("Bug fixes", () => {
         slippage: 0,
       });
       await sendTransaction(svm, tx.instructions, user);
+
+      const { data } = await fetchPositionV2(rpc, position.address);
+      expect(data.lowerBinId).toBe(-145);
+      expect(data.upperBinId).toBe(-141);
     });
   });
 

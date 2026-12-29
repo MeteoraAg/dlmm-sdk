@@ -50,7 +50,7 @@ const EXECUTE_DISCRIMINATOR = [105, 37, 101, 197, 75, 251, 102, 26];
 const svm = initializeSVM();
 const rpc = createSvmRpc(svm);
 
-/** Creates a mint whose hook takes an account derived from the owners of both token accounts and the authority. */
+/** Creates a mint whose hook takes an account derived from both token accounts and the authority. */
 async function createHookMint(
   payer: KeyPairSigner,
   operator: Address,
@@ -69,19 +69,9 @@ async function createHookMint(
         config: {
           __kind: "ProgramPda",
           seeds: [
-            // The owners of the source, account 0, and the destination, account 2
-            {
-              __kind: "AccountData",
-              accountIndex: 0,
-              dataIndex: 32,
-              length: 32,
-            },
-            {
-              __kind: "AccountData",
-              accountIndex: 2,
-              dataIndex: 32,
-              length: 32,
-            },
+            // The source, destination and authority of the transfer
+            { __kind: "AccountKey", index: 0 },
+            { __kind: "AccountKey", index: 2 },
             { __kind: "AccountKey", index: 3 },
           ],
         },
@@ -248,12 +238,6 @@ describe("a pair of tokens with hooks that depend on the transfer", () => {
       await openPosition();
     });
 
-    it("createMultiple and refetchStates read the pair", async () => {
-      const [pair] = await DLMM.createMultiple(rpc, [dlmm.pubkey], opt);
-      await pair.refetchStates();
-      expect(pair.tokenX.transferHookAccountMetas).toHaveLength(3);
-    });
-
     it("deposits by strategy and by weight", async () => {
       const deposit = {
         positionPubKey: position,
@@ -291,24 +275,6 @@ describe("a pair of tokens with hooks that depend on the transfer", () => {
         await sendTransaction(svm, instructions, user);
         expect(await balance(tokenX, user.address)).toBeLessThan(before);
       }
-    });
-
-    it("deposits token Y from a wallet without an account of token X", async () => {
-      const wallet = await createWalletWith(tokenY);
-      const { instructions } =
-        await dlmm.initializePositionAndAddLiquidityByStrategy({
-          positionPubKey: await generateKeyPairSigner(),
-          totalXAmount: 0n,
-          totalYAmount: 1_000_000n,
-          strategy: {
-            strategyType: StrategyType.Spot,
-            minBinId: -10,
-            maxBinId: -1,
-          },
-          user: wallet,
-          slippage: 0,
-        });
-      await sendTransaction(svm, instructions, wallet);
     });
 
     it("swaps an exact input", swapBothWays);

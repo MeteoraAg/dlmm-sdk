@@ -193,15 +193,12 @@ export const getOrCreateATAInstruction = async (
     tokenProgram: programId,
   });
 
-  const account = await fetchEncodedAccount(rpc, toAccount);
-
   // A wrapped SOL account can be closed by an earlier instruction of the same transaction
-  if (
-    tokenMint !== NATIVE_MINT &&
-    account.exists &&
-    account.programAddress === programId
-  ) {
-    return { ataPubKey: toAccount, ix: undefined };
+  if (tokenMint !== NATIVE_MINT) {
+    const account = await fetchEncodedAccount(rpc, toAccount);
+    if (account.exists && account.programAddress === programId) {
+      return { ataPubKey: toAccount, ix: undefined };
+    }
   }
 
   const ix = getCreateAssociatedTokenIdempotentInstruction({
@@ -607,6 +604,7 @@ export async function chunkDepositWithRebalanceEndpoint(
   // When isParallel = false, instructions must be executed sequentially
   isParallel: boolean,
   skipSolWrappingOperation: boolean = false,
+  singleChunkShrinkMode: ShrinkMode = ShrinkMode.NoShrinkRight,
 ) {
   const { slices, accounts: transferHookAccounts } =
     await dlmm.getTransferHookAccounts(owner.address, "toPool", "toPool");
@@ -825,7 +823,9 @@ export async function chunkDepositWithRebalanceEndpoint(
     let shrinkMode: ShrinkMode;
 
     if (isParallel) {
-      if (i == 0) {
+      if (chunkedBinRange.length === 1) {
+        shrinkMode = singleChunkShrinkMode;
+      } else if (i == 0) {
         shrinkMode = ShrinkMode.NoShrinkRight;
       } else if (i == chunkedBinRange.length - 1) {
         shrinkMode = ShrinkMode.NoShrinkLeft;

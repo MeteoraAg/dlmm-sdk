@@ -2,23 +2,17 @@ import {
   AccountRole,
   fetchEncodedAccount,
   unwrapOption,
-  upgradeRoleToSigner,
   type Account,
   type AccountMeta,
   type Address,
   type EncodedAccount,
-  type ReadonlyUint8Array,
   type Rpc,
   type GetAccountInfoApi,
 } from "@solana/kit";
 import {
-  AccountState,
   decodeMint,
-  deEscalateAccountMeta,
   findExtraAccountMetaListPda,
-  getExtraAccountMetasDecoder,
-  getTokenEncoder,
-  resolveExtraAccountMeta,
+  resolveExtraAccountMetasForExecute,
   TOKEN_2022_PROGRAM_ADDRESS,
   TOKEN_PROGRAM_ADDRESS,
   type Mint,
@@ -30,25 +24,13 @@ import { DEFAULT_ADDRESS } from "../constants";
 const MAX_FEE_BASIS_POINTS = 10_000;
 const ONE_IN_BASIS_POINTS = BigInt(MAX_FEE_BASIS_POINTS);
 
-/** The Execute instruction of the transfer hook interface: its discriminator and a u64 amount of zero. */
-const EXECUTE_ZERO_AMOUNT_DATA = new Uint8Array([
-  105, 37, 101, 197, 75, 251, 102, 26, 0, 0, 0, 0, 0, 0, 0, 0,
-]);
-
 export interface TokenTransfer {
   source: Address;
   destination: Address;
   authority: Address;
-  /** The owner of the source or destination account that the transaction can create. */
-  user: Address;
+  /** The owner of `destination` when the transaction can create it. */
+  recipient?: Address;
 }
-
-const UNKNOWN_TRANSFER: TokenTransfer = {
-  source: DEFAULT_ADDRESS,
-  destination: DEFAULT_ADDRESS,
-  authority: DEFAULT_ADDRESS,
-  user: DEFAULT_ADDRESS,
-};
 
 function getTransferFeeConfig(mint: Account<Mint>) {
   return (
@@ -118,15 +100,10 @@ export async function getMultipleMintsExtraAccountMetasForTransferHook(
   return mintsWithHookAccountMap;
 }
 
-/**
- * The extra accounts that the transfer hook of a mint needs, resolved for an amount of zero. Empty for a mint without
- * a transfer hook. Without `transfer`, the accounts that depend on the transfer are placeholders.
- */
 export async function getExtraAccountMetasForTransferHook(
   rpc: Rpc<GetAccountInfoApi>,
   mintAddress: Address,
-  mintAccountInfo: EncodedAccount,
-  transfer?: TokenTransfer
+  mintAccountInfo: EncodedAccount
 ) {
   if (
     mintAccountInfo.programAddress !== TOKEN_PROGRAM_ADDRESS &&
@@ -135,112 +112,46 @@ export async function getExtraAccountMetasForTransferHook(
     return [];
   }
 
-  return resolveTransferHook(rpc, decodeMint(mintAccountInfo), transfer);
+  // The accounts that depend on the transfer are placeholders
+  return resolveTransferHook(rpc, decodeMint(mintAccountInfo), {
+    source: DEFAULT_ADDRESS,
+    destination: DEFAULT_ADDRESS,
+    authority: DEFAULT_ADDRESS,
+  });
 }
 
 export async function resolveTransferHook(
   rpc: Rpc<GetAccountInfoApi>,
   mint: Account<Mint>,
-  transfer: TokenTransfer = UNKNOWN_TRANSFER
+  { source, destination, authority, recipient }: TokenTransfer
 ): Promise<AccountMeta[]> {
   const transferHook = getTransferHook(mint);
 
   if (!transferHook || transferHook.programId === DEFAULT_ADDRESS) {
     return [];
-  } else {
-    const [extraAccountMetaList] = await findExtraAccountMetaListPda(
-      { mint: mint.address },
-      { programAddress: transferHook.programId }
-    );
-    const listAccount = await fetchEncodedAccount(rpc, extraAccountMetaList);
-
-    // Token 2022 program allow transfer hook program to be invoked without any accounts. https://github.com/solana-program/transfer-hook/blob/e00f3b5c591fd55b4aed6a1e9b1ccc502cb6da05/interface/src/onchain.rs#L37
-    // A list account without data is not initialized
-    if (!listAccount.exists || listAccount.data.length === 0) {
-      return [{ address: transferHook.programId, role: AccountRole.READONLY }];
-    }
-
-    return resolveExtraAccountMetaList(
-      rpc,
-      mint.address,
-      transferHook.programId,
-      listAccount,
-      transfer
-    );
   }
-}
 
-/**
- * `resolveExtraAccountMetasForExecute` of the token library, for a transfer whose source or destination can be new.
- * The library covers only a new destination.
- */
-async function resolveExtraAccountMetaList(
-  rpc: Rpc<GetAccountInfoApi>,
-  mint: Address,
-  hookProgram: Address,
-  list: EncodedAccount,
-  { source, destination, authority, user }: TokenTransfer
-): Promise<AccountMeta[]> {
-  const tokenAccounts = await Promise.all(
-    [source, destination].map((address) => fetchEncodedAccount(rpc, address))
+  const [extraAccountMetaList] = await findExtraAccountMetaListPda(
+    { mint: mint.address },
+    { programAddress: transferHook.programId }
   );
-  const accountData = new Map(
-    tokenAccounts.map((account) => [
-      account.address,
-      account.exists && account.programAddress === TOKEN_2022_PROGRAM_ADDRESS
-        ? account.data
-        : newTokenAccountData(mint, user),
-    ])
-  );
+  const listAccount = await fetchEncodedAccount(rpc, extraAccountMetaList);
 
-  const executeMetas: AccountMeta<Address>[] = [
+  // Token 2022 program allow transfer hook program to be invoked without any accounts. https://github.com/solana-program/transfer-hook/blob/e00f3b5c591fd55b4aed6a1e9b1ccc502cb6da05/interface/src/onchain.rs#L37
+  // The resolver throws for a list that is not initialized
+  if (!listAccount.exists || listAccount.data.length === 0) {
+    return [{ address: transferHook.programId, role: AccountRole.READONLY }];
+  }
+
+  return resolveExtraAccountMetasForExecute({
+    rpc,
+    transferHookProgramAddress: transferHook.programId,
     source,
-    mint,
+    mint: mint.address,
     destination,
-    authority,
-    list.address,
-  ].map((address) => ({ address, role: AccountRole.READONLY }));
-  const extraMetas: AccountMeta<Address>[] = [];
-  for (const extraMeta of getExtraAccountMetasDecoder().decode(list.data)) {
-    const previousMetas = [...executeMetas, ...extraMetas];
-    const { address, isSigner, isWritable } = await resolveExtraAccountMeta(
-      extraMeta,
-      previousMetas.map((meta) => meta.address),
-      EXECUTE_ZERO_AMOUNT_DATA,
-      hookProgram,
-      rpc,
-      accountData
-    );
-    const role = isWritable ? AccountRole.WRITABLE : AccountRole.READONLY;
-    extraMetas.push(
-      deEscalateAccountMeta(
-        { address, role: isSigner ? upgradeRoleToSigner(role) : role },
-        previousMetas
-      )
-    );
-  }
-  return [
-    ...extraMetas,
-    { address: hookProgram, role: AccountRole.READONLY },
-    { address: list.address, role: AccountRole.READONLY },
-  ];
-}
-
-/** The base fields of a token account right after its creation. */
-function newTokenAccountData(
-  mint: Address,
-  owner: Address
-): ReadonlyUint8Array {
-  return getTokenEncoder().encode({
-    mint,
-    owner,
+    owner: authority,
+    recipient,
     amount: 0n,
-    delegate: null,
-    state: AccountState.Initialized,
-    isNative: null,
-    delegatedAmount: 0n,
-    closeAuthority: null,
-    extensions: null,
   });
 }
 

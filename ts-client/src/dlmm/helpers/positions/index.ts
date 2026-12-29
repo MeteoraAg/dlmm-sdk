@@ -75,7 +75,7 @@ export async function getBinArrayAccountMetasCoverage(
 export function getPositionBinsWithLiquidity(position: PositionData) {
   return position.positionBinData.filter(
     (b) =>
-      BigInt(b.binLiquidity) !== 0n ||
+      BigInt(b.positionLiquidity) !== 0n ||
       BigInt(b.positionFeeXAmount.toString()) !== 0n ||
       BigInt(b.positionFeeYAmount.toString()) !== 0n ||
       BigInt(b.positionRewardAmount[0].toString()) !== 0n ||
