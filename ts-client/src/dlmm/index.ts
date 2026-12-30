@@ -3762,7 +3762,7 @@ export class DLMM {
   }: TInitializePositionAndAddLiquidityParamsByStrategy) {
     const { maxBinId, minBinId } = strategy;
 
-    const maxActiveBinSlippage = slippage
+    const maxActiveBinSlippage = slippage !== null && slippage !== undefined
       ? Math.ceil(slippage / (this.lbPair.binStep / 100))
       : MAX_ACTIVE_BIN_SLIPPAGE;
 
@@ -3948,7 +3948,7 @@ export class DLMM {
     const { lowerBinId, upperBinId, binIds } =
       this.processXYAmountDistribution(xYAmountDistribution);
 
-    const maxActiveBinSlippage = slippage
+    const maxActiveBinSlippage = slippage !== null && slippage !== undefined
       ? Math.ceil(slippage / (this.lbPair.binStep / 100))
       : MAX_ACTIVE_BIN_SLIPPAGE;
 
@@ -4197,7 +4197,7 @@ export class DLMM {
   }> {
     const { maxBinId, minBinId } = strategy;
 
-    const maxActiveBinSlippage = slippage
+    const maxActiveBinSlippage = slippage !== null && slippage !== undefined
       ? Math.ceil(slippage / (this.lbPair.binStep / 100))
       : MAX_ACTIVE_BIN_SLIPPAGE;
 
@@ -4624,7 +4624,7 @@ export class DLMM {
   }: TAddLiquidityParams): Promise<
     { instructions: Instruction[] } | { instructions: Instruction[] }[]
   > {
-    const maxActiveBinSlippage = slippage
+    const maxActiveBinSlippage = slippage !== null && slippage !== undefined
       ? Math.ceil(slippage / (this.lbPair.binStep / 100))
       : MAX_ACTIVE_BIN_SLIPPAGE;
 
