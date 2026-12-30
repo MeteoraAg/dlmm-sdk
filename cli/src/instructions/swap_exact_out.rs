@@ -127,9 +127,8 @@ pub async fn execute_swap_exact_out<C: Deref<Target = impl Signer> + Clone>(
             .map(|key| AccountMeta::new(key, false)),
     );
 
-    let in_amount = quote.amount_in + quote.fee;
     // 100 bps slippage
-    let max_in_amount = in_amount * 10100 / BASIS_POINT_MAX as u64;
+    let max_in_amount = quote.amount_in * 10100 / BASIS_POINT_MAX as u64;
 
     let data = dlmm::client::args::SwapExactOut2 {
         out_amount: amount_out,

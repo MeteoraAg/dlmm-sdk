@@ -459,21 +459,21 @@ export function capSlippagePercentage(slippage: number) {
 /**
  * Given a slippage percentage and a bin step, calculate the maximum number of bins
  * that the user is willing to allow the active bin to drift from the target price.
- * If the slippage percentage is 0 or null, return the maxActiveBinSlippage instead.
+ * 0 allows no drift.
  *
- * @param slippagePercentage The slippage percentage in basis points.
+ * @param slippagePercentage The slippage percentage.
  * @param binStep The bin step of the pair.
- * @param maxActiveBinSlippage The maximum number of bins that the active bin can drift.
+ * @param maxActiveBinSlippage The number of bins to return when there is no slippage percentage.
  * @returns The maximum number of bins that the user is willing to allow the active bin to drift.
  */
 export function getAndCapMaxActiveBinSlippage(
-  slippagePercentage: number,
+  slippagePercentage: number | null | undefined,
   binStep: number,
   maxActiveBinSlippage: number,
 ) {
-  return slippagePercentage
-    ? Math.ceil(slippagePercentage / (binStep / 100))
-    : maxActiveBinSlippage;
+  return slippagePercentage == null
+    ? maxActiveBinSlippage
+    : Math.ceil(slippagePercentage / (binStep / 100));
 }
 
 /**

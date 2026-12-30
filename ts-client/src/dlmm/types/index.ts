@@ -278,6 +278,7 @@ export interface TInitializePositionAndAddLiquidityParams {
   totalYAmount: bigint;
   xYAmountDistribution: BinAndAmount[];
   user: TransactionSigner;
+  /** The percentage the active bin may move by. 0 allows no movement. The default is 3 bins. */
   slippage?: number;
 }
 
@@ -287,6 +288,7 @@ export interface TInitializePositionAndAddLiquidityParamsByStrategy {
   totalYAmount: bigint;
   strategy: StrategyParameters;
   user: TransactionSigner;
+  /** The percentage the active bin may move by. 0 allows no movement. The default is 3 bins. */
   slippage?: number;
 }
 
@@ -322,6 +324,7 @@ export interface TInitializeMultiplePositionAndAddLiquidityParamsByStrategy {
   totalYAmount: bigint;
   strategy: StrategyParameters;
   user: TransactionSigner;
+  /** The percentage the active bin may move by. 0 allows no movement. The default is 3 bins. */
   slippage?: number;
   customKeyPairGenerator?: () => Promise<TransactionSigner>;
 }

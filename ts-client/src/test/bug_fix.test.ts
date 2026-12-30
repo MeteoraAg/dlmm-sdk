@@ -1,6 +1,7 @@
 import {
   AccountRole,
   assertAccountExists,
+  containsBytes,
   fetchEncodedAccount,
   generateKeyPairSigner,
   lamports,
@@ -23,6 +24,7 @@ import {
   DEFAULT_BIN_PER_POSITION,
   FunctionType,
   LBCLMM_PROGRAM_IDS,
+  MAX_ACTIVE_BIN_SLIPPAGE,
   NATIVE_MINT,
 } from "../dlmm/constants";
 import {
@@ -57,9 +59,11 @@ import {
   StrategyType,
 } from "../dlmm/types";
 import {
+  ADD_LIQUIDITY_BY_STRATEGY2_DISCRIMINATOR,
   decodeBinArray,
   fetchLbPair,
   fetchPositionV2,
+  getAddLiquidityByStrategy2InstructionDataDecoder,
   getBinArrayDecoder,
   getGoToABinInstruction,
   getInitializeBinArrayBitmapExtensionInstruction,
@@ -67,7 +71,9 @@ import {
   getPositionV2Decoder,
   getPositionV2Encoder,
   getPresetParameter2Encoder,
+  getRebalanceLiquidityInstructionDataDecoder,
   INITIALIZE_BIN_ARRAY_DISCRIMINATOR,
+  REBALANCE_LIQUIDITY_DISCRIMINATOR,
   type PositionV2,
 } from "../generated";
 import { swap } from "./helper";
@@ -443,21 +449,52 @@ describe("Bug fixes", () => {
     }
   });
 
-  it("addLiquidityByStrategyChunkable reads an omitted slippage as 0", async () => {
+  it("a deposit with a slippage of 0 allows no active bin movement", async () => {
     const user = await createAndFundWallet(svm);
     const dlmm = await newPair(user, await generateKeyPairSigner());
 
+    const position = await generateKeyPairSigner();
     const deposit = {
-      positionPubKey: (await generateKeyPairSigner()).address,
       totalXAmount: BigInt(10e9),
       totalYAmount: BigInt(10e9),
       strategy: { minBinId: -5, maxBinId: 5, strategyType: StrategyType.Spot },
       user,
     };
 
-    expect(await dlmm.addLiquidityByStrategyChunkable(deposit)).toEqual(
-      await dlmm.addLiquidityByStrategyChunkable({ ...deposit, slippage: 0 }),
-    );
+    for (const [slippage, bins] of [
+      [0, 0],
+      [0.01, 1],
+      [undefined, MAX_ACTIVE_BIN_SLIPPAGE],
+    ] as const) {
+      const { instructions } =
+        await dlmm.initializePositionAndAddLiquidityByStrategy({
+          ...deposit,
+          positionPubKey: position,
+          slippage,
+        });
+      const addLiquidityIx = instructions.find((ix) =>
+        containsBytes(ix.data!, ADD_LIQUIDITY_BY_STRATEGY2_DISCRIMINATOR, 0),
+      );
+      const { liquidityParameter } =
+        getAddLiquidityByStrategy2InstructionDataDecoder().decode(
+          addLiquidityIx!.data!,
+        );
+      expect(liquidityParameter.maxActiveBinSlippage).toBe(bins);
+
+      const [chunk] = await dlmm.addLiquidityByStrategyChunkable({
+        ...deposit,
+        positionPubKey: position.address,
+        slippage,
+      });
+      const rebalanceIx = chunk.instructions.find((ix) =>
+        containsBytes(ix.data!, REBALANCE_LIQUIDITY_DISCRIMINATOR, 0),
+      );
+      const { params } =
+        getRebalanceLiquidityInstructionDataDecoder().decode(
+          rebalanceIx!.data!,
+        );
+      expect(params.maxActiveBinSlippage).toBe(bins);
+    }
   });
 
   it("getLimitOrder writes small amounts without an exponent", async () => {

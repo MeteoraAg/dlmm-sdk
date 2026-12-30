@@ -372,10 +372,14 @@ impl Core {
         let (event_authority, _bump) = derive_event_authority_pda();
         let (bin_array_bitmap_extension, _bump) = derive_bin_array_bitmap_extension(lb_pair);
 
-        let account = rpc_client.get_account(&bin_array_bitmap_extension).await;
+        let account = rpc_client
+            .get_account(&bin_array_bitmap_extension)
+            .await
+            .ok()
+            .filter(|account| account.owner == dlmm_ID);
 
         let (bin_array_bitmap_extension, bin_array_bitmap_extension_state) =
-            if let std::result::Result::Ok(account) = account {
+            if let Some(account) = account {
                 let bin_array_bitmap_extension_state =
                     bytemuck::pod_read_unaligned(&account.data[8..]);
                 (
@@ -586,6 +590,8 @@ impl Core {
         let bin_array_bitmap_extension = rpc_client
             .get_account(&bin_array_bitmap_extension)
             .await
+            .ok()
+            .filter(|account| account.owner == dlmm_ID)
             .map(|_| bin_array_bitmap_extension)
             .unwrap_or(dlmm_ID);
 

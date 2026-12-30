@@ -3709,7 +3709,7 @@ export class DLMM {
     totalYAmount,
     strategy,
     user,
-    slippage = 0,
+    slippage,
   }: TAddLiquidityParamsByStrategy): Promise<
     { instructions: Instruction[] }[]
   > {
@@ -3759,7 +3759,7 @@ export class DLMM {
     const chunkedAddLiquidityIx = await chunkDepositWithRebalanceEndpoint(
       this,
       strategy,
-      slippage,
+      slippage ?? 0,
       maxActiveBinSlippage,
       positionPubKey,
       minBinId,
@@ -3824,9 +3824,11 @@ export class DLMM {
   }: TInitializePositionAndAddLiquidityParamsByStrategy) {
     const { maxBinId, minBinId } = strategy;
 
-    const maxActiveBinSlippage = slippage
-      ? Math.ceil(slippage / (this.lbPair.binStep / 100))
-      : MAX_ACTIVE_BIN_SLIPPAGE;
+    const maxActiveBinSlippage = getAndCapMaxActiveBinSlippage(
+      slippage,
+      this.lbPair.binStep,
+      MAX_ACTIVE_BIN_SLIPPAGE,
+    );
 
     const [eventAuthority] = await deriveEventAuthority(this.programAddress);
 
@@ -4010,9 +4012,11 @@ export class DLMM {
     const { lowerBinId, upperBinId, binIds } =
       this.processXYAmountDistribution(xYAmountDistribution);
 
-    const maxActiveBinSlippage = slippage
-      ? Math.ceil(slippage / (this.lbPair.binStep / 100))
-      : MAX_ACTIVE_BIN_SLIPPAGE;
+    const maxActiveBinSlippage = getAndCapMaxActiveBinSlippage(
+      slippage,
+      this.lbPair.binStep,
+      MAX_ACTIVE_BIN_SLIPPAGE,
+    );
 
     if (upperBinId >= lowerBinId + Number(DEFAULT_BIN_PER_POSITION)) {
       throw new Error(
@@ -4259,9 +4263,11 @@ export class DLMM {
   }> {
     const { maxBinId, minBinId } = strategy;
 
-    const maxActiveBinSlippage = slippage
-      ? Math.ceil(slippage / (this.lbPair.binStep / 100))
-      : MAX_ACTIVE_BIN_SLIPPAGE;
+    const maxActiveBinSlippage = getAndCapMaxActiveBinSlippage(
+      slippage,
+      this.lbPair.binStep,
+      MAX_ACTIVE_BIN_SLIPPAGE,
+    );
 
     const [eventAuthority] = await deriveEventAuthority(this.programAddress);
 
@@ -4426,9 +4432,11 @@ export class DLMM {
     }: TAddLiquidityParams,
     binPerChunk?: number,
   ): Promise<{ instructions: Instruction[] }[]> {
-    const maxActiveBinSlippage = slippage
-      ? Math.ceil(slippage / (this.lbPair.binStep / 100))
-      : MAX_ACTIVE_BIN_SLIPPAGE;
+    const maxActiveBinSlippage = getAndCapMaxActiveBinSlippage(
+      slippage,
+      this.lbPair.binStep,
+      MAX_ACTIVE_BIN_SLIPPAGE,
+    );
 
     const positionAccountInfo = await fetchEncodedAccount(
       this.rpc,
@@ -4723,9 +4731,11 @@ export class DLMM {
   }: TAddLiquidityParams): Promise<
     { instructions: Instruction[] } | { instructions: Instruction[] }[]
   > {
-    const maxActiveBinSlippage = slippage
-      ? Math.ceil(slippage / (this.lbPair.binStep / 100))
-      : MAX_ACTIVE_BIN_SLIPPAGE;
+    const maxActiveBinSlippage = getAndCapMaxActiveBinSlippage(
+      slippage,
+      this.lbPair.binStep,
+      MAX_ACTIVE_BIN_SLIPPAGE,
+    );
 
     const positionAccountInfo = await fetchEncodedAccount(
       this.rpc,
@@ -6292,6 +6302,7 @@ export class DLMM {
 
   /**
    * The function `claimSwapFee` is used to claim swap fees for a specific position owned by a specific owner.
+   * A wide position takes several claims. A Token 2022 mint with a transfer fee charges it on each one, so when the fee has a maximum, several claims can cost more than one.
    * @param
    *    - `owner`: The public key of the owner of the position.
    *    - `position`: The public key of the position account.
@@ -6321,6 +6332,7 @@ export class DLMM {
 
   /**
    * The `claimAllSwapFee` function to claim swap fees for multiple positions owned by a specific owner.
+   * Each position takes at least one claim, and a wide one takes several. A Token 2022 mint with a transfer fee charges it on each one, so when the fee has a maximum, several claims can cost more than one.
    * @param
    *    - `owner`: The public key of the owner of the positions.
    *    - `positions`: An array of objects of type `PositionData` that represents the positions to claim swap fees from.
@@ -8469,6 +8481,7 @@ export class DLMM {
 
   /**
    * Enables permissionless fee claiming for a position.
+   * Anyone can then claim its fees to the owner, as often as they like and for part of the range. A Token 2022 mint with a transfer fee charges it on each claim, so when the fee has a maximum, many small claims cost the owner more than one.
    * @param
    *    - `position`: The address of the position account.
    *    - `owner`: The signer of the position owner.

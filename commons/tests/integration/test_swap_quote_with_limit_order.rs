@@ -1,5 +1,5 @@
 use crate::*;
-use commons::dlmm::accounts::BinArray;
+use commons::dlmm::accounts::{BinArray, LbPair};
 use solana_sdk::signature::Keypair;
 use std::rc::Rc;
 
@@ -837,4 +837,119 @@ async fn test_swap_exact_out_mm_plus_processed_active_bin() {
 #[tokio::test]
 async fn test_swap_exact_out_mm_plus_processed_plus_open_active_bin() {
     run_swap_exact_out_active_bin_partition(ActiveBinOutKind::MmPlusProcessedPlusOpen).await;
+}
+
+/// At a price away from 1, the input that covers the requested output can buy a few units more.
+#[tokio::test]
+async fn test_swap_exact_out_protocol_fee_with_rounded_output() {
+    let total_protocol_fee =
+        |lb_pair: &LbPair| lb_pair.protocol_fee.amount_x + lb_pair.protocol_fee.amount_y;
+
+    // The pair collects its fee in Y, so it is on the output for X to Y and on the input for Y to X
+    for (swap_for_y, price) in [(true, 7u128 << 64), (false, (1u128 << 64) / 7)] {
+        for out_amount in 1_000_000..1_000_007 {
+            let (test, pair) = setup_swap_quote_test_pair();
+            let mut ctx = test.start_with_context().await;
+            let lb_pair_state = fetch_lb_pair(&mut ctx.banks_client, pair.lb_pair).await;
+            ctx.warp_to_slot(lb_pair_state.activation_point + 1)
+                .unwrap();
+
+            let mut bin_array_account = ctx
+                .banks_client
+                .get_account(pair.bin_array_2)
+                .await
+                .unwrap()
+                .unwrap();
+            let mut bin_array: BinArray =
+                pod_read_unaligned_skip_disc(&bin_array_account.data).unwrap();
+            bin_array
+                .get_bin_mut(lb_pair_state.active_id)
+                .unwrap()
+                .price = price;
+            bin_array_account.data[8..].copy_from_slice(bytemuck::bytes_of(&bin_array));
+            ctx.set_account(&pair.bin_array_2, &bin_array_account.into());
+
+            let payer = Rc::new(ctx.payer);
+            let mut banks_client = ctx.banks_client;
+
+            let (token_in_mint, token_out_mint) = if swap_for_y {
+                (pair.token_x_mint, pair.token_y_mint)
+            } else {
+                (pair.token_y_mint, pair.token_x_mint)
+            };
+            let user_token_in =
+                get_or_create_ata(&payer, &token_in_mint, &payer.pubkey(), &mut banks_client).await;
+            let user_token_out =
+                get_or_create_ata(&payer, &token_out_mint, &payer.pubkey(), &mut banks_client)
+                    .await;
+            mint_spl_tokens(
+                &payer,
+                &token_in_mint,
+                &user_token_in,
+                &pair.mint_authority,
+                100_000_000,
+                &mut banks_client,
+            )
+            .await;
+
+            let (lb_pair_state, bin_arrays, mint_x_account, mint_y_account, clock) =
+                fetch_swap_state(
+                    &mut banks_client,
+                    pair.lb_pair,
+                    &[pair.bin_array_1, pair.bin_array_2],
+                )
+                .await;
+            let quote_result = commons::quote::quote_exact_out(
+                pair.lb_pair,
+                &lb_pair_state,
+                out_amount,
+                swap_for_y,
+                bin_arrays,
+                None,
+                &clock,
+                &mint_x_account,
+                &mint_y_account,
+            )
+            .unwrap();
+
+            let mut accounts = dlmm::client::accounts::SwapExactOut2 {
+                lb_pair: pair.lb_pair,
+                oracle: pair.oracle,
+                bin_array_bitmap_extension: Some(dlmm::ID),
+                reserve_x: pair.reserve_x,
+                reserve_y: pair.reserve_y,
+                user_token_in,
+                user_token_out,
+                token_x_mint: pair.token_x_mint,
+                token_y_mint: pair.token_y_mint,
+                host_fee_in: Some(dlmm::ID),
+                user: payer.pubkey(),
+                token_x_program: spl_token::id(),
+                token_y_program: spl_token::id(),
+                program: dlmm::ID,
+                event_authority: derive_event_authority_pda().0,
+                memo_program: spl_memo::ID,
+            }
+            .to_account_metas(None);
+            accounts.extend(bin_array_remaining_accounts(&pair, swap_for_y));
+            let swap_ix = Instruction {
+                program_id: dlmm::ID,
+                accounts,
+                data: dlmm::client::args::SwapExactOut2 {
+                    max_in_amount: quote_result.amount_in,
+                    out_amount,
+                    remaining_accounts_info: RemainingAccountsInfo { slices: vec![] },
+                }
+                .data(),
+            };
+            process_and_assert_ok(&[swap_ix], &payer, &[&*payer], &mut banks_client).await;
+
+            let lb_pair_state_after = fetch_lb_pair(&mut banks_client, pair.lb_pair).await;
+            assert_eq!(
+                total_protocol_fee(&lb_pair_state_after) - total_protocol_fee(&lb_pair_state),
+                quote_result.protocol_fee,
+                "Actual protocol fee must match quote for {out_amount}, swap_for_y {swap_for_y}"
+            );
+        }
+    }
 }

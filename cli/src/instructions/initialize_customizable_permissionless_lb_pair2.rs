@@ -122,8 +122,16 @@ pub async fn execute_initialize_customizable_permissionless_lb_pair2<
         .get_multiple_accounts(&[token_badge_x, token_badge_y])
         .await?;
 
-    let token_badge_x = accounts[0].take().map(|_| token_badge_x).or(Some(dlmm::ID));
-    let token_badge_y = accounts[1].take().map(|_| token_badge_y).or(Some(dlmm::ID));
+    let token_badge_x = accounts[0]
+        .take()
+        .filter(|account| account.owner == dlmm::ID)
+        .map(|_| token_badge_x)
+        .or(Some(dlmm::ID));
+    let token_badge_y = accounts[1]
+        .take()
+        .filter(|account| account.owner == dlmm::ID)
+        .map(|_| token_badge_y)
+        .or(Some(dlmm::ID));
 
     let accounts = dlmm::client::accounts::InitializeCustomizablePermissionlessLbPair2 {
         lb_pair,

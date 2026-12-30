@@ -768,6 +768,7 @@ app.post("/dlmm/claim-all-rewards", async (req, res) => {
   }
 });
 
-app.listen(3000, () => {
+// The caller chooses the RPC, so only this machine may call.
+app.listen(3000, "127.0.0.1", () => {
   console.log("Server is running on http://localhost:3000");
 });
