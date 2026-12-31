@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 
-use anchor_lang::Discriminator;
+use anchor_lang::{prelude::Clock, Discriminator};
 
 use crate::*;
-use commons::extensions::dynamic_position::DynamicPosition;
+use instructions::*;
 
 #[derive(Debug, Parser)]
 pub struct ShowPositionParams {
@@ -33,13 +33,13 @@ pub async fn execute_show_position<C: Deref<Target = impl Signer> + Clone>(
     let upper_bin_array_index = BinArray::bin_id_to_bin_array_index(position_state.upper_bin_id)?;
 
     let bin_array_pubkeys: Vec<Pubkey> = (lower_bin_array_index..=upper_bin_array_index)
-        .map(|idx| derive_bin_array_pda(position_state.lb_pair, idx.into()).0)
+        .map(|idx| derive_bin_array_pda(position_state.lb_pair, idx.into()))
         .collect();
 
     // Fetch lb_pair, clock, and all bin arrays
     let accounts_to_fetch: Vec<Pubkey> = [
-        vec![position_state.lb_pair, solana_sdk::sysvar::clock::ID],
-        bin_array_pubkeys,
+        vec![position_state.lb_pair, solana_sdk_ids::sysvar::clock::ID],
+        bin_array_pubkeys.clone(),
     ]
     .concat();
 
@@ -53,26 +53,24 @@ pub async fn execute_show_position<C: Deref<Target = impl Signer> + Clone>(
     let clock_account = fetched[1]
         .as_ref()
         .context("Failed to fetch clock account")?;
-    let clock: solana_sdk::sysvar::clock::Clock =
-        bincode::deserialize(clock_account.data.as_ref())?;
+    let clock: Clock = bincode::deserialize(clock_account.data.as_ref())?;
 
-    let mut bin_array_map: HashMap<i32, BinArray> = HashMap::new();
-    for (i, idx) in (lower_bin_array_index..=upper_bin_array_index).enumerate() {
-        if let Some(account) = &fetched[2 + i] {
+    let mut bin_array_map: HashMap<Pubkey, BinArray> = HashMap::new();
+    for (key, account) in bin_array_pubkeys.into_iter().zip(&fetched[2..]) {
+        if let Some(account) = account {
             let bin_array: BinArray = pod_read_unaligned_skip_disc(&account.data)?;
-            bin_array_map.insert(idx, bin_array);
+            bin_array_map.insert(key, bin_array);
         }
     }
 
     let dynamic_position = DynamicPosition::parse(
-        &position_state,
         &position_account.data,
         &lb_pair_state,
         &bin_array_map,
         clock.unix_timestamp,
     )?;
 
-    println!("{}", dynamic_position);
+    println!("{}", format_position(&dynamic_position));
 
     Ok(())
 }

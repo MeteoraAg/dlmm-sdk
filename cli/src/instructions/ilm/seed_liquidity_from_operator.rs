@@ -3,12 +3,14 @@ use std::{collections::HashMap, ops::Index, sync::Arc};
 use crate::*;
 use anchor_lang::{prelude::Clock, AccountDeserialize};
 use anchor_spl::{
-    associated_token::get_associated_token_address_with_program_id,
+    associated_token::{
+        get_associated_token_address_with_program_id,
+        spl_associated_token_account::instruction::create_associated_token_account_idempotent,
+    },
     token_interface::{spl_token_2022::instruction::transfer_checked, Mint, TokenAccount},
 };
 
 use futures_util::future::try_join_all;
-use spl_associated_token_account::instruction::create_associated_token_account_idempotent;
 
 pub fn to_wei_amount(amount: u64, decimal: u8) -> Result<u64> {
     let wei_amount = amount
@@ -75,21 +77,18 @@ pub fn get_number_of_position_required_to_cover_range(
     Ok(position_required)
 }
 
-fn find_optimum_decompress_multiplier(
-    bins_amount: &HashMap<i32, u64>,
-    decimals: u8,
-) -> Result<u64> {
-    let mut multiplier = 10u64.pow(decimals.into());
+/// The smallest power of ten with which every bin amount fits the program's u32.
+fn find_optimum_decompress_multiplier(bins_amount: &HashMap<i32, u64>) -> u64 {
+    let mut multiplier = 1;
 
-    while multiplier != 0 {
-        if bins_amount.values().all(|amount| *amount >= multiplier) {
-            return Ok(multiplier);
-        }
-
-        multiplier /= 10;
+    while bins_amount
+        .values()
+        .any(|amount| amount / multiplier > u32::MAX.into())
+    {
+        multiplier *= 10;
     }
 
-    Err(anyhow!("Couldn't find optimum multiplier"))
+    multiplier
 }
 
 fn get_bin_liquidity(amount: u64, bin_id: i32, bin_step: u16) -> Result<u128> {
@@ -179,8 +178,7 @@ pub struct SeedLiquidityByOperatorParameters {
 pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> + Clone>(
     params: SeedLiquidityByOperatorParameters,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
-    compute_unit_price: Option<Instruction>,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let SeedLiquidityByOperatorParameters {
         lb_pair,
@@ -219,13 +217,13 @@ pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> +
 
     let bin_step = lb_pair_state.bin_step;
 
-    let (mut bitmap_extension, _bump) = derive_bin_array_bitmap_extension(lb_pair);
+    let mut bitmap_extension = derive_bin_array_bitmap_extension(lb_pair);
 
     let mut accounts = rpc_client
         .get_multiple_accounts(&[
             lb_pair_state.token_x_mint,
             lb_pair_state.token_y_mint,
-            solana_sdk::sysvar::clock::ID,
+            solana_sdk_ids::sysvar::clock::ID,
             bitmap_extension,
         ])
         .await?;
@@ -285,8 +283,7 @@ pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> +
         .map(|(bin_id, amount_x)| (*bin_id, *amount_x))
         .collect();
 
-    let decompress_multiplier =
-        find_optimum_decompress_multiplier(&bins_amount_map, token_mint_base.decimals)?;
+    let decompress_multiplier = find_optimum_decompress_multiplier(&bins_amount_map);
 
     let CompressionResult {
         mut compressed_bin_amount,
@@ -334,7 +331,7 @@ pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> +
     let mut position_and_bin_array_setup_ixs = vec![];
     let mut liquidity_setup_ixs = vec![];
 
-    let (event_authority, _bump) = derive_event_authority_pda();
+    let event_authority = derive_event_authority_pda();
     let seeder = program.payer();
 
     let token_mint_base_owner = token_mint_base_account.owner;
@@ -357,14 +354,6 @@ pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> +
         &lb_pair_state.token_x_mint,
         &token_mint_base_owner,
     );
-
-    let transfer_hook_x_account =
-        get_extra_account_metas_for_transfer_hook(lb_pair_state.token_x_mint, program.rpc())
-            .await?;
-
-    let transfer_hook_y_account =
-        get_extra_account_metas_for_transfer_hook(lb_pair_state.token_y_mint, program.rpc())
-            .await?;
 
     let accounts = rpc_client
         .get_multiple_accounts(&[seeder_token_x, seeder_token_y, owner_token_x])
@@ -415,7 +404,7 @@ pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> +
         );
 
         let prove_amount =
-            calculate_transfer_fee_included_amount(&token_mint_base_account, 1, clock.epoch)?
+            calculate_transfer_fee_included_amount(&token_mint_base_account.data, clock.epoch, 1)?
                 .amount;
 
         let mut transfer_ix = transfer_checked(
@@ -429,27 +418,39 @@ pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> +
             token_mint_base.decimals,
         )?;
 
-        transfer_ix
-            .accounts
-            .extend_from_slice(&transfer_hook_x_account);
+        transfer_ix.accounts.extend(
+            fetch_transfer_hook_accounts(
+                &rpc_client,
+                lb_pair_state.token_x_mint,
+                TransferHookContext {
+                    source: seeder_token_x,
+                    destination: owner_token_x,
+                    authority: seeder,
+                    amount: prove_amount,
+                },
+            )
+            .await?,
+        );
 
         token_account_and_bitmap_ext_and_token_prove_setup_ixs.push(transfer_ix);
     }
 
-    let (min_bitmap_id, max_bitmap_id) = LbPair::bitmap_range();
     let lower_bin_array_index = BinArray::bin_id_to_bin_array_index(min_bin_id)?;
     let upper_bin_array_index = BinArray::bin_id_to_bin_array_index(max_bin_id - 1)?;
 
-    let overflow_internal_bitmap_range =
-        upper_bin_array_index > max_bitmap_id || lower_bin_array_index < min_bitmap_id;
+    let overflow_internal_bitmap_range = lb_pair_state
+        .is_overflow_default_bin_array_bitmap(upper_bin_array_index)
+        || lb_pair_state.is_overflow_default_bin_array_bitmap(lower_bin_array_index);
 
-    if overflow_internal_bitmap_range && bitmap_extension_account.is_none() {
+    if !overflow_internal_bitmap_range {
+        bitmap_extension = dlmm::ID;
+    } else if bitmap_extension_account.is_none() {
         let accounts = dlmm::client::accounts::InitializeBinArrayBitmapExtension {
             lb_pair,
             bin_array_bitmap_extension: bitmap_extension,
             funder: seeder,
-            system_program: solana_sdk::system_program::ID,
-            rent: solana_sdk::sysvar::rent::ID,
+            system_program: anchor_lang::system_program::ID,
+            rent: solana_sdk_ids::sysvar::rent::ID,
         }
         .to_account_metas(None);
 
@@ -462,8 +463,6 @@ pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> +
         };
 
         token_account_and_bitmap_ext_and_token_prove_setup_ixs.push(init_bitmap_ext_ix);
-    } else {
-        bitmap_extension = dlmm::ID;
     }
 
     for i in 0..position_number {
@@ -473,8 +472,7 @@ pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> +
 
         let mut instructions = vec![];
 
-        let (position, _bump) =
-            derive_position_pda(lb_pair, position_base_kp.pubkey(), lower_bin_id, width);
+        let position = derive_position_pda(lb_pair, position_base_kp.pubkey(), lower_bin_id, width);
 
         let bin_array_indexes =
             BinArray::get_bin_array_indexes_coverage(lower_bin_id, upper_bin_id)?;
@@ -484,7 +482,7 @@ pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> +
             .chain(
                 bin_array_indexes
                     .iter()
-                    .map(|&index| derive_bin_array_pda(lb_pair, index.into()).0),
+                    .map(|&index| derive_bin_array_pda(lb_pair, index.into())),
             )
             .collect();
 
@@ -501,7 +499,7 @@ pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> +
                 operator: seeder,
                 operator_token_x: seeder_token_x,
                 owner_token_x,
-                system_program: solana_sdk::system_program::ID,
+                system_program: anchor_lang::system_program::ID,
                 event_authority,
                 program: dlmm::ID,
             }
@@ -528,12 +526,12 @@ pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> +
 
         for (account, index) in bin_array_account.iter().zip(bin_array_indexes) {
             if account.is_none() {
-                let bin_array = derive_bin_array_pda(lb_pair, index.into()).0;
+                let bin_array = derive_bin_array_pda(lb_pair, index.into());
                 let accounts = dlmm::client::accounts::InitializeBinArray {
                     bin_array,
                     lb_pair,
                     funder: seeder,
-                    system_program: solana_sdk::system_program::ID,
+                    system_program: anchor_lang::system_program::ID,
                 }
                 .to_account_metas(None);
 
@@ -553,10 +551,6 @@ pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> +
         }
 
         if !instructions.is_empty() {
-            if let Some(cu_price_ix) = compute_unit_price.clone() {
-                instructions.push(cu_price_ix);
-            }
-
             position_and_bin_array_setup_ixs
                 .push((instructions.clone(), position_account.is_none()));
         }
@@ -590,18 +584,34 @@ pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> +
                     lb_pair,
                 )?;
 
+                let deposit_amount = bins
+                    .iter()
+                    .map(|bin| u64::from(bin.amount) * decompress_multiplier)
+                    .sum();
+                let hooks = TransferHookAccounts {
+                    transfer_hook_x: fetch_transfer_hook_accounts(
+                        &rpc_client,
+                        lb_pair_state.token_x_mint,
+                        TransferHookContext {
+                            source: seeder_token_x,
+                            destination: lb_pair_state.reserve_x,
+                            authority: seeder,
+                            amount: deposit_amount,
+                        },
+                    )
+                    .await?,
+                    ..Default::default()
+                };
+                let (remaining_accounts_info, transfer_hook_accounts) =
+                    remaining_accounts_from_hooks(&hooks)?;
+
                 let ix_data = dlmm::client::args::AddLiquidityOneSidePrecise2 {
                     liquidity_parameter: AddLiquiditySingleSidePreciseParameter2 {
                         bins,
                         decompress_multiplier,
                         max_amount: u64::MAX,
                     },
-                    remaining_accounts_info: RemainingAccountsInfo {
-                        slices: vec![RemainingAccountsSlice {
-                            accounts_type: AccountsType::TransferHookX,
-                            length: transfer_hook_x_account.len() as u8,
-                        }],
-                    },
+                    remaining_accounts_info,
                 }
                 .data();
 
@@ -620,7 +630,7 @@ pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> +
                 .to_account_metas(None);
 
                 let mut accounts = accounts.to_vec();
-                accounts.extend_from_slice(&transfer_hook_x_account);
+                accounts.extend(transfer_hook_accounts);
                 accounts.extend_from_slice(&bin_array_account_metas);
 
                 let add_liquidity_ix = Instruction {
@@ -630,9 +640,6 @@ pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> +
                 };
 
                 if instructions.is_empty() {
-                    if let Some(cu_price_ix) = compute_unit_price.clone() {
-                        instructions.push(cu_price_ix);
-                    }
                     instructions.push(ComputeBudgetInstruction::set_compute_unit_limit(800_000));
                 }
 
@@ -642,9 +649,9 @@ pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> +
             // Last position
             if i + 1 == position_number && compression_loss > 0 {
                 let loss_includes_transfer_fee = calculate_transfer_fee_included_amount(
-                    &token_mint_base_account,
-                    compression_loss,
+                    &token_mint_base_account.data,
                     clock.epoch,
+                    compression_loss,
                 )?
                 .amount;
 
@@ -654,28 +661,35 @@ pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> +
                     lb_pair,
                 )?;
 
+                let (remaining_accounts_info, transfer_hook_accounts) = fetch_pair_transfer_hooks(
+                    &rpc_client,
+                    &lb_pair_state,
+                    TransferHookContext {
+                        source: seeder_token_x,
+                        destination: lb_pair_state.reserve_x,
+                        authority: seeder,
+                        amount: loss_includes_transfer_fee,
+                    },
+                    TransferHookContext {
+                        source: seeder_token_y,
+                        destination: lb_pair_state.reserve_y,
+                        authority: seeder,
+                        amount: 0,
+                    },
+                )
+                .await?;
+
                 let ix_data = dlmm::client::args::AddLiquidity2 {
                     liquidity_parameter: LiquidityParameter {
                         amount_x: loss_includes_transfer_fee,
                         amount_y: 0,
                         bin_liquidity_dist: vec![BinLiquidityDistribution {
                             bin_id: upper_bin_id,
-                            distribution_x: BASIS_POINT_MAX as u16,
-                            distribution_y: BASIS_POINT_MAX as u16,
+                            distribution_x: BASIS_POINT_MAX,
+                            distribution_y: BASIS_POINT_MAX,
                         }],
                     },
-                    remaining_accounts_info: RemainingAccountsInfo {
-                        slices: vec![
-                            RemainingAccountsSlice {
-                                accounts_type: AccountsType::TransferHookX,
-                                length: transfer_hook_x_account.len() as u8,
-                            },
-                            RemainingAccountsSlice {
-                                accounts_type: AccountsType::TransferHookY,
-                                length: transfer_hook_y_account.len() as u8,
-                            },
-                        ],
-                    },
+                    remaining_accounts_info,
                 }
                 .data();
 
@@ -698,8 +712,7 @@ pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> +
                 .to_account_metas(None);
 
                 let mut accounts = accounts.to_vec();
-                accounts.extend_from_slice(&transfer_hook_x_account);
-                accounts.extend_from_slice(&transfer_hook_y_account);
+                accounts.extend(transfer_hook_accounts);
                 accounts.extend_from_slice(&bin_array_account_metas);
 
                 let add_liquidity_ix = Instruction {
@@ -709,10 +722,6 @@ pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> +
                 };
 
                 if instructions.is_empty() {
-                    if let Some(cu_price_ix) = compute_unit_price.clone() {
-                        instructions.push(cu_price_ix);
-                    }
-
                     instructions.push(ComputeBudgetInstruction::set_compute_unit_limit(800_000));
                 }
 
@@ -733,9 +742,7 @@ pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> +
             builder = builder.instruction(ix);
         }
 
-        let signature = builder
-            .send_with_spinner_and_config(transaction_config)
-            .await;
+        let signature = builder.send_transaction(transaction_config).await;
 
         println!("{:#?}", signature);
         signature?;
@@ -757,7 +764,7 @@ pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> +
                 builder = builder.instruction(ix);
             }
 
-            futures.push(builder.send_with_spinner_and_config(transaction_config));
+            futures.push(async move { builder.send_transaction(transaction_config).await });
         }
 
         let result = try_join_all(futures).await;
@@ -776,7 +783,7 @@ pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> +
                 builder = builder.instruction(ix);
             }
 
-            futures.push(builder.send_with_spinner_and_config(transaction_config));
+            futures.push(async move { builder.send_transaction(transaction_config).await });
         }
 
         let result = try_join_all(futures).await;
@@ -890,4 +897,18 @@ pub fn generate_amount_for_bins(
     );
 
     bin_amounts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_multiplier_keeps_what_fits_a_u32() {
+        let u32_max = u64::from(u32::MAX);
+        for (amount, multiplier) in [(u32_max, 1), (u32_max + 1, 10), (u64::MAX, 10_000_000_000)] {
+            let bins_amount = HashMap::from([(0, 1), (1, amount)]);
+            assert_eq!(find_optimum_decompress_multiplier(&bins_amount), multiplier);
+        }
+    }
 }

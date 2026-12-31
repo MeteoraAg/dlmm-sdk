@@ -17,8 +17,7 @@ pub struct RemoveLiquidityParams {
 pub async fn execute_remove_liquidity<C: Deref<Target = impl Signer> + Clone>(
     params: RemoveLiquidityParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
-    compute_unit_price: Option<Instruction>,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let RemoveLiquidityParams {
         lb_pair,
@@ -26,7 +25,7 @@ pub async fn execute_remove_liquidity<C: Deref<Target = impl Signer> + Clone>(
         mut bin_liquidity_removal,
     } = params;
 
-    bin_liquidity_removal.sort_by(|a, b| a.0.cmp(&b.0));
+    bin_liquidity_removal.sort_by_key(|a| a.0);
 
     let rpc_client = program.rpc();
 
@@ -53,25 +52,15 @@ pub async fn execute_remove_liquidity<C: Deref<Target = impl Signer> + Clone>(
     let bin_arrays_account_meta =
         position_state.get_bin_array_accounts_meta_coverage_by_chunk(min_bin_id, max_bin_id)?;
 
-    let user_token_x = get_or_create_ata(
+    let [user_token_x, user_token_y] = get_or_create_pair_atas(
         program,
         transaction_config,
-        lb_pair_state.token_x_mint,
-        program.payer(),
-        compute_unit_price.clone(),
+        &lb_pair_state,
+        position_state.owner,
     )
     .await?;
 
-    let user_token_y = get_or_create_ata(
-        program,
-        transaction_config,
-        lb_pair_state.token_y_mint,
-        program.payer(),
-        compute_unit_price.clone(),
-    )
-    .await?;
-
-    let (bin_array_bitmap_extension, _bump) = derive_bin_array_bitmap_extension(lb_pair);
+    let bin_array_bitmap_extension = derive_bin_array_bitmap_extension(lb_pair);
     let bin_array_bitmap_extension = rpc_client
         .get_account(&bin_array_bitmap_extension)
         .await
@@ -80,22 +69,52 @@ pub async fn execute_remove_liquidity<C: Deref<Target = impl Signer> + Clone>(
         .map(|_| bin_array_bitmap_extension)
         .or(Some(dlmm::ID));
 
-    let (event_authority, _bump) = derive_event_authority_pda();
+    let event_authority = derive_event_authority_pda();
 
-    let mut remaining_accounts_info = RemainingAccountsInfo { slices: vec![] };
-    let mut remaining_accounts = vec![];
+    let bin_liquidity_removal = bin_liquidity_removal
+        .into_iter()
+        .map(|(bin_id, bps)| BinLiquidityReduction {
+            bin_id,
+            bps_to_remove: fraction_to_bps(bps),
+        })
+        .collect::<Vec<BinLiquidityReduction>>();
 
-    if let Some((slices, transfer_hook_remaining_accounts)) =
-        get_potential_token_2022_related_ix_data_and_accounts(
-            &lb_pair_state,
-            program.rpc(),
-            ActionType::Liquidity,
-        )
-        .await?
-    {
-        remaining_accounts_info.slices = slices;
-        remaining_accounts.extend(transfer_hook_remaining_accounts);
-    };
+    let (dynamic_position, bin_arrays) =
+        fetch_dynamic_position(&rpc_client, position, &lb_pair_state).await?;
+
+    let mut amount_x = 0;
+    let mut amount_y = 0;
+    for reduction in &bin_liquidity_removal {
+        let Some(position_bin) = dynamic_position
+            .bins
+            .iter()
+            .find(|bin| bin.bin_id == reduction.bin_id && bin.liquidity_share > 0)
+        else {
+            continue;
+        };
+        let index = BinArray::bin_id_to_bin_array_index(reduction.bin_id)?;
+        let bin = bin_arrays
+            .get(&derive_bin_array_pda(lb_pair, index.into()))
+            .context("Failed to fetch bin array accounts")?
+            .get_bin(reduction.bin_id)?;
+
+        let share: u128 = safe_mul_div_cast(
+            position_bin.liquidity_share,
+            reduction.bps_to_remove.into(),
+            BASIS_POINT_MAX.into(),
+            Rounding::Down,
+        )?;
+        amount_x += get_out_amount(share, bin.amount_x, bin.liquidity_supply)?;
+        amount_y += get_out_amount(share, bin.amount_y, bin.liquidity_supply)?;
+    }
+
+    let (remaining_accounts_info, mut remaining_accounts) = fetch_pair_transfer_hooks(
+        &rpc_client,
+        &lb_pair_state,
+        transfer_from_pool(lb_pair, lb_pair_state.reserve_x, user_token_x, amount_x),
+        transfer_from_pool(lb_pair, lb_pair_state.reserve_y, user_token_y, amount_y),
+    )
+    .await?;
 
     remaining_accounts.extend(bin_arrays_account_meta);
 
@@ -114,19 +133,11 @@ pub async fn execute_remove_liquidity<C: Deref<Target = impl Signer> + Clone>(
         token_y_mint: lb_pair_state.token_y_mint,
         token_y_program,
         sender: program.payer(),
-        memo_program: spl_memo::ID,
+        memo_program: anchor_spl::memo::ID,
         event_authority,
         program: dlmm::ID,
     }
     .to_account_metas(None);
-
-    let bin_liquidity_removal = bin_liquidity_removal
-        .into_iter()
-        .map(|(bin_id, bps)| BinLiquidityReduction {
-            bin_id,
-            bps_to_remove: (bps * BASIS_POINT_MAX as f64) as u16,
-        })
-        .collect::<Vec<BinLiquidityReduction>>();
 
     let data = dlmm::client::args::RemoveLiquidity2 {
         bin_liquidity_removal,
@@ -148,7 +159,7 @@ pub async fn execute_remove_liquidity<C: Deref<Target = impl Signer> + Clone>(
     let signature = request_builder
         .instruction(compute_budget_ix)
         .instruction(remove_liquidity_ix)
-        .send_with_spinner_and_config(transaction_config)
+        .send_transaction(transaction_config)
         .await;
 
     println!("Remove Liquidity. Signature: {:#?}", signature);

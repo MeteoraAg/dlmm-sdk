@@ -1,6 +1,7 @@
 use crate::*;
 use anchor_lang::AccountDeserialize;
 use anchor_spl::token_interface::Mint;
+use instructions::*;
 
 #[derive(Debug, Parser)]
 pub struct InitLbPairParams {
@@ -17,7 +18,7 @@ pub struct InitLbPairParams {
 pub async fn execute_initialize_lb_pair<C: Deref<Target = impl Signer> + Clone>(
     params: InitLbPairParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
 ) -> Result<Pubkey> {
     let InitLbPairParams {
         preset_parameter,
@@ -58,7 +59,7 @@ pub async fn execute_initialize_lb_pair<C: Deref<Target = impl Signer> + Clone>(
     let computed_active_id = get_id_from_price(bin_step, &price_per_lamport, Rounding::Up)
         .context("get_id_from_price overflow")?;
 
-    let (lb_pair, _bump) = derive_lb_pair_pda2(
+    let lb_pair = derive_lb_pair_pda2(
         token_mint_x,
         token_mint_y,
         preset_parameter_state.bin_step,
@@ -66,18 +67,19 @@ pub async fn execute_initialize_lb_pair<C: Deref<Target = impl Signer> + Clone>(
     );
 
     if program.rpc().get_account_data(&lb_pair).await.is_ok() {
+        println!("LB pair {lb_pair} already exists");
         return Ok(lb_pair);
     }
 
-    let (reserve_x, _bump) = derive_reserve_pda(token_mint_x, lb_pair);
-    let (reserve_y, _bump) = derive_reserve_pda(token_mint_y, lb_pair);
-    let (oracle, _bump) = derive_oracle_pda(lb_pair);
+    let reserve_x = derive_reserve_pda(token_mint_x, lb_pair);
+    let reserve_y = derive_reserve_pda(token_mint_y, lb_pair);
+    let oracle = derive_oracle_pda(lb_pair);
 
-    let (event_authority, _bump) = derive_event_authority_pda();
+    let event_authority = derive_event_authority_pda();
 
     let accounts = dlmm::client::accounts::InitializeLbPair {
         lb_pair,
-        bin_array_bitmap_extension: Some(dlmm::ID),
+        bin_array_bitmap_extension: Some(new_pair_bitmap_extension(lb_pair, computed_active_id)?),
         reserve_x,
         reserve_y,
         token_mint_x,
@@ -86,10 +88,10 @@ pub async fn execute_initialize_lb_pair<C: Deref<Target = impl Signer> + Clone>(
         funder: program.payer(),
         token_program: token_mint_base_account.owner,
         preset_parameter,
-        system_program: solana_sdk::system_program::ID,
+        system_program: anchor_lang::system_program::ID,
         event_authority,
         program: dlmm::ID,
-        rent: solana_sdk::sysvar::rent::ID,
+        rent: solana_sdk_ids::sysvar::rent::ID,
     }
     .to_account_metas(None);
 
@@ -109,7 +111,7 @@ pub async fn execute_initialize_lb_pair<C: Deref<Target = impl Signer> + Clone>(
 
     let signature = request_builder
         .instruction(init_pair_ix)
-        .send_with_spinner_and_config(transaction_config)
+        .send_transaction(transaction_config)
         .await;
 
     println!("Initialize LB pair {lb_pair}. Signature: {signature:#?}");

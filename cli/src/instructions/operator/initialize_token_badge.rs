@@ -1,22 +1,22 @@
 use crate::*;
-use solana_sdk::system_program;
+use anchor_lang::system_program;
 
 #[derive(Debug, Parser)]
 pub struct InitializeTokenBadgeParams {
-    /// Token mint address
+    /// Mint to create a token badge for.
     pub mint: Pubkey,
 }
 
 pub async fn execute_initialize_token_badge<C: Deref<Target = impl Signer> + Clone>(
     params: InitializeTokenBadgeParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let InitializeTokenBadgeParams { mint } = params;
 
-    let (token_badge, _bump) = derive_token_badge_pda(mint);
+    let token_badge = derive_token_badge_pda(mint);
 
-    let (operator, _bump) = derive_operator_pda(program.payer());
+    let operator = derive_operator_pda(program.payer());
 
     let accounts = dlmm::client::accounts::InitializeTokenBadge {
         token_mint: mint,
@@ -39,7 +39,7 @@ pub async fn execute_initialize_token_badge<C: Deref<Target = impl Signer> + Clo
     let request_builder = program.request();
     let signature = request_builder
         .instruction(instruction)
-        .send_with_spinner_and_config(transaction_config)
+        .send_transaction(transaction_config)
         .await;
 
     println!("Initialize token badge {}. Signature: {signature:#?}", mint);

@@ -16,7 +16,7 @@ pub struct InitPositionParams {
 pub async fn execute_initialize_position<C: Deref<Target = impl Signer> + Clone>(
     params: InitPositionParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
 ) -> Result<Pubkey> {
     let InitPositionParams {
         lb_pair,
@@ -26,15 +26,15 @@ pub async fn execute_initialize_position<C: Deref<Target = impl Signer> + Clone>
 
     let position_keypair = Arc::new(Keypair::new());
 
-    let (event_authority, _bump) = derive_event_authority_pda();
+    let event_authority = derive_event_authority_pda();
 
     let accounts = dlmm::client::accounts::InitializePosition {
         lb_pair,
         payer: program.payer(),
         position: position_keypair.pubkey(),
         owner: program.payer(),
-        rent: solana_sdk::sysvar::rent::ID,
-        system_program: solana_sdk::system_program::ID,
+        rent: solana_sdk_ids::sysvar::rent::ID,
+        system_program: anchor_lang::system_program::ID,
         event_authority,
         program: dlmm::ID,
     }
@@ -56,7 +56,7 @@ pub async fn execute_initialize_position<C: Deref<Target = impl Signer> + Clone>
     let signature = request_builder
         .instruction(init_position_ix)
         .signer(position_keypair.clone())
-        .send_with_spinner_and_config(transaction_config)
+        .send_transaction(transaction_config)
         .await;
 
     println!(

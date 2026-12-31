@@ -2,7 +2,6 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use anchor_spl::associated_token::get_associated_token_address_with_program_id;
-use commons::dlmm::accounts::{BinArray, LbPair};
 use commons::dlmm::types::PlaceLimitOrderParams as PlaceLimitOrderIxParams;
 
 use crate::*;
@@ -29,15 +28,17 @@ pub struct PlaceLimitOrderCliParams {
 pub async fn execute_place_limit_order<C: Deref<Target = impl Signer> + Clone>(
     params: PlaceLimitOrderCliParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let PlaceLimitOrderCliParams {
         lb_pair,
         is_ask_side,
-        bins,
+        mut bins,
         owner,
         limit_order_keypair_path,
     } = params;
+
+    bins.sort_by_key(|(id, _)| *id);
 
     let limit_order_keypair = Arc::new(
         read_keypair_file(&limit_order_keypair_path).expect("limit order keypair file not found"),
@@ -64,7 +65,7 @@ pub async fn execute_place_limit_order<C: Deref<Target = impl Signer> + Clone>(
     let user_token =
         get_associated_token_address_with_program_id(&program.payer(), &token_mint, &token_program);
 
-    let bitmap_extension_key = derive_bin_array_bitmap_extension(lb_pair).0;
+    let bitmap_extension_key = derive_bin_array_bitmap_extension(lb_pair);
     let bin_array_bitmap_extension = rpc_client
         .get_account(&bitmap_extension_key)
         .await
@@ -73,7 +74,7 @@ pub async fn execute_place_limit_order<C: Deref<Target = impl Signer> + Clone>(
         .map(|_| bitmap_extension_key)
         .or(Some(dlmm::ID));
 
-    let (event_authority, _bump) = derive_event_authority_pda();
+    let event_authority = derive_event_authority_pda();
 
     let main_accounts = dlmm::client::accounts::PlaceLimitOrder {
         lb_pair,
@@ -86,34 +87,55 @@ pub async fn execute_place_limit_order<C: Deref<Target = impl Signer> + Clone>(
         user_token,
         sender: program.payer(),
         token_program,
-        system_program: solana_sdk::system_program::ID,
+        system_program: anchor_lang::system_program::ID,
         event_authority,
         program: dlmm::ID,
     }
     .to_account_metas(None);
 
-    let mut remaining_accounts_info = RemainingAccountsInfo { slices: vec![] };
-    let mut remaining_accounts = vec![];
+    let total_amount = bins
+        .iter()
+        .try_fold(0u64, |total, (_, amount)| total.checked_add(*amount))
+        .context("total amount overflow")?;
+    let clock = fetch_clock(&rpc_client).await?;
+    let transfer_amount = calculate_transfer_fee_included_amount(
+        &token_mint_account.data,
+        clock.epoch,
+        total_amount,
+    )?
+    .amount;
 
-    if let Some((slices, transfer_hook_remaining_accounts)) =
-        get_potential_token_2022_related_ix_data_and_accounts(
-            &lb_pair_state,
-            program.rpc(),
-            ActionType::Liquidity,
-        )
-        .await?
-    {
-        remaining_accounts_info.slices = slices;
-        remaining_accounts.extend(transfer_hook_remaining_accounts);
+    let hook_accounts = fetch_transfer_hook_accounts(
+        &rpc_client,
+        token_mint,
+        TransferHookContext {
+            source: user_token,
+            destination: reserve,
+            authority: program.payer(),
+            amount: transfer_amount,
+        },
+    )
+    .await?;
+    let hooks = if is_ask_side {
+        TransferHookAccounts {
+            transfer_hook_x: hook_accounts,
+            ..Default::default()
+        }
+    } else {
+        TransferHookAccounts {
+            transfer_hook_y: hook_accounts,
+            ..Default::default()
+        }
     };
+    let (remaining_accounts_info, mut remaining_accounts) = remaining_accounts_from_hooks(&hooks)?;
 
     let bin_array_indexes: BTreeSet<i64> = bins
         .iter()
         .map(|(id, _)| BinArray::bin_id_to_bin_array_index(*id).map(|idx| idx as i64))
-        .collect::<Result<_>>()?;
+        .collect::<std::result::Result<_, _>>()?;
 
     remaining_accounts.extend(bin_array_indexes.iter().map(|&idx| {
-        let (bin_array, _) = derive_bin_array_pda(lb_pair, idx);
+        let bin_array = derive_bin_array_pda(lb_pair, idx);
         AccountMeta::new(bin_array, false)
     }));
 
@@ -143,7 +165,7 @@ pub async fn execute_place_limit_order<C: Deref<Target = impl Signer> + Clone>(
     let signature = request_builder
         .instruction(place_limit_order_ix)
         .signer(limit_order_keypair)
-        .send_with_spinner_and_config(transaction_config)
+        .send_transaction(transaction_config)
         .await;
 
     println!("Place limit order. Signature: {signature:#?}");

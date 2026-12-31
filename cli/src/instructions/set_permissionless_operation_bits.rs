@@ -2,10 +2,10 @@ use crate::*;
 
 #[derive(Debug, Parser)]
 pub struct SetPermissionlessOperationBitsParams {
-    /// Address of the position
+    /// Address of the position.
     #[clap(long)]
     pub position: Pubkey,
-    /// Operation bits to set
+    /// 0 allows nothing, 1 lets anyone claim the position's fees for its owner or fee owner.
     #[clap(long)]
     pub bits: u8,
 }
@@ -13,11 +13,11 @@ pub struct SetPermissionlessOperationBitsParams {
 pub async fn execute_set_permissionless_operation_bits<C: Deref<Target = impl Signer> + Clone>(
     params: SetPermissionlessOperationBitsParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let SetPermissionlessOperationBitsParams { position, bits } = params;
 
-    let (event_authority, _bump) = derive_event_authority_pda();
+    let event_authority = derive_event_authority_pda();
 
     let accounts = dlmm::client::accounts::SetPermissionlessOperationBits {
         position,
@@ -38,7 +38,7 @@ pub async fn execute_set_permissionless_operation_bits<C: Deref<Target = impl Si
     let request_builder = program.request();
     let signature = request_builder
         .instruction(instruction)
-        .send_with_spinner_and_config(transaction_config)
+        .send_transaction(transaction_config)
         .await;
 
     println!("Set permissionless operation bits. Signature: {signature:#?}");

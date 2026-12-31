@@ -18,8 +18,7 @@ pub struct RemoveLiquidityByPriceRangeParameters {
 pub async fn execute_remove_liquidity_by_price_range<C: Deref<Target = impl Signer> + Clone>(
     params: RemoveLiquidityByPriceRangeParameters,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
-    compute_unit_price: Option<Instruction>,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let RemoveLiquidityByPriceRangeParameters {
         lb_pair,
@@ -71,27 +70,9 @@ pub async fn execute_remove_liquidity_by_price_range<C: Deref<Target = impl Sign
 
     assert!(min_active_id < max_active_id);
 
-    let user_token_x = get_or_create_ata(
-        program,
-        transaction_config,
-        lb_pair_state.token_x_mint,
-        program.payer(),
-        compute_unit_price.clone(),
-    )
-    .await?;
+    let event_authority = derive_event_authority_pda();
 
-    let user_token_y = get_or_create_ata(
-        program,
-        transaction_config,
-        lb_pair_state.token_y_mint,
-        program.payer(),
-        compute_unit_price.clone(),
-    )
-    .await?;
-
-    let (event_authority, _bump) = derive_event_authority_pda();
-
-    let (bin_array_bitmap_extension, _bump) = derive_bin_array_bitmap_extension(lb_pair);
+    let bin_array_bitmap_extension = derive_bin_array_bitmap_extension(lb_pair);
     let bin_array_bitmap_extension = rpc_client
         .get_account(&bin_array_bitmap_extension)
         .await
@@ -102,23 +83,8 @@ pub async fn execute_remove_liquidity_by_price_range<C: Deref<Target = impl Sign
 
     let width = DEFAULT_BIN_PER_POSITION as i32;
 
-    let mut remaining_accounts_info = RemainingAccountsInfo { slices: vec![] };
-    let mut transfer_hook_remaining_accounts = vec![];
-
-    if let Some((slices, remaining_accounts)) =
-        get_potential_token_2022_related_ix_data_and_accounts(
-            &lb_pair_state,
-            program.rpc(),
-            ActionType::Liquidity,
-        )
-        .await?
-    {
-        remaining_accounts_info.slices = slices;
-        transfer_hook_remaining_accounts.extend(remaining_accounts);
-    };
-
     for i in min_active_id..=max_active_id {
-        let (position, _bump) = derive_position_pda(lb_pair, base_position_key, i, width);
+        let position = derive_position_pda(lb_pair, base_position_key, i, width);
 
         let position_account = rpc_client.get_account(&position).await;
         if let std::result::Result::Ok(account) = position_account {
@@ -126,11 +92,25 @@ pub async fn execute_remove_liquidity_by_price_range<C: Deref<Target = impl Sign
 
             let bin_arrays_account_meta = position_state.get_bin_array_accounts_meta_coverage()?;
 
-            let remaining_accounts = [
-                transfer_hook_remaining_accounts.clone(),
-                bin_arrays_account_meta,
-            ]
-            .concat();
+            let (dynamic_position, _) =
+                fetch_dynamic_position(&rpc_client, position, &lb_pair_state).await?;
+
+            let fee_recipient = if position_state.fee_owner == Pubkey::default() {
+                position_state.owner
+            } else {
+                position_state.fee_owner
+            };
+
+            let [user_token_x, user_token_y] = get_or_create_pair_atas(
+                program,
+                transaction_config,
+                &lb_pair_state,
+                position_state.owner,
+            )
+            .await?;
+            let [fee_token_x, fee_token_y] =
+                get_or_create_pair_atas(program, transaction_config, &lb_pair_state, fee_recipient)
+                    .await?;
 
             let mut instructions =
                 vec![ComputeBudgetInstruction::set_compute_unit_limit(1_400_000)];
@@ -148,21 +128,44 @@ pub async fn execute_remove_liquidity_by_price_range<C: Deref<Target = impl Sign
                 sender: program.payer(),
                 token_x_program,
                 token_y_program,
-                memo_program: spl_memo::ID,
+                memo_program: anchor_spl::memo::ID,
                 event_authority,
                 program: dlmm::ID,
             }
             .to_account_metas(None);
 
+            let (remaining_accounts_info, transfer_hook_accounts) = fetch_pair_transfer_hooks(
+                &rpc_client,
+                &lb_pair_state,
+                transfer_from_pool(
+                    lb_pair,
+                    lb_pair_state.reserve_x,
+                    user_token_x,
+                    dynamic_position.amount_x,
+                ),
+                transfer_from_pool(
+                    lb_pair,
+                    lb_pair_state.reserve_y,
+                    user_token_y,
+                    dynamic_position.amount_y,
+                ),
+            )
+            .await?;
+
             let data = dlmm::client::args::RemoveLiquidityByRange2 {
                 from_bin_id: position_state.lower_bin_id,
                 to_bin_id: position_state.upper_bin_id,
-                bps_to_remove: BASIS_POINT_MAX as u16,
-                remaining_accounts_info: remaining_accounts_info.clone(),
+                bps_to_remove: BASIS_POINT_MAX,
+                remaining_accounts_info,
             }
             .data();
 
-            let accounts = [main_accounts.to_vec(), remaining_accounts.clone()].concat();
+            let accounts = [
+                main_accounts.to_vec(),
+                transfer_hook_accounts,
+                bin_arrays_account_meta.clone(),
+            ]
+            .concat();
 
             let withdraw_all_ix = Instruction {
                 program_id: dlmm::ID,
@@ -182,22 +185,45 @@ pub async fn execute_remove_liquidity_by_price_range<C: Deref<Target = impl Sign
                 token_y_mint: lb_pair_state.token_y_mint,
                 token_program_x: token_x_program,
                 token_program_y: token_y_program,
-                memo_program: spl_memo::ID,
+                memo_program: anchor_spl::memo::ID,
                 event_authority,
                 program: dlmm::ID,
-                user_token_x,
-                user_token_y,
+                user_token_x: fee_token_x,
+                user_token_y: fee_token_y,
             }
             .to_account_metas(None);
+
+            let (remaining_accounts_info, transfer_hook_accounts) = fetch_pair_transfer_hooks(
+                &rpc_client,
+                &lb_pair_state,
+                transfer_from_pool(
+                    lb_pair,
+                    lb_pair_state.reserve_x,
+                    fee_token_x,
+                    dynamic_position.fee_x,
+                ),
+                transfer_from_pool(
+                    lb_pair,
+                    lb_pair_state.reserve_y,
+                    fee_token_y,
+                    dynamic_position.fee_y,
+                ),
+            )
+            .await?;
 
             let data = dlmm::client::args::ClaimFee2 {
                 min_bin_id: position_state.lower_bin_id,
                 max_bin_id: position_state.upper_bin_id,
-                remaining_accounts_info: remaining_accounts_info.clone(),
+                remaining_accounts_info,
             }
             .data();
 
-            let accounts = [main_accounts.to_vec(), remaining_accounts.clone()].concat();
+            let accounts = [
+                main_accounts.to_vec(),
+                transfer_hook_accounts,
+                bin_arrays_account_meta,
+            ]
+            .concat();
 
             let claim_fee_ix = Instruction {
                 program_id: dlmm::ID,
@@ -210,7 +236,7 @@ pub async fn execute_remove_liquidity_by_price_range<C: Deref<Target = impl Sign
             let accounts = dlmm::client::accounts::ClosePosition2 {
                 position,
                 sender: program.payer(),
-                rent_receiver: program.payer(),
+                rent_receiver: position_state.owner,
                 event_authority,
                 program: dlmm::ID,
             }
@@ -226,10 +252,17 @@ pub async fn execute_remove_liquidity_by_price_range<C: Deref<Target = impl Sign
 
             instructions.push(close_position_ix);
 
+            let request_builder = instructions
+                .into_iter()
+                .fold(program.request(), |builder, ix| builder.instruction(ix));
+            let signature = request_builder.send_transaction(transaction_config).await;
+
             println!(
-                "Close position {}. Min bin id {}, Max bin id {}",
+                "Close position {}. Min bin id {}, Max bin id {}. Signature: {signature:#?}",
                 position, position_state.lower_bin_id, position_state.upper_bin_id
             );
+
+            signature?;
         }
     }
     Ok(())

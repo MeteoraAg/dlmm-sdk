@@ -10,11 +10,11 @@ pub struct CloseLimitOrderIfEmptyParams {
 pub async fn execute_close_limit_order_if_empty<C: Deref<Target = impl Signer> + Clone>(
     params: CloseLimitOrderIfEmptyParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let CloseLimitOrderIfEmptyParams { limit_order } = params;
 
-    let (event_authority, _bump) = derive_event_authority_pda();
+    let event_authority = derive_event_authority_pda();
 
     let accounts = dlmm::client::accounts::CloseLimitOrderIfEmpty {
         limit_order,
@@ -36,7 +36,7 @@ pub async fn execute_close_limit_order_if_empty<C: Deref<Target = impl Signer> +
     let request_builder = program.request();
     let signature = request_builder
         .instruction(instruction)
-        .send_with_spinner_and_config(transaction_config)
+        .send_transaction(transaction_config)
         .await;
 
     println!("Close limit order if empty. Signature: {signature:#?}");

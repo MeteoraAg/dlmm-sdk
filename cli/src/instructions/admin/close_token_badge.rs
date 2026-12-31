@@ -2,7 +2,7 @@ use crate::*;
 
 #[derive(Debug, Parser)]
 pub struct CloseTokenBadgeParams {
-    /// Token mint address
+    /// Mint whose token badge to close.
     #[clap(long)]
     pub mint: Pubkey,
 }
@@ -10,12 +10,12 @@ pub struct CloseTokenBadgeParams {
 pub async fn execute_close_token_badge<C: Deref<Target = impl Signer> + Clone>(
     params: CloseTokenBadgeParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let CloseTokenBadgeParams { mint } = params;
 
-    let (token_badge, _bump) = derive_token_badge_pda(mint);
-    let (operator, _bump) = derive_operator_pda(program.payer());
+    let token_badge = derive_token_badge_pda(mint);
+    let operator = derive_operator_pda(program.payer());
 
     let accounts = dlmm::client::accounts::CloseTokenBadge {
         token_badge,
@@ -36,7 +36,7 @@ pub async fn execute_close_token_badge<C: Deref<Target = impl Signer> + Clone>(
     let request_builder = program.request();
     let signature = request_builder
         .instruction(instruction)
-        .send_with_spinner_and_config(transaction_config)
+        .send_transaction(transaction_config)
         .await;
 
     println!("Close token badge {}. Signature: {signature:#?}", mint);

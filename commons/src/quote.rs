@@ -1,1086 +1,667 @@
-use crate::*;
-use anchor_client::solana_sdk::pubkey::Pubkey;
-use core::result::Result::Ok;
-use solana_sdk::{account::Account, clock::Clock};
+//! Off-chain swap quotes, for one bin and for a whole pair.
 use std::collections::HashMap;
 
-#[derive(Debug)]
-pub struct SwapExactInQuote {
-    pub amount_out: u64,
-    pub fee: u64,
-    pub protocol_fee: u64,
-}
+use anchor_lang::{error::ErrorCode, prelude::*, solana_program::pubkey::Pubkey};
 
-#[derive(Debug)]
-pub struct SwapExactOutQuote {
+use crate::{
+    calculate_transfer_fee_excluded_amount, calculate_transfer_fee_included_amount,
+    derive_bin_array_pda,
+    dlmm::{
+        accounts::{BinArray, BinArrayBitmapExtension, LbPair},
+        types::Bin,
+    },
+    get_excluded_fee_amount, get_included_fee_amount, get_min_price_from_price_impact, split_fees,
+    validate_swap_access, FeeMode, LBError, Rounding, SplitFees,
+};
+
+/// What a bin fills of an input that carries no trading fee.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct FilledAmountResult {
     pub amount_in: u64,
-    pub fee: u64,
+    pub amount_left: u64,
+    pub out_amount: u64,
+    pub mm_amount_in: u64,
+    pub mm_amount_out: u64,
+    pub processed_order_amount_out: u64,
+    pub open_order_amount_out: u64,
+}
+
+impl FilledAmountResult {
+    pub fn get_fulfilled_order_amount(&self) -> Result<u64> {
+        let amount = self
+            .processed_order_amount_out
+            .checked_add(self.open_order_amount_out)
+            .ok_or(LBError::MathOverflow)?;
+        Ok(amount)
+    }
+
+    pub fn has_limit_order_out(&self) -> bool {
+        self.processed_order_amount_out > 0 || self.open_order_amount_out > 0
+    }
+}
+
+/// A swap against one bin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SwapStepResult {
+    pub included_fee_amount_in: u64,
+    pub excluded_fee_out_amount: u64,
+    pub mm_fee: u64,
     pub protocol_fee: u64,
+    pub limit_order_fee: u64,
+    pub host_fee: u64,
+    pub filled_amount_result: FilledAmountResult,
+    pub is_exact_out_amount: bool,
 }
 
-/// Internal fill result for a single liquidity layer within a bin.
-struct FillResult {
+struct SwapAmountFromInput {
     amount_in: u64,
     amount_left: u64,
     out_amount: u64,
 }
 
-/// Internal result for filling across all liquidity layers (MM + limit orders) in a bin.
-struct ExactInFillResult {
-    amount_in: u64,
-    amount_left: u64,
-    out_amount: u64,
-    mm_amount_in: u64,
-    has_limit_order_out: bool,
-}
+impl Bin {
+    /// `amount_in` is what is left to swap; the bin takes as much as it can.
+    /// The fee rate is the one in `lb_pair`, so update its volatility
+    /// accumulator for this bin first.
+    pub fn get_swap_result_exact_in(
+        &self,
+        amount_in: u64,
+        fee_mode: &FeeMode,
+        swap_for_y: bool,
+        lb_pair: &LbPair,
+        is_support_limit_order: bool,
+    ) -> Result<SwapStepResult> {
+        let trading_fee_numerator = lb_pair.get_total_trading_fee_numerator()?;
+        let mut trading_fee = 0;
 
-/// Calculate how much of `amount` can be filled against `max_amount_out` of liquidity at `price`.
-fn calculate_exact_in_fill_amount(
-    bin: &Bin,
-    amount: u64,
-    max_amount_out: u64,
-    swap_for_y: bool,
-) -> Result<FillResult> {
-    if max_amount_out == 0 {
-        return Ok(FillResult {
-            amount_in: 0,
-            amount_left: amount,
-            out_amount: 0,
-        });
-    }
-    let max_amount_in: u128 =
-        Bin::get_amount_in(max_amount_out, bin.price, swap_for_y, Rounding::Up)?;
-    if u128::from(amount) >= max_amount_in {
-        let max_amount_in: u64 = max_amount_in.try_into().context("MathOverflow")?;
-        Ok(FillResult {
-            amount_in: max_amount_in,
-            amount_left: amount.checked_sub(max_amount_in).context("MathOverflow")?,
-            out_amount: max_amount_out,
-        })
-    } else {
-        let out_amount = Bin::get_amount_out(amount, bin.price, swap_for_y, Rounding::Down)?;
-        Ok(FillResult {
-            amount_in: amount,
-            amount_left: 0,
-            out_amount,
-        })
-    }
-}
-
-/// Fill a bin's liquidity layers: MM first, then processed limit orders, then open limit orders.
-fn get_exact_in_fill_amount_result(
-    bin: &Bin,
-    amount_in: u64,
-    swap_for_y: bool,
-    support_limit_order: bool,
-) -> Result<ExactInFillResult> {
-    let mm_amount = if swap_for_y {
-        bin.amount_y
-    } else {
-        bin.amount_x
-    };
-    let mm_fill = calculate_exact_in_fill_amount(bin, amount_in, mm_amount, swap_for_y)?;
-
-    if !support_limit_order {
-        return Ok(ExactInFillResult {
-            amount_in: mm_fill.amount_in,
-            amount_left: mm_fill.amount_left,
-            out_amount: mm_fill.out_amount,
-            mm_amount_in: mm_fill.amount_in,
-            has_limit_order_out: false,
-        });
-    }
-
-    let mut total_amount_in = mm_fill.amount_in;
-    let mut total_amount_out = mm_fill.out_amount;
-    let amount_left_after_mm = mm_fill.amount_left;
-
-    if amount_left_after_mm > 0 {
-        let (open_order_amount, processed_order_remaining) =
-            bin.get_limit_order_amounts_by_direction(swap_for_y);
-
-        // Fill processed orders first
-        let processed_fill = calculate_exact_in_fill_amount(
-            bin,
-            amount_left_after_mm,
-            processed_order_remaining,
-            swap_for_y,
-        )?;
-        total_amount_in = total_amount_in
-            .checked_add(processed_fill.amount_in)
-            .context("MathOverflow")?;
-        total_amount_out = total_amount_out
-            .checked_add(processed_fill.out_amount)
-            .context("MathOverflow")?;
-
-        // Fill open orders next
-        if processed_fill.amount_left > 0 {
-            let open_fill = calculate_exact_in_fill_amount(
-                bin,
-                processed_fill.amount_left,
-                open_order_amount,
-                swap_for_y,
-            )?;
-            total_amount_in = total_amount_in
-                .checked_add(open_fill.amount_in)
-                .context("MathOverflow")?;
-            total_amount_out = total_amount_out
-                .checked_add(open_fill.out_amount)
-                .context("MathOverflow")?;
-        }
-    }
-
-    Ok(ExactInFillResult {
-        amount_in: total_amount_in,
-        amount_left: amount_in
-            .checked_sub(total_amount_in)
-            .context("MathOverflow")?,
-        out_amount: total_amount_out,
-        mm_amount_in: mm_fill.amount_in,
-        has_limit_order_out: total_amount_out > mm_fill.out_amount,
-    })
-}
-
-/// Split trading fee between user (LP) fee and protocol fee, accounting for limit order fee share.
-fn split_fee(
-    trading_fee: u64,
-    protocol_share: u16,
-    mm_amount_in: u64,
-    total_amount_in: u64,
-    has_limit_order_out: bool,
-) -> Result<(u64, u64)> {
-    // Nothing was filled, so the protocol takes the whole fee.
-    if total_amount_in == 0 {
-        return Ok((0, trading_fee));
-    }
-
-    // mm_fee = ceil(trading_fee * mm_amount_in / total_amount_in)
-    let mm_fee: u64 = u128::from(trading_fee)
-        .checked_mul(mm_amount_in.into())
-        .context("MathOverflow")?
-        .checked_add(
-            u128::from(total_amount_in)
-                .checked_sub(1)
-                .context("MathOverflow")?,
-        )
-        .context("MathOverflow")?
-        .checked_div(total_amount_in.into())
-        .context("MathOverflow")?
-        .try_into()
-        .context("MathOverflow")?;
-
-    let total_lo_fee = trading_fee.checked_sub(mm_fee).context("MathOverflow")?;
-
-    // LO fee: portion that goes to order placer. Without a filled limit order the protocol takes it all.
-    let lo_fee: u64 = if has_limit_order_out {
-        u128::from(total_lo_fee)
-            .checked_mul(LIMIT_ORDER_FEE_SHARE.into())
-            .context("MathOverflow")?
-            .checked_div(BASIS_POINT_MAX as u128)
-            .context("MathOverflow")?
-            .try_into()
-            .context("MathOverflow")?
-    } else {
-        0
-    };
-
-    let lo_protocol_fee = total_lo_fee.checked_sub(lo_fee).context("MathOverflow")?;
-
-    // MM protocol fee
-    let mm_protocol_fee: u64 = u128::from(mm_fee)
-        .checked_mul(protocol_share.into())
-        .context("MathOverflow")?
-        .checked_div(BASIS_POINT_MAX as u128)
-        .context("MathOverflow")?
-        .try_into()
-        .context("MathOverflow")?;
-
-    let total_protocol_fee = lo_protocol_fee
-        .checked_add(mm_protocol_fee)
-        .context("MathOverflow")?;
-    let total_user_fee = trading_fee
-        .checked_sub(total_protocol_fee)
-        .context("MathOverflow")?;
-
-    Ok((total_user_fee, total_protocol_fee))
-}
-
-/// Per-bin exact-in quote with limit order and fee mode support.
-fn swap_exact_in_quote_at_bin(
-    bin: &Bin,
-    lb_pair: &LbPair,
-    in_amount: u64,
-    swap_for_y: bool,
-    support_limit_order: bool,
-    fee_on_input: bool,
-) -> Result<BinQuoteResult> {
-    let mut trading_fee: u64 = 0;
-    let mut excluded_fee_amount_in = in_amount;
-
-    if fee_on_input {
-        let fee = lb_pair.compute_fee_from_amount(in_amount)?;
-        trading_fee = fee;
-        excluded_fee_amount_in = in_amount.checked_sub(fee).context("MathOverflow")?;
-    }
-
-    let fill_result = get_exact_in_fill_amount_result(
-        bin,
-        excluded_fee_amount_in,
-        swap_for_y,
-        support_limit_order,
-    )?;
-
-    let amount_left = fill_result.amount_left;
-    let out_amount = fill_result.out_amount;
-    let mut included_fee_amount_in = in_amount;
-
-    if amount_left > 0 {
-        excluded_fee_amount_in = excluded_fee_amount_in
-            .checked_sub(amount_left)
-            .context("MathOverflow")?;
-
-        if fee_on_input {
-            let fee = lb_pair.compute_fee(excluded_fee_amount_in)?;
+        let excluded_fee_amount_in = if fee_mode.fees_on_input {
+            let (amount, fee) = get_excluded_fee_amount(trading_fee_numerator, amount_in)?;
             trading_fee = fee;
-            included_fee_amount_in = excluded_fee_amount_in
-                .checked_add(fee)
-                .context("MathOverflow")?;
+            amount
         } else {
-            included_fee_amount_in = excluded_fee_amount_in;
-        }
-    }
-
-    let mut excluded_fee_amount_out = out_amount;
-
-    if !fee_on_input {
-        let fee = lb_pair.compute_fee_from_amount(out_amount)?;
-        trading_fee = fee;
-        excluded_fee_amount_out = out_amount.checked_sub(fee).context("MathOverflow")?;
-    }
-
-    let (_user_fee, protocol_fee) = split_fee(
-        trading_fee,
-        lb_pair.parameters.protocol_share,
-        fill_result.mm_amount_in,
-        fill_result.amount_in,
-        fill_result.has_limit_order_out,
-    )?;
-
-    Ok(BinQuoteResult {
-        amount_in: included_fee_amount_in,
-        amount_out: excluded_fee_amount_out,
-        fee: trading_fee,
-        protocol_fee,
-    })
-}
-
-fn get_excluded_fee_amount_in(
-    bin: &Bin,
-    swap_for_y: bool,
-    included_fee_amount_out: u64,
-) -> Result<u64> {
-    let mm_amount = if swap_for_y {
-        bin.amount_y
-    } else {
-        bin.amount_x
-    };
-
-    let (open_order_amount, processed_order_remaining_amount) =
-        bin.get_limit_order_amounts_by_direction(swap_for_y);
-
-    let mut remaining_amount_out = included_fee_amount_out;
-    let mut total_amount_in: u64 = 0;
-
-    let exact_out_amount = remaining_amount_out.min(mm_amount);
-    let amount_in = Bin::get_amount_in(exact_out_amount, bin.price, swap_for_y, Rounding::Up)?;
-    remaining_amount_out = remaining_amount_out
-        .checked_sub(exact_out_amount)
-        .context("MathOverflow")?;
-    total_amount_in = total_amount_in
-        .checked_add(amount_in)
-        .context("MathOverflow")?;
-
-    if remaining_amount_out > 0 {
-        let exact_out_amount = remaining_amount_out.min(processed_order_remaining_amount);
-        let amount_in = Bin::get_amount_in(exact_out_amount, bin.price, swap_for_y, Rounding::Up)?;
-        remaining_amount_out = remaining_amount_out
-            .checked_sub(exact_out_amount)
-            .context("MathOverflow")?;
-        total_amount_in = total_amount_in
-            .checked_add(amount_in)
-            .context("MathOverflow")?;
-
-        if remaining_amount_out > 0 {
-            let exact_out_amount = remaining_amount_out.min(open_order_amount);
-            let amount_in =
-                Bin::get_amount_in(exact_out_amount, bin.price, swap_for_y, Rounding::Up)?;
-            total_amount_in = total_amount_in
-                .checked_add(amount_in)
-                .context("MathOverflow")?;
-        }
-    }
-
-    Ok(total_amount_in)
-}
-
-/// Per-bin exact-out quote with limit order and fee mode support.
-fn swap_exact_out_quote_at_bin(
-    bin: &Bin,
-    lb_pair: &LbPair,
-    out_amount: u64,
-    swap_for_y: bool,
-    support_limit_order: bool,
-    fee_on_input: bool,
-) -> Result<BinQuoteResult> {
-    let mut included_fee_amount_out = out_amount;
-
-    if !fee_on_input {
-        let fee = lb_pair.compute_fee(out_amount)?;
-        included_fee_amount_out = out_amount.checked_add(fee).context("MathOverflow")?;
-    }
-
-    let max_amount_out = bin.get_max_amount_out_with_limit_orders(swap_for_y, support_limit_order);
-
-    if included_fee_amount_out >= max_amount_out {
-        // Drain entire bin
-        return swap_exact_in_quote_at_bin(
-            bin,
-            lb_pair,
-            u64::MAX,
-            swap_for_y,
-            support_limit_order,
-            fee_on_input,
-        );
-    }
-
-    // Calculate required input for exact output
-    let excluded_fee_amount_in =
-        get_excluded_fee_amount_in(bin, swap_for_y, included_fee_amount_out)?;
-
-    let included_fee_amount_in = if fee_on_input {
-        let fee = lb_pair.compute_fee(excluded_fee_amount_in)?;
-        excluded_fee_amount_in
-            .checked_add(fee)
-            .context("MathOverflow")?
-    } else {
-        excluded_fee_amount_in
-    };
-
-    let mut result = swap_exact_in_quote_at_bin(
-        bin,
-        lb_pair,
-        included_fee_amount_in,
-        swap_for_y,
-        support_limit_order,
-        fee_on_input,
-    )?;
-
-    // Output left over by rounding is a protocol fee, or stays in the pair when fees are on input
-    if !fee_on_input {
-        let delta = result.amount_out.saturating_sub(out_amount);
-        result.protocol_fee = result
-            .protocol_fee
-            .checked_add(delta)
-            .context("MathOverflow")?;
-    }
-
-    result.amount_out = out_amount;
-
-    Ok(result)
-}
-
-fn validate_swap_activation(
-    lb_pair: &LbPair,
-    current_timestamp: u64,
-    current_slot: u64,
-) -> Result<()> {
-    ensure!(
-        lb_pair.status()?.eq(&PairStatus::Enabled),
-        "Pair is disabled"
-    );
-
-    let pair_type = lb_pair.pair_type()?;
-    if pair_type.eq(&PairType::Permission) || pair_type.eq(&PairType::CustomizablePermissionless) {
-        let activation_type = lb_pair.activation_type()?;
-        let current_point = match activation_type {
-            ActivationType::Slot => current_slot,
-            ActivationType::Timestamp => current_timestamp,
+            amount_in
         };
 
-        ensure!(
-            current_point >= lb_pair.activation_point,
-            "Pair is disabled"
-        );
-    }
+        let filled_amount_result = self.get_filled_amount_result_exact_in(
+            excluded_fee_amount_in,
+            swap_for_y,
+            is_support_limit_order,
+        )?;
 
-    Ok(())
-}
-
-fn shift_active_bin_if_empty_gap(
-    lb_pair: &mut LbPair,
-    active_bin_array: &BinArray,
-    swap_for_y: bool,
-) -> Result<()> {
-    let lb_pair_bin_array_index = BinArray::bin_id_to_bin_array_index(lb_pair.active_id)?;
-
-    if i64::from(lb_pair_bin_array_index) != active_bin_array.index {
-        if swap_for_y {
-            let (_, upper_bin_id) =
-                BinArray::get_bin_array_lower_upper_bin_id(active_bin_array.index as i32)?;
-            lb_pair.active_id = upper_bin_id;
+        let included_fee_amount_in = if filled_amount_result.amount_left > 0 {
+            let used = excluded_fee_amount_in
+                .checked_sub(filled_amount_result.amount_left)
+                .ok_or(LBError::MathOverflow)?;
+            if fee_mode.fees_on_input {
+                let (amount, fee) = get_included_fee_amount(trading_fee_numerator, used)?;
+                trading_fee = fee;
+                amount
+            } else {
+                used
+            }
         } else {
-            let (lower_bin_id, _) =
-                BinArray::get_bin_array_lower_upper_bin_id(active_bin_array.index as i32)?;
-            lb_pair.active_id = lower_bin_id;
-        }
+            amount_in
+        };
+
+        let excluded_fee_out_amount = if fee_mode.fees_on_input {
+            filled_amount_result.out_amount
+        } else {
+            let (amount, fee) =
+                get_excluded_fee_amount(trading_fee_numerator, filled_amount_result.out_amount)?;
+            trading_fee = fee;
+            amount
+        };
+
+        let SplitFees {
+            mm_fee,
+            protocol_fee,
+            limit_order_fee,
+            host_fee,
+        } = split_fees(
+            trading_fee,
+            fee_mode,
+            lb_pair.parameters.protocol_share,
+            &filled_amount_result,
+        )?;
+
+        Ok(SwapStepResult {
+            included_fee_amount_in,
+            excluded_fee_out_amount,
+            mm_fee,
+            protocol_fee,
+            limit_order_fee,
+            host_fee,
+            filled_amount_result,
+            is_exact_out_amount: false,
+        })
     }
 
+    /// `amount_in` is the input still available and `out_amount` the output
+    /// still wanted. `is_exact_out_amount` says the bin reaches it.
+    pub fn get_swap_result_exact_out(
+        &self,
+        amount_in: u64,
+        fee_mode: &FeeMode,
+        swap_for_y: bool,
+        lb_pair: &LbPair,
+        out_amount: u64,
+        is_support_limit_order: bool,
+    ) -> Result<SwapStepResult> {
+        let trading_fee_numerator = lb_pair.get_total_trading_fee_numerator()?;
+        let included_fee_amount_out = if fee_mode.fees_on_input {
+            out_amount
+        } else {
+            get_included_fee_amount(trading_fee_numerator, out_amount)?.0
+        };
+
+        let max_amount_out = self.get_max_amount_out(swap_for_y, is_support_limit_order)?;
+
+        if included_fee_amount_out >= max_amount_out {
+            let mut result = self.get_swap_result_exact_in(
+                amount_in,
+                fee_mode,
+                swap_for_y,
+                lb_pair,
+                is_support_limit_order,
+            )?;
+            require!(
+                out_amount >= result.excluded_fee_out_amount,
+                LBError::UndeterminedError
+            );
+            result.is_exact_out_amount = out_amount == result.excluded_fee_out_amount;
+            return Ok(result);
+        }
+
+        let excluded_fee_amount_in =
+            self.get_excluded_fee_amount_in(swap_for_y, included_fee_amount_out)?;
+        let included_fee_amount_in = if fee_mode.fees_on_input {
+            get_included_fee_amount(trading_fee_numerator, excluded_fee_amount_in)?.0
+        } else {
+            excluded_fee_amount_in
+        };
+        require!(
+            amount_in >= included_fee_amount_in,
+            LBError::InsufficientInAmount
+        );
+
+        let mut result = self.get_swap_result_exact_in(
+            included_fee_amount_in,
+            fee_mode,
+            swap_for_y,
+            lb_pair,
+            is_support_limit_order,
+        )?;
+        require!(
+            result.filled_amount_result.amount_left == 0,
+            LBError::UndeterminedError
+        );
+        require!(
+            result.excluded_fee_out_amount >= out_amount,
+            LBError::UndeterminedError
+        );
+
+        // Rounding can pay out more than wanted. The program keeps the rest,
+        // as protocol fee when the fee is on the output.
+        let surplus = result.excluded_fee_out_amount - out_amount;
+        result.excluded_fee_out_amount = out_amount;
+        result.is_exact_out_amount = true;
+        if !fee_mode.fees_on_input {
+            result.protocol_fee = result
+                .protocol_fee
+                .checked_add(surplus)
+                .ok_or(LBError::MathOverflow)?;
+        }
+
+        Ok(result)
+    }
+
+    fn get_excluded_fee_amount_in(
+        &self,
+        swap_for_y: bool,
+        included_fee_amount_out: u64,
+    ) -> Result<u64> {
+        let (open, processed) = self.get_current_limit_order_amounts(swap_for_y)?;
+        let mut amount_out_left = included_fee_amount_out;
+        let mut amount_in = 0u64;
+
+        for liquidity in [self.get_mm_amount_out(swap_for_y), processed, open] {
+            let amount_out = amount_out_left.min(liquidity);
+            let layer_amount_in: u64 =
+                Bin::get_amount_in(self.price, amount_out, swap_for_y, Rounding::Up)?;
+            amount_in = amount_in
+                .checked_add(layer_amount_in)
+                .ok_or(LBError::MathOverflow)?;
+            amount_out_left -= amount_out;
+            if amount_out_left == 0 {
+                break;
+            }
+        }
+
+        Ok(amount_in)
+    }
+
+    /// Fills the market making liquidity, then processed limit orders, then
+    /// open ones.
+    pub fn get_filled_amount_result_exact_in(
+        &self,
+        amount_in: u64,
+        swap_for_y: bool,
+        is_support_limit_order: bool,
+    ) -> Result<FilledAmountResult> {
+        let mm = self.calculate_filled_amount_exact_in(
+            amount_in,
+            self.get_mm_amount_out(swap_for_y),
+            swap_for_y,
+        )?;
+        let mut result = FilledAmountResult {
+            amount_in: mm.amount_in,
+            amount_left: mm.amount_left,
+            out_amount: mm.out_amount,
+            mm_amount_in: mm.amount_in,
+            mm_amount_out: mm.out_amount,
+            processed_order_amount_out: 0,
+            open_order_amount_out: 0,
+        };
+        if !is_support_limit_order || mm.amount_left == 0 {
+            return Ok(result);
+        }
+
+        let (open, processed) = self.get_current_limit_order_amounts(swap_for_y)?;
+        if open == 0 && processed == 0 {
+            return Ok(result);
+        }
+
+        let processed =
+            self.calculate_filled_amount_exact_in(mm.amount_left, processed, swap_for_y)?;
+        result.processed_order_amount_out = processed.out_amount;
+        let mut amount_left = processed.amount_left;
+        let mut limit_order_amount_in = processed.amount_in;
+
+        if amount_left > 0 {
+            let open = self.calculate_filled_amount_exact_in(amount_left, open, swap_for_y)?;
+            result.open_order_amount_out = open.out_amount;
+            amount_left = open.amount_left;
+            limit_order_amount_in = limit_order_amount_in
+                .checked_add(open.amount_in)
+                .ok_or(LBError::MathOverflow)?;
+        }
+
+        result.amount_left = amount_left;
+        result.amount_in = result
+            .mm_amount_in
+            .checked_add(limit_order_amount_in)
+            .ok_or(LBError::MathOverflow)?;
+        result.out_amount = result
+            .get_fulfilled_order_amount()?
+            .checked_add(result.mm_amount_out)
+            .ok_or(LBError::MathOverflow)?;
+
+        Ok(result)
+    }
+
+    fn calculate_filled_amount_exact_in(
+        &self,
+        amount_in: u64,
+        total_out_amount: u64,
+        swap_for_y: bool,
+    ) -> Result<SwapAmountFromInput> {
+        let total_amount_in: u128 =
+            Bin::get_amount_in(self.price, total_out_amount, swap_for_y, Rounding::Up)?;
+
+        if u128::from(amount_in) >= total_amount_in {
+            let total_amount_in = total_amount_in as u64;
+            return Ok(SwapAmountFromInput {
+                amount_in: total_amount_in,
+                amount_left: amount_in - total_amount_in,
+                out_amount: total_out_amount,
+            });
+        }
+
+        Ok(SwapAmountFromInput {
+            amount_in,
+            amount_left: 0,
+            out_amount: Bin::get_amount_out(amount_in, self.price, swap_for_y)?,
+        })
+    }
+}
+
+/// A `swap2` or `swap_with_price_impact2` to quote. The mint data is the raw
+/// account data, for Token-2022 transfer fees.
+pub struct QuoteExactInParams<'a> {
+    pub pool_address: Pubkey,
+    pub pool: &'a LbPair,
+    /// Bin arrays by address.
+    pub bin_arrays: &'a HashMap<Pubkey, BinArray>,
+    pub bitmap_extension: Option<&'a BinArrayBitmapExtension>,
+    pub amount_in: u64,
+    pub swap_for_y: bool,
+    /// Whether the swap passes a host fee account.
+    pub has_referral: bool,
+    /// Matters only before activation, see `validate_swap_access`.
+    pub swapper: Option<Pubkey>,
+    pub clock: &'a Clock,
+    pub input_mint_data: &'a [u8],
+    pub output_mint_data: &'a [u8],
+}
+
+/// A `swap_exact_out2` to quote.
+pub struct QuoteExactOutParams<'a> {
+    pub pool_address: Pubkey,
+    pub pool: &'a LbPair,
+    /// Bin arrays by address.
+    pub bin_arrays: &'a HashMap<Pubkey, BinArray>,
+    pub bitmap_extension: Option<&'a BinArrayBitmapExtension>,
+    /// What the swapper should receive, after the output mint's transfer fee.
+    pub amount_out: u64,
+    pub swap_for_y: bool,
+    /// Whether the swap passes a host fee account.
+    pub has_referral: bool,
+    /// Matters only before activation, see `validate_swap_access`.
+    pub swapper: Option<Pubkey>,
+    pub clock: &'a Clock,
+    pub input_mint_data: &'a [u8],
+    pub output_mint_data: &'a [u8],
+}
+
+/// What the swap's `Swap3Evt` would report.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SwapQuote {
+    /// What leaves the swapper's account.
+    pub included_transfer_fee_amount_in: u64,
+    /// What reaches the reserve, trading fee included.
+    pub excluded_transfer_fee_amount_in: u64,
+    /// What leaves the reserve for the swapper.
+    pub included_transfer_fee_amount_out: u64,
+    /// What the swapper receives.
+    pub excluded_transfer_fee_amount_out: u64,
+    /// The whole trading fee: `mm_fee`, `limit_order_fee`, `protocol_fee` and
+    /// `host_fee` together.
+    pub fee: u64,
+    pub mm_fee: u64,
+    pub limit_order_fee: u64,
+    pub protocol_fee: u64,
+    pub host_fee: u64,
+    /// Fee rate of the last bin, in `FEE_DENOMINATOR` units.
+    pub fee_bps: u128,
+    pub fees_on_input: bool,
+    pub fees_on_token_x: bool,
+    pub start_bin_id: i32,
+    pub end_bin_id: i32,
+}
+
+struct Swap<'a> {
+    pool_address: Pubkey,
+    pool: &'a LbPair,
+    bin_arrays: &'a HashMap<Pubkey, BinArray>,
+    bitmap_extension: Option<&'a BinArrayBitmapExtension>,
+    swap_for_y: bool,
+    has_referral: bool,
+    swapper: Option<Pubkey>,
+    clock: &'a Clock,
+}
+
+pub fn quote_exact_in(params: QuoteExactInParams) -> Result<SwapQuote> {
+    let swap = Swap {
+        pool_address: params.pool_address,
+        pool: params.pool,
+        bin_arrays: params.bin_arrays,
+        bitmap_extension: params.bitmap_extension,
+        swap_for_y: params.swap_for_y,
+        has_referral: params.has_referral,
+        swapper: params.swapper,
+        clock: params.clock,
+    };
+    require!(params.amount_in > 0, LBError::InvalidInput);
+
+    let amount_in = calculate_transfer_fee_excluded_amount(
+        params.input_mint_data,
+        params.clock.epoch,
+        params.amount_in,
+    )?
+    .amount;
+    let mut quote = swap.process(amount_in, None)?;
+    finish_quote(&mut quote, params.output_mint_data, params.clock.epoch)?;
+
+    quote.included_transfer_fee_amount_in = params.amount_in;
+    Ok(quote)
+}
+
+/// `quote_exact_in` with the limit `swap_with_price_impact2` puts on the
+/// average price, measured from `active_id` or else the current active bin.
+pub fn quote_exact_in_with_price_impact(
+    params: QuoteExactInParams,
+    active_id: Option<i32>,
+    max_price_impact_bps: u16,
+) -> Result<SwapQuote> {
+    let amount_in = params.amount_in;
+    let swap_for_y = params.swap_for_y;
+    let bin_step = params.pool.bin_step;
+    let quote = quote_exact_in(params)?;
+
+    let min_price = get_min_price_from_price_impact(
+        active_id.unwrap_or(quote.start_bin_id),
+        bin_step,
+        max_price_impact_bps,
+        swap_for_y,
+    )?;
+    require!(
+        quote.excluded_transfer_fee_amount_out
+            >= Bin::get_amount_out(amount_in, min_price, swap_for_y)?,
+        LBError::ExceededAmountSlippageTolerance
+    );
+
+    Ok(quote)
+}
+
+/// The quote does not know the swap's `max_in_amount`: compare it with
+/// `included_transfer_fee_amount_in`.
+pub fn quote_exact_out(params: QuoteExactOutParams) -> Result<SwapQuote> {
+    let swap = Swap {
+        pool_address: params.pool_address,
+        pool: params.pool,
+        bin_arrays: params.bin_arrays,
+        bitmap_extension: params.bitmap_extension,
+        swap_for_y: params.swap_for_y,
+        has_referral: params.has_referral,
+        swapper: params.swapper,
+        clock: params.clock,
+    };
+    let epoch = params.clock.epoch;
+
+    let amount_out =
+        calculate_transfer_fee_included_amount(params.output_mint_data, epoch, params.amount_out)?
+            .amount;
+    let max_amount_in =
+        calculate_transfer_fee_excluded_amount(params.input_mint_data, epoch, u64::MAX)?.amount;
+
+    let mut quote = swap.process(max_amount_in, Some(amount_out))?;
+    finish_quote(&mut quote, params.output_mint_data, epoch)?;
+    require!(
+        quote.excluded_transfer_fee_amount_out == params.amount_out,
+        LBError::NotExactAmountOut
+    );
+
+    quote.included_transfer_fee_amount_in = calculate_transfer_fee_included_amount(
+        params.input_mint_data,
+        epoch,
+        quote.excluded_transfer_fee_amount_in,
+    )?
+    .amount;
+    Ok(quote)
+}
+
+fn finish_quote(quote: &mut SwapQuote, output_mint_data: &[u8], epoch: u64) -> Result<()> {
+    quote.excluded_transfer_fee_amount_out = calculate_transfer_fee_excluded_amount(
+        output_mint_data,
+        epoch,
+        quote.included_transfer_fee_amount_out,
+    )?
+    .amount;
+    require!(
+        quote.excluded_transfer_fee_amount_out > 0,
+        LBError::InsufficientOutAmount
+    );
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn quote_exact_out(
-    lb_pair_pubkey: Pubkey,
-    lb_pair: &LbPair,
-    mut amount_out: u64,
-    swap_for_y: bool,
-    bin_arrays: HashMap<Pubkey, BinArray>,
-    bitmap_extension: Option<&BinArrayBitmapExtension>,
-    clock: &Clock,
-    mint_x_account: &Account,
-    mint_y_account: &Account,
-) -> Result<SwapExactOutQuote> {
-    let current_timestamp = clock.unix_timestamp as u64;
-    let current_slot = clock.slot;
-    let epoch = clock.epoch;
+impl Swap<'_> {
+    /// Walks the bins until `amount_in` is used up or `amount_out` is reached.
+    /// The quote it returns has no transfer fees yet.
+    fn process(&self, amount_in: u64, amount_out: Option<u64>) -> Result<SwapQuote> {
+        validate_swap_access(self.pool, self.clock, self.swapper)?;
+        if let Some(extension) = self.bitmap_extension {
+            require_keys_eq!(
+                extension.lb_pair,
+                self.pool_address,
+                ErrorCode::ConstraintHasOne
+            );
+        }
 
-    validate_swap_activation(lb_pair, current_timestamp, current_slot)?;
+        let mut lb_pair = *self.pool;
+        lb_pair.update_references(self.clock.unix_timestamp)?;
+        let is_support_limit_order = lb_pair.is_support_limit_order()?;
+        let fee_mode = FeeMode::get_fee_mode(
+            lb_pair.parameters.collect_fee_mode,
+            self.swap_for_y,
+            self.has_referral,
+        )?;
 
-    let mut lb_pair = *lb_pair;
-    lb_pair.update_references(current_timestamp as i64)?;
+        let mut quote = SwapQuote {
+            fees_on_input: fee_mode.fees_on_input,
+            fees_on_token_x: fee_mode.fees_on_token_x,
+            start_bin_id: lb_pair.active_id,
+            ..SwapQuote::default()
+        };
+        let mut amount_left = amount_in;
 
-    let support_limit_order = lb_pair.is_support_limit_order();
-    let fee_on_input = lb_pair.fee_on_input(swap_for_y);
+        'bin_arrays: while amount_left > 0 {
+            lb_pair.next_bin_array_index_with_liquidity(self.swap_for_y, self.bitmap_extension)?;
+            let bin_array = self.load_bin_array(lb_pair.active_id)?;
 
-    let mut total_amount_in: u64 = 0;
-    let mut total_fee: u64 = 0;
-    let mut total_protocol_fee: u64 = 0;
+            while amount_left > 0 && bin_array.is_bin_id_within_range(lb_pair.active_id).is_ok() {
+                let bin = bin_array.get_bin(lb_pair.active_id)?;
 
-    let (in_mint_account, out_mint_account) = if swap_for_y {
-        (mint_x_account, mint_y_account)
-    } else {
-        (mint_y_account, mint_x_account)
-    };
+                if bin.get_max_amount_out(self.swap_for_y, is_support_limit_order)? != 0 {
+                    lb_pair.update_volatility_accumulator()?;
 
-    amount_out =
-        calculate_transfer_fee_included_amount(out_mint_account, amount_out, epoch)?.amount;
+                    let result = match amount_out {
+                        Some(amount_out) => bin.get_swap_result_exact_out(
+                            amount_left,
+                            &fee_mode,
+                            self.swap_for_y,
+                            &lb_pair,
+                            amount_out - quote.included_transfer_fee_amount_out,
+                            is_support_limit_order,
+                        )?,
+                        None => bin.get_swap_result_exact_in(
+                            amount_left,
+                            &fee_mode,
+                            self.swap_for_y,
+                            &lb_pair,
+                            is_support_limit_order,
+                        )?,
+                    };
 
-    while amount_out > 0 {
-        let active_bin_array_pubkey = get_bin_array_pubkeys_for_swap(
-            lb_pair_pubkey,
-            &lb_pair,
-            bitmap_extension,
-            swap_for_y,
-            1,
-        )?
-        .pop()
-        .context("Pool out of liquidity")?;
+                    if result.included_fee_amount_in > 0 {
+                        quote.add(&result)?;
+                        amount_left -= result.included_fee_amount_in;
+                    }
+                    if result.is_exact_out_amount {
+                        break 'bin_arrays;
+                    }
+                }
 
-        let mut active_bin_array = bin_arrays
-            .get(&active_bin_array_pubkey)
-            .cloned()
-            .context("Active bin array not found")?;
-
-        shift_active_bin_if_empty_gap(&mut lb_pair, &active_bin_array, swap_for_y)?;
-
-        loop {
-            if !active_bin_array.is_bin_id_within_range(lb_pair.active_id)? || amount_out == 0 {
-                break;
-            }
-
-            let active_bin = active_bin_array.get_bin_mut(lb_pair.active_id)?;
-            let _price = active_bin.get_or_store_bin_price(lb_pair.active_id, lb_pair.bin_step)?;
-
-            let max_out =
-                active_bin.get_max_amount_out_with_limit_orders(swap_for_y, support_limit_order);
-
-            if max_out > 0 {
-                lb_pair.update_volatility_accumulator()?;
-
-                let result = swap_exact_out_quote_at_bin(
-                    active_bin,
-                    &lb_pair,
-                    amount_out,
-                    swap_for_y,
-                    support_limit_order,
-                    fee_on_input,
-                )?;
-
-                if result.amount_out > 0 {
-                    amount_out = amount_out
-                        .checked_sub(result.amount_out)
-                        .context("MathOverflow")?;
-                    total_amount_in = total_amount_in
-                        .checked_add(result.amount_in)
-                        .context("MathOverflow")?;
-                    total_fee = total_fee.checked_add(result.fee).context("MathOverflow")?;
-                    total_protocol_fee = total_protocol_fee
-                        .checked_add(result.protocol_fee)
-                        .context("MathOverflow")?;
+                if amount_left > 0 {
+                    lb_pair.advance_active_bin(self.swap_for_y)?;
                 }
             }
-
-            if amount_out > 0 {
-                lb_pair.advance_active_bin(swap_for_y)?;
-            }
         }
+
+        quote.fee_bps = lb_pair.get_total_fee()?;
+        quote.end_bin_id = lb_pair.active_id;
+        Ok(quote)
     }
 
-    total_amount_in =
-        calculate_transfer_fee_included_amount(in_mint_account, total_amount_in, epoch)?.amount;
-
-    Ok(SwapExactOutQuote {
-        amount_in: total_amount_in,
-        fee: total_fee,
-        protocol_fee: total_protocol_fee,
-    })
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn quote_exact_in(
-    lb_pair_pubkey: Pubkey,
-    lb_pair: &LbPair,
-    amount_in: u64,
-    swap_for_y: bool,
-    bin_arrays: HashMap<Pubkey, BinArray>,
-    bitmap_extension: Option<&BinArrayBitmapExtension>,
-    clock: &Clock,
-    mint_x_account: &Account,
-    mint_y_account: &Account,
-) -> Result<SwapExactInQuote> {
-    let current_timestamp = clock.unix_timestamp as u64;
-    let current_slot = clock.slot;
-    let epoch = clock.epoch;
-
-    validate_swap_activation(lb_pair, current_timestamp, current_slot)?;
-
-    let mut lb_pair = *lb_pair;
-    lb_pair.update_references(current_timestamp as i64)?;
-
-    let support_limit_order = lb_pair.is_support_limit_order();
-    let fee_on_input = lb_pair.fee_on_input(swap_for_y);
-
-    let mut total_amount_out: u64 = 0;
-    let mut total_fee: u64 = 0;
-    let mut total_protocol_fee: u64 = 0;
-
-    let (in_mint_account, out_mint_account) = if swap_for_y {
-        (mint_x_account, mint_y_account)
-    } else {
-        (mint_y_account, mint_x_account)
-    };
-
-    let transfer_fee_excluded_amount_in =
-        calculate_transfer_fee_excluded_amount(in_mint_account, amount_in, epoch)?.amount;
-
-    let mut amount_left = transfer_fee_excluded_amount_in;
-
-    while amount_left > 0 {
-        let active_bin_array_pubkey = get_bin_array_pubkeys_for_swap(
-            lb_pair_pubkey,
-            &lb_pair,
-            bitmap_extension,
-            swap_for_y,
-            1,
-        )?
-        .pop()
-        .context("Pool out of liquidity")?;
-
-        let mut active_bin_array = bin_arrays
-            .get(&active_bin_array_pubkey)
-            .cloned()
-            .context("Active bin array not found")?;
-
-        shift_active_bin_if_empty_gap(&mut lb_pair, &active_bin_array, swap_for_y)?;
-
-        loop {
-            if !active_bin_array.is_bin_id_within_range(lb_pair.active_id)? || amount_left == 0 {
-                break;
-            }
-
-            let active_bin = active_bin_array.get_bin_mut(lb_pair.active_id)?;
-
-            let max_out =
-                active_bin.get_max_amount_out_with_limit_orders(swap_for_y, support_limit_order);
-
-            if max_out > 0 {
-                lb_pair.update_volatility_accumulator()?;
-
-                let result = swap_exact_in_quote_at_bin(
-                    active_bin,
-                    &lb_pair,
-                    amount_left,
-                    swap_for_y,
-                    support_limit_order,
-                    fee_on_input,
-                )?;
-
-                if result.amount_in > 0 {
-                    amount_left = amount_left
-                        .checked_sub(result.amount_in)
-                        .context("MathOverflow")?;
-                    total_amount_out = total_amount_out
-                        .checked_add(result.amount_out)
-                        .context("MathOverflow")?;
-                    total_fee = total_fee.checked_add(result.fee).context("MathOverflow")?;
-                    total_protocol_fee = total_protocol_fee
-                        .checked_add(result.protocol_fee)
-                        .context("MathOverflow")?;
-                }
-            }
-
-            if amount_left > 0 {
-                lb_pair.advance_active_bin(swap_for_y)?;
-            }
-        }
+    fn load_bin_array(&self, bin_id: i32) -> Result<&BinArray> {
+        let index = BinArray::bin_id_to_bin_array_index(bin_id)?;
+        let address = derive_bin_array_pda(self.pool_address, index.into());
+        let bin_array = self
+            .bin_arrays
+            .get(&address)
+            .ok_or(ErrorCode::AccountNotEnoughKeys)?;
+        require_keys_eq!(
+            bin_array.lb_pair,
+            self.pool_address,
+            LBError::InvalidBinArray
+        );
+        Ok(bin_array)
     }
-
-    let transfer_fee_excluded_amount_out =
-        calculate_transfer_fee_excluded_amount(out_mint_account, total_amount_out, epoch)?.amount;
-
-    Ok(SwapExactInQuote {
-        amount_out: transfer_fee_excluded_amount_out,
-        fee: total_fee,
-        protocol_fee: total_protocol_fee,
-    })
 }
 
+impl SwapQuote {
+    fn add(&mut self, step: &SwapStepResult) -> Result<()> {
+        let add = |total: &mut u64, amount: u64| -> Result<()> {
+            *total = total.checked_add(amount).ok_or(LBError::MathOverflow)?;
+            Ok(())
+        };
+        add(
+            &mut self.excluded_transfer_fee_amount_in,
+            step.included_fee_amount_in,
+        )?;
+        add(
+            &mut self.included_transfer_fee_amount_out,
+            step.excluded_fee_out_amount,
+        )?;
+        add(&mut self.mm_fee, step.mm_fee)?;
+        add(&mut self.limit_order_fee, step.limit_order_fee)?;
+        add(&mut self.protocol_fee, step.protocol_fee)?;
+        add(&mut self.host_fee, step.host_fee)?;
+        for fee in [
+            step.mm_fee,
+            step.limit_order_fee,
+            step.protocol_fee,
+            step.host_fee,
+        ] {
+            add(&mut self.fee, fee)?;
+        }
+        Ok(())
+    }
+}
+
+/// The addresses of up to `take_count` bin arrays with liquidity, in the order a
+/// swap crosses them, starting from the active bin. Pass them as the swap's
+/// remaining accounts.
 pub fn get_bin_array_pubkeys_for_swap(
-    lb_pair_pubkey: Pubkey,
-    lb_pair: &LbPair,
+    pool_address: Pubkey,
+    pool: &LbPair,
     bitmap_extension: Option<&BinArrayBitmapExtension>,
     swap_for_y: bool,
-    take_count: u8,
+    take_count: usize,
 ) -> Result<Vec<Pubkey>> {
-    let mut start_bin_array_idx = BinArray::bin_id_to_bin_array_index(lb_pair.active_id)?;
-    let mut bin_array_idx = vec![];
-    let increment = if swap_for_y { -1 } else { 1 };
+    let mut lb_pair = *pool;
+    let mut addresses = Vec::with_capacity(take_count);
 
-    loop {
-        if bin_array_idx.len() == take_count as usize {
+    while addresses.len() < take_count {
+        if let Err(error) =
+            lb_pair.next_bin_array_index_with_liquidity(swap_for_y, bitmap_extension)
+        {
+            // There is nothing further, unless nothing was found at all.
+            if addresses.is_empty() {
+                return Err(error);
+            }
             break;
         }
 
-        if lb_pair.is_overflow_default_bin_array_bitmap(start_bin_array_idx) {
-            let Some(bitmap_extension) = bitmap_extension else {
-                break;
-            };
-            let Ok((next_bin_array_idx, has_liquidity)) = bitmap_extension
-                .next_bin_array_index_with_liquidity(swap_for_y, start_bin_array_idx)
-            else {
-                // Out of search range. No liquidity.
-                break;
-            };
-            if has_liquidity {
-                bin_array_idx.push(next_bin_array_idx);
-                start_bin_array_idx = next_bin_array_idx + increment;
-            } else {
-                // Switch to internal bitmap
-                start_bin_array_idx = next_bin_array_idx;
-            }
+        let index = BinArray::bin_id_to_bin_array_index(lb_pair.active_id)?;
+        addresses.push(derive_bin_array_pda(pool_address, index.into()));
+
+        let (lower_bin_id, upper_bin_id) = BinArray::get_bin_array_lower_upper_bin_id(index)?;
+        lb_pair.active_id = if swap_for_y {
+            lower_bin_id - 1
         } else {
-            let Ok((next_bin_array_idx, has_liquidity)) = lb_pair
-                .next_bin_array_index_with_liquidity_internal(swap_for_y, start_bin_array_idx)
-            else {
-                break;
-            };
-            if has_liquidity {
-                bin_array_idx.push(next_bin_array_idx);
-                start_bin_array_idx = next_bin_array_idx + increment;
-            } else {
-                // Switch to external bitmap
-                start_bin_array_idx = next_bin_array_idx;
-            }
-        }
+            upper_bin_id + 1
+        };
     }
 
-    let bin_array_pubkeys = bin_array_idx
-        .into_iter()
-        .map(|idx| derive_bin_array_pda(lb_pair_pubkey, idx.into()).0)
-        .collect();
-
-    Ok(bin_array_pubkeys)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use anchor_client::solana_client::rpc_response::RpcKeyedAccount;
-    use anchor_client::solana_sdk::clock::Clock;
-    use anchor_client::{
-        solana_client::nonblocking::rpc_client::RpcClient, solana_sdk::pubkey::Pubkey, Cluster,
-    };
-    use litesvm::LiteSVM;
-
-    pub const DLMM_PROGRAM_FILE_PATH: &str = "../artifacts/lb_clmm.so";
-
-    /// Get on chain clock
-    async fn get_clock(rpc_client: RpcClient) -> Result<Clock> {
-        let clock_account = rpc_client
-            .get_account(&anchor_client::solana_sdk::sysvar::clock::ID)
-            .await?;
-
-        let clock_state: Clock = bincode::deserialize(clock_account.data.as_ref())?;
-
-        Ok(clock_state)
-    }
-
-    #[tokio::test]
-    async fn test_swap_quote_exact_out() {
-        // RPC client. No gPA is required.
-        let rpc_client = RpcClient::new(Cluster::Mainnet.url().to_string());
-
-        let sol_usdc = Pubkey::from_str_const("HTvjzsfX3yU6BUodCjZ5vZkUrAxMDTrBs3CJaq43ashR");
-
-        let lb_pair_account = rpc_client.get_account(&sol_usdc).await.unwrap();
-
-        let lb_pair: LbPair = bytemuck::pod_read_unaligned(&lb_pair_account.data[8..]);
-
-        let mut mint_accounts = rpc_client
-            .get_multiple_accounts(&[lb_pair.token_x_mint, lb_pair.token_y_mint])
-            .await
-            .unwrap();
-
-        let mint_x_account = mint_accounts[0].take().unwrap();
-        let mint_y_account = mint_accounts[1].take().unwrap();
-
-        // 3 bin arrays to left, and right is enough to cover most of the swap, and stay under 1.4m CU constraint.
-        // Get 3 bin arrays to the left from the active bin
-        let left_bin_array_pubkeys =
-            get_bin_array_pubkeys_for_swap(sol_usdc, &lb_pair, None, true, 3).unwrap();
-
-        // Get 3 bin arrays to the right the from active bin
-        let right_bin_array_pubkeys =
-            get_bin_array_pubkeys_for_swap(sol_usdc, &lb_pair, None, false, 3).unwrap();
-
-        // Fetch bin arrays
-        let bin_array_pubkeys = left_bin_array_pubkeys
-            .into_iter()
-            .chain(right_bin_array_pubkeys.into_iter())
-            .collect::<Vec<Pubkey>>();
-
-        let accounts = rpc_client
-            .get_multiple_accounts(&bin_array_pubkeys)
-            .await
-            .unwrap();
-
-        let bin_arrays = accounts
-            .into_iter()
-            .zip(bin_array_pubkeys.into_iter())
-            .map(|(account, key)| {
-                (
-                    key,
-                    bytemuck::pod_read_unaligned(&account.unwrap().data[8..]),
-                )
-            })
-            .collect::<HashMap<_, _>>();
-
-        let usdc_token_multiplier = 1_000_000.0;
-        let sol_token_multiplier = 1_000_000_000.0;
-
-        let out_sol_amount = 1_000_000_000;
-        let clock = get_clock(rpc_client).await.unwrap();
-
-        let quote_result = quote_exact_out(
-            sol_usdc,
-            &lb_pair,
-            out_sol_amount,
-            false,
-            bin_arrays.clone(),
-            None,
-            &clock,
-            &mint_x_account,
-            &mint_y_account,
-        )
-        .unwrap();
-
-        let in_amount = quote_result.amount_in + quote_result.fee;
-
-        println!(
-            "{} USDC -> exact 1 SOL",
-            in_amount as f64 / usdc_token_multiplier
-        );
-
-        let quote_result = quote_exact_in(
-            sol_usdc,
-            &lb_pair,
-            in_amount,
-            false,
-            bin_arrays.clone(),
-            None,
-            &clock,
-            &mint_x_account,
-            &mint_y_account,
-        )
-        .unwrap();
-
-        println!(
-            "{} USDC -> {} SOL",
-            in_amount as f64 / usdc_token_multiplier,
-            quote_result.amount_out as f64 / sol_token_multiplier
-        );
-
-        let out_usdc_amount = 200_000_000;
-
-        let quote_result = quote_exact_out(
-            sol_usdc,
-            &lb_pair,
-            out_usdc_amount,
-            true,
-            bin_arrays.clone(),
-            None,
-            &clock,
-            &mint_x_account,
-            &mint_y_account,
-        )
-        .unwrap();
-
-        let in_amount = quote_result.amount_in + quote_result.fee;
-
-        println!(
-            "{} SOL -> exact 200 USDC",
-            in_amount as f64 / sol_token_multiplier
-        );
-
-        let quote_result = quote_exact_in(
-            sol_usdc,
-            &lb_pair,
-            in_amount,
-            true,
-            bin_arrays,
-            None,
-            &clock,
-            &mint_x_account,
-            &mint_y_account,
-        )
-        .unwrap();
-
-        println!(
-            "{} SOL -> {} USDC",
-            in_amount as f64 / sol_token_multiplier,
-            quote_result.amount_out as f64 / usdc_token_multiplier
-        );
-    }
-
-    #[tokio::test]
-    async fn test_swap_quote_exact_in() {
-        // RPC client. No gPA is required.
-        let rpc_client = RpcClient::new(Cluster::Mainnet.url().to_string());
-
-        let sol_usdc = Pubkey::from_str_const("HTvjzsfX3yU6BUodCjZ5vZkUrAxMDTrBs3CJaq43ashR");
-
-        let lb_pair_account = rpc_client.get_account(&sol_usdc).await.unwrap();
-
-        let lb_pair: LbPair = bytemuck::pod_read_unaligned(&lb_pair_account.data[8..]);
-
-        let mut mint_accounts = rpc_client
-            .get_multiple_accounts(&[lb_pair.token_x_mint, lb_pair.token_y_mint])
-            .await
-            .unwrap();
-
-        let mint_x_account = mint_accounts[0].take().unwrap();
-        let mint_y_account = mint_accounts[1].take().unwrap();
-
-        // 3 bin arrays to left, and right is enough to cover most of the swap, and stay under 1.4m CU constraint.
-        // Get 3 bin arrays to the left from the active bin
-        let left_bin_array_pubkeys =
-            get_bin_array_pubkeys_for_swap(sol_usdc, &lb_pair, None, true, 3).unwrap();
-
-        // Get 3 bin arrays to the right the from active bin
-        let right_bin_array_pubkeys =
-            get_bin_array_pubkeys_for_swap(sol_usdc, &lb_pair, None, false, 3).unwrap();
-
-        // Fetch bin arrays
-        let bin_array_pubkeys = left_bin_array_pubkeys
-            .into_iter()
-            .chain(right_bin_array_pubkeys.into_iter())
-            .collect::<Vec<Pubkey>>();
-
-        let accounts = rpc_client
-            .get_multiple_accounts(&bin_array_pubkeys)
-            .await
-            .unwrap();
-
-        let bin_arrays = accounts
-            .into_iter()
-            .zip(bin_array_pubkeys.into_iter())
-            .map(|(account, key)| {
-                (
-                    key,
-                    bytemuck::pod_read_unaligned(&account.unwrap().data[8..]),
-                )
-            })
-            .collect::<HashMap<_, _>>();
-
-        // 1 SOL -> USDC
-        let in_sol_amount = 5_000_000_000;
-
-        let clock = get_clock(rpc_client).await.unwrap();
-
-        let quote_result = quote_exact_in(
-            sol_usdc,
-            &lb_pair,
-            in_sol_amount,
-            true,
-            bin_arrays.clone(),
-            None,
-            &clock,
-            &mint_x_account,
-            &mint_y_account,
-        )
-        .unwrap();
-
-        println!(
-            "1 SOL -> {:?} USDC",
-            quote_result.amount_out as f64 / 1_000_000.0
-        );
-
-        // 100 USDC -> SOL
-        let in_usdc_amount = 100_000_000;
-
-        let quote_result = quote_exact_in(
-            sol_usdc,
-            &lb_pair,
-            in_usdc_amount,
-            false,
-            bin_arrays.clone(),
-            None,
-            &clock,
-            &mint_x_account,
-            &mint_y_account,
-        )
-        .unwrap();
-
-        println!(
-            "100 USDC -> {:?} SOL",
-            quote_result.amount_out as f64 / 1_000_000_000.0
-        );
-    }
-
-    #[test]
-    fn test_swap_quote_infinite_loop() {
-        let test_pair = Pubkey::from_str_const("FJbEo74c2W4QLBBVUfUvi8VBWXtMdJVPuFpq2f6UV1iB");
-        let associated_accounts_folder_path = format!("../artifacts/{}", test_pair);
-
-        let mut svm = LiteSVM::new().with_sysvars();
-        let program_bytes = std::fs::read(DLMM_PROGRAM_FILE_PATH).unwrap();
-        svm.add_program(dlmm::ID, &program_bytes);
-
-        let accounts_dir = std::fs::read_dir(associated_accounts_folder_path).unwrap();
-        for entry in accounts_dir {
-            let account_data = std::fs::read_to_string(entry.unwrap().path()).unwrap();
-            let rpc_account: RpcKeyedAccount =
-                serde_json::from_str(&account_data).expect("Failed to deserialize account data");
-            let account: anchor_client::solana_sdk::account::Account =
-                rpc_account.account.decode().unwrap();
-            let account_pubkey = Pubkey::from_str_const(&rpc_account.pubkey);
-
-            svm.set_account(account_pubkey, account.clone()).unwrap();
-        }
-
-        let lb_pair_account = svm.get_account(&test_pair).unwrap();
-        let lb_pair: LbPair = bytemuck::pod_read_unaligned(&lb_pair_account.data[8..]);
-
-        let left_bin_array_pubkeys =
-            get_bin_array_pubkeys_for_swap(test_pair, &lb_pair, None, true, 3).unwrap();
-
-        let right_bin_array_pubkeys =
-            get_bin_array_pubkeys_for_swap(test_pair, &lb_pair, None, false, 3).unwrap();
-
-        let bin_array_pubkeys = [left_bin_array_pubkeys, right_bin_array_pubkeys].concat();
-
-        let mut bin_arrays = HashMap::new();
-
-        for bin_array_pubkey in bin_array_pubkeys {
-            let bin_array_account = svm.get_account(&bin_array_pubkey).unwrap();
-            let bin_array: BinArray = bytemuck::pod_read_unaligned(&bin_array_account.data[8..]);
-            bin_arrays.insert(bin_array_pubkey, bin_array);
-        }
-
-        let in_base_amount = 5_000_000_000;
-        let clock: Clock = svm.get_sysvar();
-
-        let mint_x_account = svm.get_account(&lb_pair.token_x_mint).unwrap();
-        let mint_y_account = svm.get_account(&lb_pair.token_y_mint).unwrap();
-
-        // 1. Quote in ask
-        let quote_result = quote_exact_in(
-            test_pair,
-            &lb_pair,
-            in_base_amount,
-            true,
-            bin_arrays.clone(),
-            None,
-            &clock,
-            &mint_x_account,
-            &mint_y_account,
-        );
-
-        assert!(quote_result.is_err());
-        let err = quote_result.unwrap_err();
-        assert_eq!(err.to_string(), "Pool out of liquidity");
-
-        // 2. Quote in bid
-        let in_quote_amount = 5_000_000_000;
-        let quote_result = quote_exact_in(
-            test_pair,
-            &lb_pair,
-            in_quote_amount,
-            false,
-            bin_arrays.clone(),
-            None,
-            &clock,
-            &mint_x_account,
-            &mint_y_account,
-        );
-        assert!(quote_result.is_err());
-        let err = quote_result.unwrap_err();
-        assert_eq!(err.to_string(), "Pool out of liquidity");
-
-        // 3. Quote out ask
-        let out_quote_amount = 5_000_000_000;
-        let quote_result = quote_exact_out(
-            test_pair,
-            &lb_pair,
-            out_quote_amount,
-            true,
-            bin_arrays.clone(),
-            None,
-            &clock,
-            &mint_x_account,
-            &mint_y_account,
-        );
-
-        assert!(quote_result.is_err());
-        let err = quote_result.unwrap_err();
-        assert_eq!(err.to_string(), "Pool out of liquidity");
-
-        // 4. Quote out bid
-        let out_base_amount = 5_000_000_000;
-        let quote_result = quote_exact_out(
-            test_pair,
-            &lb_pair,
-            out_base_amount,
-            false,
-            bin_arrays.clone(),
-            None,
-            &clock,
-            &mint_x_account,
-            &mint_y_account,
-        );
-
-        assert!(quote_result.is_err());
-        let err = quote_result.unwrap_err();
-        assert_eq!(err.to_string(), "Pool out of liquidity");
-    }
+    Ok(addresses)
 }

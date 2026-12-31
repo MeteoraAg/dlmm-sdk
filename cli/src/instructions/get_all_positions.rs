@@ -1,8 +1,9 @@
 use std::collections::{BTreeSet, HashMap};
 
 use crate::*;
-use commons::extensions::dynamic_position::DynamicPosition;
-use solana_client::rpc_config::{RpcAccountInfoConfig, RpcProgramAccountsConfig};
+use anchor_lang::prelude::Clock;
+use instructions::*;
+use solana_rpc_client_api::config::{RpcAccountInfoConfig, RpcProgramAccountsConfig};
 
 #[derive(Debug, Parser)]
 pub struct GetAllPositionsParams {
@@ -32,9 +33,7 @@ pub async fn execute_get_all_positions<C: Deref<Target = impl Signer> + Clone>(
         ..Default::default()
     };
 
-    let position_accounts = rpc_client
-        .get_program_accounts_with_config(&dlmm::ID, config)
-        .await?;
+    let position_accounts = fetch_program_accounts(&rpc_client, config).await?;
 
     if position_accounts.is_empty() {
         println!("No positions found for owner {} on pair {}", owner, lb_pair);
@@ -45,8 +44,8 @@ pub async fn execute_get_all_positions<C: Deref<Target = impl Signer> + Clone>(
     let mut positions: Vec<(Pubkey, PositionV2)> = Vec::with_capacity(position_accounts.len());
     let mut all_bin_array_indexes: BTreeSet<i32> = BTreeSet::new();
 
-    for (key, account) in &position_accounts {
-        let position_state: PositionV2 = pod_read_unaligned_skip_disc(&account.data)?;
+    for (key, data) in &position_accounts {
+        let position_state: PositionV2 = pod_read_unaligned_skip_disc(data)?;
 
         let lower_idx = BinArray::bin_id_to_bin_array_index(position_state.lower_bin_id)?;
         let upper_idx = BinArray::bin_id_to_bin_array_index(position_state.upper_bin_id)?;
@@ -59,12 +58,12 @@ pub async fn execute_get_all_positions<C: Deref<Target = impl Signer> + Clone>(
     // Fetch lb_pair, clock, and all bin arrays
     let bin_array_pubkeys: Vec<Pubkey> = all_bin_array_indexes
         .iter()
-        .map(|&idx| derive_bin_array_pda(lb_pair, idx.into()).0)
+        .map(|&idx| derive_bin_array_pda(lb_pair, idx.into()))
         .collect();
 
     let accounts_to_fetch: Vec<Pubkey> = [
-        vec![lb_pair, solana_sdk::sysvar::clock::ID],
-        bin_array_pubkeys,
+        vec![lb_pair, solana_sdk_ids::sysvar::clock::ID],
+        bin_array_pubkeys.clone(),
     ]
     .concat();
 
@@ -82,14 +81,13 @@ pub async fn execute_get_all_positions<C: Deref<Target = impl Signer> + Clone>(
     let clock_account = fetched[1]
         .as_ref()
         .context("Failed to fetch clock account")?;
-    let clock: solana_sdk::sysvar::clock::Clock =
-        bincode::deserialize(clock_account.data.as_ref())?;
+    let clock: Clock = bincode::deserialize(clock_account.data.as_ref())?;
 
-    let mut bin_array_map: HashMap<i32, BinArray> = HashMap::new();
-    for (i, &idx) in all_bin_array_indexes.iter().enumerate() {
-        if let Some(account) = &fetched[2 + i] {
+    let mut bin_array_map: HashMap<Pubkey, BinArray> = HashMap::new();
+    for (key, account) in bin_array_pubkeys.into_iter().zip(&fetched[2..]) {
+        if let Some(account) = account {
             let bin_array: BinArray = pod_read_unaligned_skip_disc(&account.data)?;
-            bin_array_map.insert(idx, bin_array);
+            bin_array_map.insert(key, bin_array);
         }
     }
 
@@ -100,18 +98,11 @@ pub async fn execute_get_all_positions<C: Deref<Target = impl Signer> + Clone>(
         lb_pair
     );
 
-    for ((position_key, position_state), (_, raw_account)) in
-        positions.iter().zip(position_accounts.iter())
-    {
+    for ((position_key, _), (_, data)) in positions.iter().zip(position_accounts.iter()) {
         println!("Position: {}", position_key);
-        let dynamic_position = DynamicPosition::parse(
-            position_state,
-            &raw_account.data,
-            &lb_pair_state,
-            &bin_array_map,
-            clock.unix_timestamp,
-        )?;
-        println!("{}", dynamic_position);
+        let dynamic_position =
+            DynamicPosition::parse(data, &lb_pair_state, &bin_array_map, clock.unix_timestamp)?;
+        println!("{}", format_position(&dynamic_position));
     }
 
     Ok(())

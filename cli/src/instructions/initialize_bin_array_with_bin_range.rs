@@ -16,7 +16,7 @@ pub struct InitBinArrayWithBinRangeParams {
 pub async fn execute_initialize_bin_array_with_bin_range<C: Deref<Target = impl Signer> + Clone>(
     params: InitBinArrayWithBinRangeParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
 ) -> Result<Vec<Pubkey>> {
     let InitBinArrayWithBinRangeParams {
         lb_pair,

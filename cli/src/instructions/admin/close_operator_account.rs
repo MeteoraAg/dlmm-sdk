@@ -2,7 +2,7 @@ use crate::*;
 
 #[derive(Debug, Parser)]
 pub struct CloseOperatorAccountParams {
-    /// Whitelisted signer pubkey whose operator PDA to close
+    /// Wallet whose operator account to close.
     #[clap(long)]
     pub whitelisted_signer: Pubkey,
 }
@@ -10,16 +10,24 @@ pub struct CloseOperatorAccountParams {
 pub async fn execute_close_operator_account<C: Deref<Target = impl Signer> + Clone>(
     params: CloseOperatorAccountParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let CloseOperatorAccountParams { whitelisted_signer } = params;
 
-    let (operator, _bump) = derive_operator_pda(whitelisted_signer);
+    let operator = derive_operator_pda(whitelisted_signer);
+
+    // The admin takes the rent even when the operator closes its own account.
+    let admin = admin_for_wallet(program.payer());
+    let signer = if whitelisted_signer == program.payer() {
+        whitelisted_signer
+    } else {
+        admin
+    };
 
     let accounts = dlmm::client::accounts::CloseOperatorAccount {
         operator,
-        signer: program.payer(),
-        rent_receiver: ADMIN,
+        signer,
+        rent_receiver: admin,
     }
     .to_account_metas(None);
 
@@ -31,15 +39,12 @@ pub async fn execute_close_operator_account<C: Deref<Target = impl Signer> + Clo
         data,
     };
 
-    let request_builder = program.request();
-    let signature = request_builder
-        .instruction(instruction)
-        .send_with_spinner_and_config(transaction_config)
-        .await;
-
-    println!("Close operator account. Signature: {signature:#?}");
-
-    signature?;
-
-    Ok(())
+    send_or_print_instruction(
+        program,
+        instruction,
+        signer,
+        transaction_config,
+        &format!("Close operator account {operator}"),
+    )
+    .await
 }

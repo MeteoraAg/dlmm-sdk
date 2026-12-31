@@ -1,20 +1,16 @@
 use std::collections::HashMap;
+use std::fmt::Write;
 
 use crate::*;
-use anchor_client::solana_client::rpc_client::RpcClient as BlockingRpcClient;
-use anchor_client::{
-    solana_client::nonblocking::rpc_client::RpcClient, solana_sdk::account::Account,
+use anchor_lang::{prelude::Clock, solana_program::system_instruction};
+use anchor_spl::associated_token::{
+    get_associated_token_address_with_program_id,
+    spl_associated_token_account::instruction::create_associated_token_account_idempotent,
 };
-use anchor_spl::{
-    associated_token::get_associated_token_address_with_program_id,
-    token::spl_token,
-    token_2022::spl_token_2022::extension::{transfer_hook, StateWithExtensions},
-};
+use anchor_spl::token::spl_token;
 use num_integer::Integer;
-use solana_sdk::program_pack::Pack;
-use solana_sdk::sysvar::clock::Clock;
-use spl_associated_token_account::instruction::create_associated_token_account_idempotent;
-use spl_transfer_hook_interface::offchain::add_extra_account_metas_for_execute;
+use solana_account::Account;
+use solana_rpc_client::nonblocking::rpc_client::RpcClient;
 
 pub fn position_bin_range_chunks(lower_bin_id: i32, upper_bin_id: i32) -> Vec<(i32, i32)> {
     let mut chunked_bin_range = vec![];
@@ -36,86 +32,40 @@ pub fn position_bin_range_chunks(lower_bin_id: i32, upper_bin_id: i32) -> Vec<(i
     chunked_bin_range
 }
 
-#[allow(dead_code)]
-pub async fn get_transfer_instruction(
-    from: Pubkey,
-    to: Pubkey,
-    mint: Pubkey,
+/// The bitmap extension account that a new pair needs for its first bin.
+pub fn new_pair_bitmap_extension(lb_pair: Pubkey, active_id: i32) -> Result<Pubkey> {
+    let index = BinArray::bin_id_to_bin_array_index(active_id)?;
+
+    Ok(
+        if (-BIN_ARRAY_BITMAP_SIZE..BIN_ARRAY_BITMAP_SIZE).contains(&index) {
+            dlmm::ID
+        } else {
+            derive_bin_array_bitmap_extension(lb_pair)
+        },
+    )
+}
+
+/// Wraps one lamport when `mint` is SOL, as proof that the owner holds it.
+pub fn wrap_sol_proof(
     owner: Pubkey,
-    rpc_client: RpcClient,
-    amount: u64,
-) -> Result<Instruction> {
-    let account = rpc_client.get_account(&mint).await?;
-
-    if account.owner.eq(&spl_token::ID) {
-        let mint_state = spl_token::state::Mint::unpack(account.data.as_ref())?;
-        Ok(spl_token::instruction::transfer_checked(
-            &account.owner,
-            &from,
-            &mint,
-            &to,
-            &owner,
-            &[],
-            amount,
-            mint_state.decimals,
-        )?)
-    } else {
-        let mint_state =
-            StateWithExtensions::<anchor_spl::token_2022::spl_token_2022::state::Mint>::unpack(
-                account.data.as_ref(),
-            )?;
-
-        let mut transfer_ix =
-            anchor_spl::token_2022::spl_token_2022::instruction::transfer_checked(
-                &account.owner,
-                &from,
-                &mint,
-                &to,
-                &owner,
-                &[],
-                amount,
-                mint_state.base.decimals,
-            )?;
-
-        if let Some(transfer_hook_program_id) = transfer_hook::get_program_id(&mint_state) {
-            let blocking_rpc_client = BlockingRpcClient::new(rpc_client.url());
-
-            let data_fetcher = |address: Pubkey| {
-                let account = blocking_rpc_client
-                    .get_account(&address)
-                    .map(|account| account.data);
-                async move {
-                    std::result::Result::Ok::<
-                        Option<Vec<u8>>,
-                        Box<dyn std::error::Error + Send + Sync>,
-                    >(account.ok())
-                }
-            };
-
-            add_extra_account_metas_for_execute(
-                &mut transfer_ix,
-                &transfer_hook_program_id,
-                &Pubkey::default(),
-                &mint,
-                &Pubkey::default(),
-                &Pubkey::default(),
-                0,
-                data_fetcher,
-            )
-            .await
-            .map_err(|e| anyhow!(e))?;
-        }
-
-        Ok(transfer_ix)
+    mint: Pubkey,
+    token_account: Pubkey,
+) -> Result<Vec<Instruction>> {
+    if mint != spl_token::native_mint::ID {
+        return Ok(vec![]);
     }
+
+    Ok(vec![
+        system_instruction::transfer(&owner, &token_account, 1),
+        spl_token::instruction::sync_native(&spl_token::ID, &token_account)?,
+    ])
 }
 
 pub async fn get_or_create_ata<C: Deref<Target = impl Signer> + Clone>(
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
     token_mint: Pubkey,
     wallet_address: Pubkey,
-    compute_unit_price: Option<Instruction>,
 ) -> Result<Pubkey> {
     let rpc_client = program.rpc();
     let token_mint_owner = rpc_client.get_account(&token_mint).await?.owner;
@@ -128,25 +78,44 @@ pub async fn get_or_create_ata<C: Deref<Target = impl Signer> + Clone>(
     let user_ata_exists = rpc_client.get_account(&user_ata).await.is_ok();
 
     if !user_ata_exists {
-        let mut builder = program.request();
-
-        if let Some(compute_unit_price) = compute_unit_price {
-            builder = builder.instruction(compute_unit_price);
-        }
-
-        builder = builder.instruction(create_associated_token_account_idempotent(
-            &program.payer(),
-            &wallet_address,
-            &token_mint,
-            &token_mint_owner,
-        ));
-
-        builder
-            .send_with_spinner_and_config(transaction_config)
+        program
+            .request()
+            .instruction(create_associated_token_account_idempotent(
+                &program.payer(),
+                &wallet_address,
+                &token_mint,
+                &token_mint_owner,
+            ))
+            .send_transaction(transaction_config)
             .await?;
     }
 
     Ok(user_ata)
+}
+
+/// The wallet's token accounts for token X and token Y of the pair.
+pub async fn get_or_create_pair_atas<C: Deref<Target = impl Signer> + Clone>(
+    program: &Program<C>,
+    transaction_config: TransactionConfig,
+    lb_pair_state: &LbPair,
+    wallet: Pubkey,
+) -> Result<[Pubkey; 2]> {
+    Ok([
+        get_or_create_ata(
+            program,
+            transaction_config,
+            lb_pair_state.token_x_mint,
+            wallet,
+        )
+        .await?,
+        get_or_create_ata(
+            program,
+            transaction_config,
+            lb_pair_state.token_y_mint,
+            wallet,
+        )
+        .await?,
+    ])
 }
 
 pub struct SwapQuoteAccounts {
@@ -166,7 +135,7 @@ pub async fn fetch_quote_required_accounts(
 ) -> Result<SwapQuoteAccounts> {
     let prerequisite_accounts = [
         lb_pair,
-        solana_sdk::sysvar::clock::ID,
+        solana_sdk_ids::sysvar::clock::ID,
         lb_pair_state.token_x_mint,
         lb_pair_state.token_y_mint,
     ];
@@ -236,4 +205,85 @@ pub async fn fetch_quote_required_accounts(
         bin_arrays,
         bin_array_keys,
     })
+}
+
+/// The transfers of token X and of token Y that a swap makes. `input` and
+/// `output` are the user's token account and the amount moved.
+pub fn swap_transfers(
+    lb_pair: Pubkey,
+    lb_pair_state: &LbPair,
+    swap_for_y: bool,
+    user: Pubkey,
+    input: (Pubkey, u64),
+    output: (Pubkey, u64),
+) -> (TransferHookContext, TransferHookContext) {
+    let (reserve_in, reserve_out) = if swap_for_y {
+        (lb_pair_state.reserve_x, lb_pair_state.reserve_y)
+    } else {
+        (lb_pair_state.reserve_y, lb_pair_state.reserve_x)
+    };
+    let transfer_in = TransferHookContext {
+        source: input.0,
+        destination: reserve_in,
+        authority: user,
+        amount: input.1,
+    };
+    let transfer_out = transfer_from_pool(lb_pair, reserve_out, output.0, output.1);
+
+    if swap_for_y {
+        (transfer_in, transfer_out)
+    } else {
+        (transfer_out, transfer_in)
+    }
+}
+
+pub fn format_position(position: &DynamicPosition) -> String {
+    let mut out = format!(
+        "LB Pair:          {}\n\
+         Owner:            {}\n\
+         Fee Owner:        {}\n\
+         Bin Range:        [{}, {}]\n\
+         Total X Amount:   {}\n\
+         Total Y Amount:   {}\n\
+         Fee X:            {}\n\
+         Fee Y:            {}\n\
+         Reward One:       {}\n\
+         Reward Two:       {}\n\
+         Claimed Fee X:    {}\n\
+         Claimed Fee Y:    {}\n\
+         Last Updated:     {}\n",
+        position.lb_pair,
+        position.owner,
+        position.fee_owner,
+        position.lower_bin_id,
+        position.upper_bin_id,
+        position.amount_x,
+        position.amount_y,
+        position.fee_x,
+        position.fee_y,
+        position.rewards[0],
+        position.rewards[1],
+        position.total_claimed_fee_x_amount,
+        position.total_claimed_fee_y_amount,
+        position.last_updated_at,
+    );
+
+    let active_bins: Vec<_> = position
+        .bins
+        .iter()
+        .filter(|b| b.liquidity_share > 0 || b.fee_x > 0 || b.fee_y > 0)
+        .collect();
+
+    if !active_bins.is_empty() {
+        let _ = writeln!(out, "Active Bins ({}):", active_bins.len());
+        for b in active_bins {
+            let _ = writeln!(
+                out,
+                "  Bin {:>7} | X: {:>20} Y: {:>20} | Fee X: {:>15} Fee Y: {:>15} | Reward: [{}, {}]",
+                b.bin_id, b.amount_x, b.amount_y, b.fee_x, b.fee_y, b.rewards[0], b.rewards[1],
+            );
+        }
+    }
+
+    out
 }

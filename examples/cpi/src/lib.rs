@@ -140,7 +140,16 @@ pub mod cpi_example {
         )
     }
 
-    /// Extends a position upwards.
+    /// Adds bins to one side of a position.
+    pub fn increase_position_length(
+        ctx: Context<IncreasePositionLength>,
+        length_to_add: u16,
+        side: u8,
+    ) -> Result<()> {
+        instructions::increase_position_length(ctx, length_to_add, side)
+    }
+
+    /// Extends a position upwards to at least the given bin.
     pub fn increase_position_length2(
         ctx: Context<IncreasePositionLength2>,
         minimum_upper_bin_id: i32,

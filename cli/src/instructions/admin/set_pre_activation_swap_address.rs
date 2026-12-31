@@ -2,14 +2,16 @@ use crate::*;
 
 #[derive(Debug, Parser)]
 pub struct SetPreactivationSwapAddressParam {
+    /// Address of the permissioned pool.
     pub lb_pair: Pubkey,
+    /// Wallet that can trade before activation.
     pub pre_activation_swap_address: Pubkey,
 }
 
 pub async fn execute_set_pre_activation_swap_address<C: Deref<Target = impl Signer> + Clone>(
     params: SetPreactivationSwapAddressParam,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let SetPreactivationSwapAddressParam {
         lb_pair,
@@ -37,7 +39,7 @@ pub async fn execute_set_pre_activation_swap_address<C: Deref<Target = impl Sign
 
     let signature = request_builder
         .instruction(set_pre_activation_swap_address_ix)
-        .send_with_spinner_and_config(transaction_config)
+        .send_transaction(transaction_config)
         .await;
 
     println!(

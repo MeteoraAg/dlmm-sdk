@@ -3,18 +3,19 @@ use anchor_lang::AccountDeserialize;
 use anchor_spl::token_interface::Mint;
 use rust_decimal::prelude::*;
 use rust_decimal::Decimal;
-use solana_client::{
-    rpc_config::{RpcAccountInfoConfig, RpcProgramAccountsConfig},
-    rpc_filter::{Memcmp, RpcFilterType},
+use solana_rpc_client_api::{
+    config::{RpcAccountInfoConfig, RpcProgramAccountsConfig},
+    filter::{Memcmp, RpcFilterType},
 };
 
 fn fee_rate_to_fee_pct(fee_rate: u128) -> Option<Decimal> {
-    let fee_rate = Decimal::from_u128(fee_rate)?.checked_div(Decimal::from(FEE_PRECISION))?;
+    let fee_rate = Decimal::from_u128(fee_rate)?.checked_div(Decimal::from(FEE_DENOMINATOR))?;
     fee_rate.checked_mul(Decimal::ONE_HUNDRED)
 }
 
 #[derive(Debug, Parser)]
 pub struct ShowPairParams {
+    /// Address of the pool.
     pub lb_pair: Pubkey,
 }
 
@@ -31,7 +32,7 @@ pub async fn execute_show_pair<C: Deref<Target = impl Signer> + Clone>(
         })
         .await?;
 
-    let lb_pair_filter = RpcFilterType::Memcmp(Memcmp::new_base58_encoded(16, &lb_pair.to_bytes()));
+    let lb_pair_filter = RpcFilterType::Memcmp(Memcmp::new_base58_encoded(24, &lb_pair.to_bytes()));
     let account_config = RpcAccountInfoConfig {
         encoding: Some(UiAccountEncoding::Base64),
         ..Default::default()
@@ -42,17 +43,16 @@ pub async fn execute_show_pair<C: Deref<Target = impl Signer> + Clone>(
         ..Default::default()
     };
 
-    let mut bin_arrays: Vec<(Pubkey, BinArray)> = rpc_client
-        .get_program_accounts_with_config(&dlmm::ID, config)
+    let mut bin_arrays: Vec<(Pubkey, BinArray)> = fetch_program_accounts(&rpc_client, config)
         .await?
         .into_iter()
-        .filter_map(|(key, account)| {
-            let bin_array = pod_read_unaligned_skip_disc(&account.data).ok()?;
+        .filter_map(|(key, data)| {
+            let bin_array = pod_read_unaligned_skip_disc(&data).ok()?;
             Some((key, bin_array))
         })
         .collect();
 
-    bin_arrays.sort_by(|a, b| a.1.index.cmp(&b.1.index));
+    bin_arrays.sort_by_key(|a| a.1.index);
 
     println!("{:#?}", lb_pair_state);
 
@@ -94,10 +94,10 @@ pub async fn execute_show_pair<C: Deref<Target = impl Signer> + Clone>(
     )
     .context("price_per_lamport_to_price_per_token overflow")?;
 
-    let base_fee_rate = fee_rate_to_fee_pct(lb_pair_state.get_total_fee()?)
-        .context("get_total_fee convert to percentage overflow")?;
+    let base_fee_rate = fee_rate_to_fee_pct(lb_pair_state.get_base_fee()?)
+        .context("get_base_fee convert to percentage overflow")?;
     let variable_fee_rate = fee_rate_to_fee_pct(lb_pair_state.get_variable_fee()?)
-        .context("get_total_fee convert to percentage overflow")?;
+        .context("get_variable_fee convert to percentage overflow")?;
     let current_fee_rate = fee_rate_to_fee_pct(lb_pair_state.get_total_fee()?)
         .context("get_total_fee convert to percentage overflow")?;
 

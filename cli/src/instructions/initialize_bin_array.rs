@@ -12,20 +12,20 @@ pub struct InitBinArrayParams {
 pub async fn execute_initialize_bin_array<C: Deref<Target = impl Signer> + Clone>(
     params: InitBinArrayParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
 ) -> Result<Pubkey> {
     let InitBinArrayParams {
         lb_pair,
         bin_array_index,
     } = params;
 
-    let (bin_array, _bump) = derive_bin_array_pda(lb_pair, bin_array_index);
+    let bin_array = derive_bin_array_pda(lb_pair, bin_array_index);
 
     let accounts = dlmm::client::accounts::InitializeBinArray {
         bin_array,
         funder: program.payer(),
         lb_pair,
-        system_program: solana_sdk::system_program::ID,
+        system_program: anchor_lang::system_program::ID,
     }
     .to_account_metas(None);
 
@@ -40,10 +40,13 @@ pub async fn execute_initialize_bin_array<C: Deref<Target = impl Signer> + Clone
         data,
     };
 
+    let compute_budget_ix = ComputeBudgetInstruction::set_compute_unit_limit(350_000);
+
     let request_builder = program.request();
     let signature = request_builder
+        .instruction(compute_budget_ix)
         .instruction(init_bin_array_ix)
-        .send_with_spinner_and_config(transaction_config)
+        .send_transaction(transaction_config)
         .await;
 
     println!("Initialize Bin Array {bin_array}. Signature: {signature:#?}");

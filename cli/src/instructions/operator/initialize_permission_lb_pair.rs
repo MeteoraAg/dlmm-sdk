@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::*;
 use anchor_lang::AccountDeserialize;
 use anchor_spl::token_interface::Mint;
-use commons::dlmm::types::{InitPermissionPairIx, Rounding};
+use instructions::*;
 
 #[derive(Debug, Parser)]
 pub struct InitPermissionLbPairParameters {
@@ -19,14 +19,17 @@ pub struct InitPermissionLbPairParameters {
     pub base_keypair_path: String,
     /// Base fee bps
     pub base_fee_bps: u16,
-    /// Activation type
+    /// Activation type: 0 slot, 1 timestamp.
     pub activation_type: u8,
+    /// Token that fees are collected in: 0 input token only, 1 token Y only.
+    #[clap(long, default_value_t = 0, value_parser = value_parser!(u8).range(0..=1))]
+    pub collect_fee_mode: u8,
 }
 
 pub async fn execute_initialize_permission_lb_pair<C: Deref<Target = impl Signer> + Clone>(
     params: InitPermissionLbPairParameters,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
 ) -> Result<Pubkey> {
     let InitPermissionLbPairParameters {
         bin_step,
@@ -36,6 +39,7 @@ pub async fn execute_initialize_permission_lb_pair<C: Deref<Target = impl Signer
         base_keypair_path,
         base_fee_bps,
         activation_type,
+        collect_fee_mode,
     } = params;
 
     let base_keypair =
@@ -63,21 +67,22 @@ pub async fn execute_initialize_permission_lb_pair<C: Deref<Target = impl Signer
     let computed_active_id = get_id_from_price(bin_step, &price_per_lamport, Rounding::Up)
         .context("get_id_from_price overflow")?;
 
-    let (lb_pair, _bump) =
+    let lb_pair =
         derive_permission_lb_pair_pda(base_keypair.pubkey(), token_mint_x, token_mint_y, bin_step);
 
     if program.rpc().get_account_data(&lb_pair).await.is_ok() {
+        println!("LB pair {lb_pair} already exists");
         return Ok(lb_pair);
     }
 
-    let (reserve_x, _bump) = derive_reserve_pda(token_mint_x, lb_pair);
-    let (reserve_y, _bump) = derive_reserve_pda(token_mint_y, lb_pair);
-    let (oracle, _bump) = derive_oracle_pda(lb_pair);
+    let reserve_x = derive_reserve_pda(token_mint_x, lb_pair);
+    let reserve_y = derive_reserve_pda(token_mint_y, lb_pair);
+    let oracle = derive_oracle_pda(lb_pair);
 
-    let (event_authority, _bump) = derive_event_authority_pda();
+    let event_authority = derive_event_authority_pda();
 
-    let (token_badge_x, _bump) = derive_token_badge_pda(token_mint_x);
-    let (token_badge_y, _bump) = derive_token_badge_pda(token_mint_y);
+    let token_badge_x = derive_token_badge_pda(token_mint_x);
+    let token_badge_y = derive_token_badge_pda(token_mint_y);
 
     let accounts = rpc_client
         .get_multiple_accounts(&[token_badge_x, token_badge_y])
@@ -93,12 +98,12 @@ pub async fn execute_initialize_permission_lb_pair<C: Deref<Target = impl Signer
         .map(|_| token_badge_y)
         .or(Some(dlmm::ID));
 
-    let (operator, _bump) = derive_operator_pda(program.payer());
+    let operator = derive_operator_pda(program.payer());
 
     let accounts = dlmm::client::accounts::InitializePermissionLbPair {
         base: base_keypair.pubkey(),
         lb_pair,
-        bin_array_bitmap_extension: Some(dlmm::ID),
+        bin_array_bitmap_extension: Some(new_pair_bitmap_extension(lb_pair, computed_active_id)?),
         token_mint_x,
         token_mint_y,
         reserve_x,
@@ -111,7 +116,7 @@ pub async fn execute_initialize_permission_lb_pair<C: Deref<Target = impl Signer
         token_badge_y,
         token_program_x: token_mint_base_account.owner,
         token_program_y: token_mint_quote_account.owner,
-        system_program: solana_sdk::system_program::ID,
+        system_program: anchor_lang::system_program::ID,
         event_authority,
         program: dlmm::ID,
     }
@@ -129,7 +134,7 @@ pub async fn execute_initialize_permission_lb_pair<C: Deref<Target = impl Signer
             activation_type,
             padding0: 0,
             concrete_function_type: 0,
-            collect_fee_mode: 0,
+            collect_fee_mode,
         },
     }
     .data();
@@ -144,7 +149,7 @@ pub async fn execute_initialize_permission_lb_pair<C: Deref<Target = impl Signer
     let signature = request_builder
         .instruction(init_pair_ix)
         .signer(base_keypair)
-        .send_with_spinner_and_config(transaction_config)
+        .send_transaction(transaction_config)
         .await;
 
     println!("Initialize Permission LB pair {lb_pair}. Signature: {signature:#?}");

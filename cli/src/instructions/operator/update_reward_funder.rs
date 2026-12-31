@@ -2,15 +2,18 @@ use crate::*;
 
 #[derive(Debug, Parser)]
 pub struct UpdateRewardFunderParams {
+    /// Address of the pool.
     pub lb_pair: Pubkey,
+    /// Index of the reward: 0 or 1.
     pub reward_index: u64,
+    /// New funder of the reward.
     pub funder: Pubkey,
 }
 
 pub async fn execute_update_reward_funder<C: Deref<Target = impl Signer> + Clone>(
     params: UpdateRewardFunderParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let UpdateRewardFunderParams {
         lb_pair,
@@ -18,9 +21,9 @@ pub async fn execute_update_reward_funder<C: Deref<Target = impl Signer> + Clone
         funder,
     } = params;
 
-    let (event_authority, _bump) = derive_event_authority_pda();
+    let event_authority = derive_event_authority_pda();
 
-    let (operator, _bump) = derive_operator_pda(program.payer());
+    let operator = derive_operator_pda(program.payer());
 
     let accounts = dlmm::client::accounts::UpdateRewardFunder {
         lb_pair,
@@ -46,10 +49,10 @@ pub async fn execute_update_reward_funder<C: Deref<Target = impl Signer> + Clone
     let request_builder = program.request();
     let signature = request_builder
         .instruction(ix)
-        .send_with_spinner_and_config(transaction_config)
+        .send_transaction(transaction_config)
         .await;
 
-    println!("Fund reward. Signature: {:#?}", signature);
+    println!("Update reward funder. Signature: {:#?}", signature);
 
     signature?;
 

@@ -10,8 +10,7 @@ pub struct ClaimFeeParams {
 pub async fn execute_claim_fee<C: Deref<Target = impl Signer> + Clone>(
     params: ClaimFeeParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
-    compute_unit_price: Option<Instruction>,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let ClaimFeeParams { position } = params;
 
@@ -28,51 +27,18 @@ pub async fn execute_claim_fee<C: Deref<Target = impl Signer> + Clone>(
         })
         .await?;
 
-    let (user_token_x, user_token_y) = if position_state.fee_owner.eq(&Pubkey::default()) {
-        let user_token_x = get_or_create_ata(
-            program,
-            transaction_config,
-            lb_pair_state.token_x_mint,
-            program.payer(),
-            compute_unit_price.clone(),
-        )
-        .await?;
-
-        let user_token_y = get_or_create_ata(
-            program,
-            transaction_config,
-            lb_pair_state.token_y_mint,
-            program.payer(),
-            compute_unit_price.clone(),
-        )
-        .await?;
-
-        (user_token_x, user_token_y)
+    let recipient = if position_state.fee_owner == Pubkey::default() {
+        position_state.owner
     } else {
-        let user_token_x = get_or_create_ata(
-            program,
-            transaction_config,
-            lb_pair_state.token_x_mint,
-            position_state.fee_owner,
-            compute_unit_price.clone(),
-        )
-        .await?;
-
-        let user_token_y = get_or_create_ata(
-            program,
-            transaction_config,
-            lb_pair_state.token_y_mint,
-            position_state.fee_owner,
-            compute_unit_price.clone(),
-        )
-        .await?;
-
-        (user_token_x, user_token_y)
+        position_state.fee_owner
     };
+
+    let [user_token_x, user_token_y] =
+        get_or_create_pair_atas(program, transaction_config, &lb_pair_state, recipient).await?;
 
     let [token_program_x, token_program_y] = lb_pair_state.get_token_programs()?;
 
-    let (event_authority, _bump) = derive_event_authority_pda();
+    let event_authority = derive_event_authority_pda();
 
     let main_accounts = dlmm::client::accounts::ClaimFee2 {
         lb_pair: position_state.lb_pair,
@@ -88,32 +54,44 @@ pub async fn execute_claim_fee<C: Deref<Target = impl Signer> + Clone>(
         user_token_y,
         event_authority,
         program: dlmm::ID,
-        memo_program: spl_memo::id(),
+        memo_program: anchor_spl::memo::ID,
     }
     .to_account_metas(None);
 
-    let mut remaining_accounts_info = RemainingAccountsInfo { slices: vec![] };
-    let mut token_2022_remaining_accounts = vec![];
-
-    if let Some((slices, transfer_hook_remaining_accounts)) =
-        get_potential_token_2022_related_ix_data_and_accounts(
-            &lb_pair_state,
-            program.rpc(),
-            ActionType::Liquidity,
-        )
-        .await?
-    {
-        remaining_accounts_info.slices = slices;
-        token_2022_remaining_accounts.extend(transfer_hook_remaining_accounts);
-    };
+    let (dynamic_position, _) =
+        fetch_dynamic_position(&rpc_client, position, &lb_pair_state).await?;
 
     for (min_bin_id, max_bin_id) in
         position_bin_range_chunks(position_state.lower_bin_id, position_state.upper_bin_id)
     {
+        let (amount_x, amount_y) = dynamic_position
+            .bins
+            .iter()
+            .filter(|bin| (min_bin_id..=max_bin_id).contains(&bin.bin_id))
+            .fold((0, 0), |(x, y), bin| (x + bin.fee_x, y + bin.fee_y));
+
+        let (remaining_accounts_info, token_2022_remaining_accounts) = fetch_pair_transfer_hooks(
+            &rpc_client,
+            &lb_pair_state,
+            transfer_from_pool(
+                position_state.lb_pair,
+                lb_pair_state.reserve_x,
+                user_token_x,
+                amount_x,
+            ),
+            transfer_from_pool(
+                position_state.lb_pair,
+                lb_pair_state.reserve_y,
+                user_token_y,
+                amount_y,
+            ),
+        )
+        .await?;
+
         let data = dlmm::client::args::ClaimFee2 {
             min_bin_id,
             max_bin_id,
-            remaining_accounts_info: remaining_accounts_info.clone(),
+            remaining_accounts_info,
         }
         .data();
 
@@ -122,7 +100,7 @@ pub async fn execute_claim_fee<C: Deref<Target = impl Signer> + Clone>(
 
         let accounts = [
             main_accounts.to_vec(),
-            token_2022_remaining_accounts.clone(),
+            token_2022_remaining_accounts,
             bin_arrays_account_meta,
         ]
         .concat();
@@ -133,15 +111,10 @@ pub async fn execute_claim_fee<C: Deref<Target = impl Signer> + Clone>(
             data,
         };
 
-        let mut request_builder = program.request();
-
-        if let Some(compute_unit_price_ix) = compute_unit_price.clone() {
-            request_builder = request_builder.instruction(compute_unit_price_ix);
-        }
-
+        let request_builder = program.request();
         let signature = request_builder
             .instruction(claim_fee_ix)
-            .send_with_spinner_and_config(transaction_config)
+            .send_transaction(transaction_config)
             .await;
 
         println!("Claim fee. Signature: {:#?}", signature);

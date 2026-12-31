@@ -2,23 +2,23 @@ use crate::*;
 
 #[derive(Debug, Parser)]
 pub struct SetPairStatusParams {
-    /// Address of the pair
+    /// Address of the pool.
     pub lb_pair: Pubkey,
-    /// Pair status. 0 is enabled, 1 is disabled
+    /// Status of the pool: 0 is enabled, 1 is disabled.
     pub pair_status: u8,
 }
 
 pub async fn execute_set_pair_status<C: Deref<Target = impl Signer> + Clone>(
     params: SetPairStatusParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let SetPairStatusParams {
         lb_pair,
         pair_status,
     } = params;
 
-    let (operator, _bump) = derive_operator_pda(program.payer());
+    let operator = derive_operator_pda(program.payer());
 
     let accounts = dlmm::client::accounts::SetPairStatus {
         lb_pair,
@@ -41,7 +41,7 @@ pub async fn execute_set_pair_status<C: Deref<Target = impl Signer> + Clone>(
     let request_builder = program.request();
     let signature = request_builder
         .instruction(instruction)
-        .send_with_spinner_and_config(transaction_config)
+        .send_transaction(transaction_config)
         .await;
 
     println!("Set pair status. Signature: {:#?}", signature);

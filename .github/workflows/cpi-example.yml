@@ -6,17 +6,16 @@ on:
     paths:
       - ".github/workflows/cpi-example.yml"
       - "examples/cpi/**"
-      - "idls/dlmm.json"
-      - "artifacts/lb_clmm.so"
-      - "artifacts/transfer_hook_counter.so"
+      - "src/idl/dlmm.json"
+      - "tests/fixtures/lb_clmm.so"
+      - "tests/fixtures/transfer_hook_counter.so"
   pull_request:
-    branches: [main]
     paths:
       - ".github/workflows/cpi-example.yml"
       - "examples/cpi/**"
-      - "idls/dlmm.json"
-      - "artifacts/lb_clmm.so"
-      - "artifacts/transfer_hook_counter.so"
+      - "src/idl/dlmm.json"
+      - "tests/fixtures/lb_clmm.so"
+      - "tests/fixtures/transfer_hook_counter.so"
 
 permissions:
   contents: read

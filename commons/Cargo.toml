@@ -1,35 +1,40 @@
 [package]
-name = "commons"
-version = "0.3.5"
+name = "dlmm-commons"
+version = "0.4.0"
 edition = "2021"
+description = "Off-chain commons library for integrating the DLMM program"
+repository = "https://github.com/MeteoraAg/dlmm-sdk"
 publish = false
-description = "Common libraries for DLMM"
-authors = ["tian <tian@racoons.dev>"]
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = [
+    'cfg(target_os, values("solana"))',
+    'cfg(feature, values("idl-build", "anchor-debug"))',
+] }
+
+# Anchor builds against the Solana 3 or the Solana 4 crates, and does not
+# compile with both.
 [features]
-
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+default = ["solana-v3"]
+solana-v3 = ["anchor-lang/solana-v3", "anchor-spl/solana-v3"]
+solana-v4 = ["anchor-lang/solana-v4", "anchor-spl/solana-v4"]
 
 [dependencies]
 anchor-lang = { workspace = true }
-anchor-client = { workspace = true, features = ["async"] }
-anchor-spl = { workspace = true }
-anyhow = { workspace = true }
-tokio = { workspace = true, features = ["full", "parking_lot"] }
-bincode = { workspace = true }
-solana-sdk = { workspace = true }
+anchor-spl = { workspace = true, features = ["token"] }
+bytemuck = { workspace = true }
+num_enum = { workspace = true }
 ruint = { workspace = true }
-num-traits = { workspace = true }
-num-integer = { workspace = true }
-bytemuck = { workspace = true, features = ["derive", "min_const_generics"] }
-async-trait = { workspace = true }
 spl-transfer-hook-interface = { workspace = true }
 
 [dev-dependencies]
-spl-associated-token-account = { workspace = true }
-solana-program-test = "2.1.0"
-assert_matches = "1.5.0"
-solana-program = "2.1.0"
-spl-memo = { workspace = true, features = ["no-entrypoint"] }
-litesvm = "0.6.0"
-serde_json = { workspace = true }
+anchor-spl = { workspace = true, features = ["associated_token", "memo"] }
+base64 = "0.22"
+litesvm = "0.18.2"
+litesvm-token = "0.18.2"
+solana-compute-budget-interface = { version = "3", features = ["borsh"] }
+serde_json = "1"
+solana-keypair = "3.1.2"
+solana-signer = "3.0.1"
+solana-transaction = { version = "4.1.5", features = ["verify"] }
+spl-tlv-account-resolution = "0.11.1"

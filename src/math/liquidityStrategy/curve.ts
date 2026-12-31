@@ -1,0 +1,277 @@
+import { SCALE_OFFSET } from "../../constants";
+import {
+  getAmountInBinsAskSide,
+  getAmountInBinsBidSide,
+  toAmountIntoBins,
+} from "../../helpers/rebalancePosition";
+import { getQPriceFromId } from "../price";
+import { sumAmountX, sumAmountY } from "./sum";
+import { BidAskParameters, LiquidityStrategyParameterBuilder } from "./index";
+
+function findBaseY0(amountY: bigint, minDeltaId: number, maxDeltaId: number) {
+  // min_delta_id = -m1, max_delta_id = -m2
+  //
+  // active_id - m2 = y0 + delta_y * m2
+  // active_id - (m2 + 1) = y0 + delta_y * (m2 + 1)
+  // ...
+  // active_id - m1 = y0 + delta_y * m1
+  //
+  // set delta_y = -y0 / (m1 + 1) so the last bid bin is not zero
+  // sum(amounts) = -delta_y * (1 + 2 + ... + n) = -delta_y * n * (n + 1) / 2, n = m1 - m2 + 1
+  // y0 = sum(amounts) * (m1 + 1) / (n * (n + 1) / 2)
+  // n = 1: y0 = sum(amounts), delta_y = 0
+  if (minDeltaId > maxDeltaId || amountY <= 0n) {
+    return 0n;
+  }
+
+  if (minDeltaId === maxDeltaId) {
+    return amountY;
+  }
+
+  const binCount = maxDeltaId - minDeltaId + 1;
+  return (
+    (amountY * BigInt(-minDeltaId + 1)) /
+    BigInt((binCount * (binCount + 1)) / 2)
+  );
+}
+
+function findY0AndDeltaY(
+  amountY: bigint,
+  minDeltaId: number,
+  maxDeltaId: number,
+  activeId: number,
+): BidAskParameters {
+  if (minDeltaId > maxDeltaId || amountY === 0n) {
+    return {
+      base: 0n,
+      delta: 0n,
+    };
+  }
+
+  let baseY0 = findBaseY0(amountY, minDeltaId, maxDeltaId);
+
+  while (true) {
+    const deltaY =
+      minDeltaId === maxDeltaId ? 0n : -baseY0 / BigInt(-minDeltaId + 1);
+
+    const amountInBins = getAmountInBinsBidSide(
+      activeId,
+      minDeltaId,
+      maxDeltaId,
+      deltaY,
+      baseY0,
+    );
+
+    const totalAmountY = sumAmountY(amountInBins);
+
+    if (totalAmountY > amountY) {
+      baseY0 = baseY0 - 1n;
+    } else {
+      return {
+        base: baseY0,
+        delta: deltaY,
+      };
+    }
+  }
+}
+
+function findBaseX0(
+  amountX: bigint,
+  minDeltaId: number,
+  maxDeltaId: number,
+  binStep: number,
+  activeId: number,
+) {
+  if (minDeltaId > maxDeltaId || amountX <= 0n) {
+    return 0n;
+  }
+
+  // min_delta_id = m1, max_delta_id = m2
+  // pm = (1+b)^-(active_id + m)
+  //
+  // active_id + m1 = (x0 + m1 * delta_x) * p(m1)
+  // active_id + m1 + 1 = (x0 + (m1 + 1) * delta_x) * p(m1+1)
+  // ...
+  // active_id + m2 =  (x0 + m2 * delta_x) * p(m2)
+  //
+  // sum(amounts) = x0 * (p(m1)+..+p(m2)) + delta_x * (m1 * p(m1) + ... + m2 * p(m2))
+  // set delta_x = -x0 / m2
+
+  // sum(amounts) = x0 * (p(m1)+..+p(m2)) - x0 * (m1 * p(m1) + ... + m2 * p(m2)) / m2
+  // A = (p(m1)+..+p(m2)) - (m1 * p(m1) + ... + m2 * p(m2)) / m2
+  // B = (p(m1)+..+p(m2))
+  // C = (m1 * p(m1) + ... + m2 * p(m2)) / m2
+  // x0 = sum(amounts) / (B-C)
+
+  let b = 0n;
+  let c = 0n;
+  const m1 = minDeltaId;
+  const m2 = maxDeltaId;
+
+  for (let m = m1; m <= m2; m++) {
+    const binId = activeId + m;
+
+    const pm = getQPriceFromId(-binId, binStep);
+    b = b + pm;
+
+    if (m2 !== 0 && m1 !== m2) {
+      c = c + (BigInt(m) * pm) / BigInt(m2);
+    }
+  }
+
+  return (amountX << BigInt(SCALE_OFFSET)) / (b - c);
+}
+
+function findX0AndDeltaX(
+  amountX: bigint,
+  minDeltaId: number,
+  maxDeltaId: number,
+  binStep: number,
+  activeId: number,
+) {
+  if (minDeltaId > maxDeltaId || amountX <= 0n) {
+    return {
+      base: 0n,
+      delta: 0n,
+    };
+  }
+
+  let baseX0 = findBaseX0(amountX, minDeltaId, maxDeltaId, binStep, activeId);
+  while (true) {
+    const deltaX =
+      maxDeltaId === 0 || minDeltaId === maxDeltaId
+        ? 0n
+        : -baseX0 / BigInt(maxDeltaId);
+    // A remainder in the last bin can be too little liquidity for the program
+    const x0 = deltaX === 0n ? baseX0 : -deltaX * BigInt(maxDeltaId);
+
+    const amountInBins = getAmountInBinsAskSide(
+      activeId,
+      binStep,
+      minDeltaId,
+      maxDeltaId,
+      deltaX,
+      x0,
+    );
+
+    const totalAmountX = sumAmountX(amountInBins);
+
+    if (totalAmountX > amountX) {
+      baseX0 = x0 - 1n;
+    } else {
+      return {
+        base: x0,
+        delta: deltaX,
+      };
+    }
+  }
+}
+
+export class CurveStrategyParameterBuilder implements LiquidityStrategyParameterBuilder {
+  findXParameters(
+    amountX: bigint,
+    minDeltaId: number,
+    maxDeltaId: number,
+    binStep: number,
+    activeId: number,
+  ): BidAskParameters {
+    return findX0AndDeltaX(amountX, minDeltaId, maxDeltaId, binStep, activeId);
+  }
+
+  findYParameters(
+    amountY: bigint,
+    minDeltaId: number,
+    maxDeltaId: number,
+    activeId: number,
+  ): BidAskParameters {
+    return findY0AndDeltaY(amountY, minDeltaId, maxDeltaId, activeId);
+  }
+
+  suggestBalancedXParametersFromY(
+    activeId: number,
+    binStep: number,
+    favorXInActiveBin: boolean,
+    minDeltaId: number,
+    maxDeltaId: number,
+    amountY: bigint,
+  ): BidAskParameters & { amountX: bigint } {
+    // p(m) = (1+b)^-(active_id + m)
+    // Ask bins are m = s..M, n = M - s + 1, s = max(min_delta_id, favor_x ? 0 : 1)
+    // Quote value of bin m = x0 + m * delta_x
+    //
+    // delta_x = -x0 / M so the last ask bin is zero
+    // Total quote = x0 * n * (M - s) / (2 * M) = -delta_x * n * (M - s) / 2
+    // delta_x = -(total_amount_y * 2) / (n * (M - s)), x0 = -delta_x * M
+    // n = 1: x0 = total_amount_y, delta_x = 0
+
+    const askStartDeltaId = Math.max(minDeltaId, favorXInActiveBin ? 0 : 1);
+    const askBinCount = maxDeltaId - askStartDeltaId + 1;
+
+    if (askBinCount <= 0) {
+      return { base: 0n, delta: 0n, amountX: 0n };
+    }
+
+    const deltaX =
+      askBinCount === 1
+        ? 0n
+        : -(amountY * 2n) /
+          (BigInt(askBinCount) * BigInt(maxDeltaId - askStartDeltaId));
+    const x0 = askBinCount === 1 ? amountY : -deltaX * BigInt(maxDeltaId);
+
+    const totalAmountX = sumAmountX(
+      toAmountIntoBins(
+        activeId,
+        minDeltaId,
+        maxDeltaId,
+        deltaX,
+        0n,
+        x0,
+        0n,
+        binStep,
+        favorXInActiveBin,
+      ),
+    );
+
+    return {
+      base: x0,
+      delta: deltaX,
+      amountX: totalAmountX,
+    };
+  }
+
+  suggestBalancedYParametersFromX(
+    activeId: number,
+    binStep: number,
+    favorXInActiveBin: boolean,
+    minDeltaId: number,
+    maxDeltaId: number,
+    amountXInQuoteValue: bigint,
+  ): BidAskParameters & { amountY: bigint } {
+    const { base: y0, delta: deltaY } = findY0AndDeltaY(
+      amountXInQuoteValue,
+      minDeltaId,
+      maxDeltaId,
+      activeId,
+    );
+
+    const amountY = sumAmountY(
+      toAmountIntoBins(
+        activeId,
+        minDeltaId,
+        maxDeltaId,
+        0n,
+        deltaY,
+        0n,
+        y0,
+        binStep,
+        favorXInActiveBin,
+      ),
+    );
+
+    return {
+      base: y0,
+      delta: deltaY,
+      amountY,
+    };
+  }
+}

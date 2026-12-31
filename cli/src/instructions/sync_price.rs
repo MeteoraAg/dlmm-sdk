@@ -3,21 +3,22 @@ use anchor_spl::token_interface::Mint;
 
 #[derive(Debug, Parser)]
 pub struct SyncPriceParams {
+    /// Address of the pool.
     pub lb_pair: Pubkey,
+    /// New price, in token Y per token X.
     pub price: f64,
 }
 
 pub async fn execute_sync_price<C: Deref<Target = impl Signer> + Clone>(
     params: SyncPriceParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
-    compute_unit_price: Option<Instruction>,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let SyncPriceParams { lb_pair, price } = params;
 
     let rpc_client = program.rpc();
 
-    let (bin_array_bitmap_extension, _bump) = derive_bin_array_bitmap_extension(lb_pair);
+    let bin_array_bitmap_extension = derive_bin_array_bitmap_extension(lb_pair);
 
     let lb_pair_state: LbPair = rpc_client
         .get_account_and_deserialize(&lb_pair, |account| {
@@ -25,17 +26,21 @@ pub async fn execute_sync_price<C: Deref<Target = impl Signer> + Clone>(
         })
         .await?;
 
+    let operator = derive_operator_pda(program.payer());
+
     let mut accounts = rpc_client
         .get_multiple_accounts(&[
             lb_pair_state.token_x_mint,
             lb_pair_state.token_y_mint,
             bin_array_bitmap_extension,
+            operator,
         ])
         .await?;
 
     let token_mint_base_account = accounts[0].take().context("token_mint_base not found")?;
     let token_mint_quote_account = accounts[1].take().context("token_mint_quote not found")?;
     let bin_array_bitmap_extension_account = accounts[2].take();
+    let operator_account = accounts[3].take();
 
     let token_mint_base = Mint::try_deserialize(&mut token_mint_base_account.data.as_ref())?;
     let token_mint_quote = Mint::try_deserialize(&mut token_mint_quote_account.data.as_ref())?;
@@ -56,8 +61,8 @@ pub async fn execute_sync_price<C: Deref<Target = impl Signer> + Clone>(
     let from_bin_array_idx = BinArray::bin_id_to_bin_array_index(lb_pair_state.active_id)?;
     let to_bin_array_idx = BinArray::bin_id_to_bin_array_index(computed_active_id)?;
 
-    let (from_bin_array, _bump) = derive_bin_array_pda(lb_pair, from_bin_array_idx.into());
-    let (to_bin_array, _bump) = derive_bin_array_pda(lb_pair, to_bin_array_idx.into());
+    let from_bin_array = derive_bin_array_pda(lb_pair, from_bin_array_idx.into());
+    let to_bin_array = derive_bin_array_pda(lb_pair, to_bin_array_idx.into());
 
     accounts = rpc_client
         .get_multiple_accounts(&[from_bin_array, to_bin_array])
@@ -66,9 +71,9 @@ pub async fn execute_sync_price<C: Deref<Target = impl Signer> + Clone>(
     let from_bin_array_account = accounts[0].take();
     let to_bin_array_account = accounts[1].take();
 
-    let (event_authority, _bump) = derive_event_authority_pda();
+    let event_authority = derive_event_authority_pda();
 
-    let accounts = dlmm::client::accounts::GoToABin {
+    let mut accounts = dlmm::client::accounts::GoToABin {
         lb_pair,
         bin_array_bitmap_extension: bin_array_bitmap_extension_account
             .map(|_| bin_array_bitmap_extension)
@@ -84,27 +89,25 @@ pub async fn execute_sync_price<C: Deref<Target = impl Signer> + Clone>(
     }
     .to_account_metas(None);
 
+    // An operator with the permission can also move a pool that is disabled or not yet active.
+    if let Some(account) = operator_account {
+        let operator_state: Operator = pod_read_unaligned_skip_disc(&account.data)?;
+        if operator_state.permission & OperatorPermission::GoToABin.mask() != 0 {
+            accounts.push(AccountMeta::new_readonly(operator, false));
+            accounts.push(AccountMeta::new_readonly(program.payer(), true));
+        }
+    }
+
     let ix = Instruction {
         program_id: dlmm::ID,
         accounts,
         data: ix_data,
     };
 
-    let mut ixs = vec![];
-
-    if let Some(compute_unit_price_ix) = compute_unit_price {
-        ixs.push(compute_unit_price_ix);
-    }
-
-    ixs.push(ix);
-
-    let builder = program.request();
-    let builder = ixs
-        .into_iter()
-        .fold(builder, |builder, ix| builder.instruction(ix));
-
-    let signature = builder
-        .send_with_spinner_and_config(transaction_config)
+    let signature = program
+        .request()
+        .instruction(ix)
+        .send_transaction(transaction_config)
         .await;
     println!("{:#?}", signature);
 

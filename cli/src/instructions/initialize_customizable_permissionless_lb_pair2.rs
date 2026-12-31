@@ -35,6 +35,9 @@ pub struct InitCustomizablePermissionlessLbPair2Param {
     /// Pool activation point. None = Now
     #[clap(long)]
     pub activation_point: Option<u64>,
+    /// Token that fees are collected in: 0 input token only, 1 token Y only.
+    #[clap(long, default_value_t = 0, value_parser = value_parser!(u8).range(0..=1))]
+    pub collect_fee_mode: u8,
 }
 
 pub async fn execute_initialize_customizable_permissionless_lb_pair2<
@@ -42,8 +45,7 @@ pub async fn execute_initialize_customizable_permissionless_lb_pair2<
 >(
     params: InitCustomizablePermissionlessLbPair2Param,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
-    compute_unit_price: Option<Instruction>,
+    transaction_config: TransactionConfig,
 ) -> Result<Pubkey> {
     let InitCustomizablePermissionlessLbPair2Param {
         bin_step,
@@ -56,6 +58,7 @@ pub async fn execute_initialize_customizable_permissionless_lb_pair2<
         has_alpha_vault,
         selective_rounding,
         creator_pool_on_off_control,
+        collect_fee_mode,
     } = params;
 
     let rpc_client = program.rpc();
@@ -85,38 +88,27 @@ pub async fn execute_initialize_customizable_permissionless_lb_pair2<
             .context("get_id_from_price overflow"),
     }?;
 
-    let (lb_pair, _bump) = derive_customizable_permissionless_lb_pair(token_mint_x, token_mint_y);
+    let lb_pair = derive_customizable_permissionless_lb_pair(token_mint_x, token_mint_y);
 
     if program.rpc().get_account_data(&lb_pair).await.is_ok() {
+        println!("LB pair {lb_pair} already exists");
         return Ok(lb_pair);
     }
 
-    let (reserve_x, _bump) = derive_reserve_pda(token_mint_x, lb_pair);
-    let (reserve_y, _bump) = derive_reserve_pda(token_mint_y, lb_pair);
-    let (oracle, _bump) = derive_oracle_pda(lb_pair);
+    let reserve_x = derive_reserve_pda(token_mint_x, lb_pair);
+    let reserve_y = derive_reserve_pda(token_mint_y, lb_pair);
+    let oracle = derive_oracle_pda(lb_pair);
 
-    let (event_authority, _bump) = derive_event_authority_pda();
+    let event_authority = derive_event_authority_pda();
 
-    let user_token_x = get_or_create_ata(
-        program,
-        transaction_config,
-        token_mint_x,
-        program.payer(),
-        compute_unit_price.clone(),
-    )
-    .await?;
+    let user_token_x =
+        get_or_create_ata(program, transaction_config, token_mint_x, program.payer()).await?;
 
-    let user_token_y = get_or_create_ata(
-        program,
-        transaction_config,
-        token_mint_y,
-        program.payer(),
-        compute_unit_price.clone(),
-    )
-    .await?;
+    let user_token_y =
+        get_or_create_ata(program, transaction_config, token_mint_y, program.payer()).await?;
 
-    let token_badge_x = derive_token_badge_pda(token_mint_x).0;
-    let token_badge_y = derive_token_badge_pda(token_mint_y).0;
+    let token_badge_x = derive_token_badge_pda(token_mint_x);
+    let token_badge_y = derive_token_badge_pda(token_mint_y);
 
     accounts = rpc_client
         .get_multiple_accounts(&[token_badge_x, token_badge_y])
@@ -135,14 +127,14 @@ pub async fn execute_initialize_customizable_permissionless_lb_pair2<
 
     let accounts = dlmm::client::accounts::InitializeCustomizablePermissionlessLbPair2 {
         lb_pair,
-        bin_array_bitmap_extension: Some(dlmm::ID),
+        bin_array_bitmap_extension: Some(new_pair_bitmap_extension(lb_pair, computed_active_id)?),
         reserve_x,
         reserve_y,
         token_mint_x,
         token_mint_y,
         oracle,
         funder: program.payer(),
-        system_program: solana_sdk::system_program::ID,
+        system_program: anchor_lang::system_program::ID,
         token_program_x: token_mint_base_account.owner,
         token_program_y: token_mint_quote_account.owner,
         token_badge_x,
@@ -168,7 +160,7 @@ pub async fn execute_initialize_customizable_permissionless_lb_pair2<
             creator_pool_on_off_control,
             base_fee_power_factor,
             concrete_function_type: 0,
-            collect_fee_mode: 0,
+            collect_fee_mode,
             padding: [0u8; 60],
         },
     }
@@ -180,11 +172,14 @@ pub async fn execute_initialize_customizable_permissionless_lb_pair2<
         data,
     };
 
-    let request_builder = program.request();
-    let signature = request_builder
-        .instruction(init_pair_ix)
-        .send_with_spinner_and_config(transaction_config)
-        .await;
+    let mut instructions = wrap_sol_proof(program.payer(), token_mint_x, user_token_x)?;
+    instructions.extend(wrap_sol_proof(program.payer(), token_mint_y, user_token_y)?);
+    instructions.push(init_pair_ix);
+
+    let request_builder = instructions
+        .into_iter()
+        .fold(program.request(), |builder, ix| builder.instruction(ix));
+    let signature = request_builder.send_transaction(transaction_config).await;
 
     println!("Initialize Customizable LB pair {lb_pair}. Signature: {signature:#?}");
 

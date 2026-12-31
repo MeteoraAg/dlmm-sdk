@@ -2,14 +2,16 @@ use crate::*;
 
 #[derive(Debug, Parser)]
 pub struct UpdateBaseFeeParams {
+    /// Address of the pool.
     pub lb_pair: Pubkey,
+    /// Base fee in bps.
     pub base_fee_bps: u16,
 }
 
 pub async fn execute_update_base_fee<C: Deref<Target = impl Signer> + Clone>(
     params: UpdateBaseFeeParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let UpdateBaseFeeParams {
         lb_pair,
@@ -34,9 +36,9 @@ pub async fn execute_update_base_fee<C: Deref<Target = impl Signer> + Clone>(
     }
     .data();
 
-    let event_authority = derive_event_authority_pda().0;
+    let event_authority = derive_event_authority_pda();
 
-    let (operator, _bump) = derive_operator_pda(program.payer());
+    let operator = derive_operator_pda(program.payer());
 
     let accounts = dlmm::client::accounts::UpdateBaseFeeParameters {
         lb_pair,
@@ -56,7 +58,7 @@ pub async fn execute_update_base_fee<C: Deref<Target = impl Signer> + Clone>(
     let request_builder = program.request();
     let signature = request_builder
         .instruction(ix)
-        .send_with_spinner_and_config(transaction_config)
+        .send_transaction(transaction_config)
         .await;
 
     println!("Update base fee. Signature: {:#?}", signature);

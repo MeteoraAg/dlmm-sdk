@@ -11,13 +11,124 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The TypeScript package is at the root of the repository, in `src` and `tests`. `ts-client` is gone. The published package is the same.
+- The IDL is in `src/idl/dlmm.json`, with a copy for the Rust crate in `commons/idls`. `idls` is gone.
+- The program binaries and accounts the tests load are in `tests/fixtures`. `artifacts` and `keys` are gone.
+
 ### Deprecated
 
 ### Removed
 
+- `python-client`, and the HTTP server in `ts-client` that it needs. It was never published to PyPI.
+- The `market_making` example. It could not send a transaction.
+- The scripts in `command_list` and the TypeScript examples in `ts-client/src/examples`. The commands are in the CLI's `--help`, and the TypeScript examples in the [docs](https://docs.meteora.ag/developer-guides/dlmm/typescript-sdk/examples).
+
 ### Fixed
 
 ### Security
+
+## @meteora-ag/dlmm [2.1.0] - [PR #347](https://github.com/MeteoraAg/dlmm-sdk/pull/347)
+
+### Added
+
+- `RebalancePosition` has `initialUpperBinId`, the highest bin of the position before the rebalance.
+
+### Changed
+
+- `swapQuote` throws a `DlmmSdkError` named `SWAP_QUOTE_ZERO_OUTPUT` when the output is 0 after the transfer fee. The program rejects that swap, but the quote was returned before.
+- The quotes and cost breakdowns read the rent from the cluster: `quoteCreatePosition`, `quoteExtendPosition`, `quoteCreateLimitOrder`, `seedLiquidity`, `seedLiquiditySingleBin` and the simulated rebalances. They used fixed amounts before, about twice the current rent.
+- `BIN_ARRAY_FEE`, `POSITION_FEE`, `TOKEN_ACCOUNT_FEE`, `POOL_FEE`, `BIN_ARRAY_BITMAP_FEE` and their `_BN` versions have the current rent.
+- `BIN_ARRAY_DEFAULT_VERSION` is 2, the version of the bin arrays that the program creates. It was 3 before.
+- The `status` of a limit order bin is the program's. A filled order stays `PartialFilled` until a later order in its bin is processed, and was `Fulfilled` before. To find filled orders, check that `unfilledAmountX` and `unfilledAmountY` are `"0"`.
+- `createLbPair` and `createLbPair2` throw "Pool already exists" only when the pool exists at the address the program gives it. They also threw for a pool with the same parameters at another address before.
+- `findOptimumDecompressMultiplier` returns the smallest multiplier with which every amount fits the program's u32, and ignores the token decimals.
+
+### Deprecated
+
+- `BIN_ARRAY_FEE`, `POSITION_FEE`, `TOKEN_ACCOUNT_FEE`, `POOL_FEE`, `BIN_ARRAY_BITMAP_FEE` and their `_BN` versions. Read the rent with `getMinimumBalanceForRentExemption`.
+
+### Fixed
+
+- `swapQuote` measures the price impact correctly when the pair takes its fee from the output token.
+- `swapQuote` and `swapQuoteExactOut` skip a wide gap without liquidity in one step. They went through every bin of it before.
+- `addLiquidityByStrategyChunkable` still fits when the active bin moves within the `slippage` and the deposit makes the position wider. The transaction failed before.
+- `addLiquidityByStrategyChunkable` can fill a wide gap below a position. It grows the position in transactions of its own first when the deposit would run out of compute.
+- `rebalancePosition` grows a position downward when it is too close to the highest bin of the pair to grow upward. The transaction failed before.
+- `placeLimitOrder`, `rebalancePosition` and `addLiquidityByStrategyChunkable` leave out a bitmap extension that does not exist and that only the slippage reaches. The transaction failed before.
+- `addLiquidityByWeight2` creates every missing bin array when `binPerChunk` is above 70, and rejects a gap in the distribution after bin 0.
+- `closePosition` and `closePositionIfEmpty` return the rent to the owner of the position, so an operator can close it. The transaction failed before.
+- `quoteCreatePosition` counts only the bin arrays of the range, and the bitmap extension only when it does not exist.
+- `rentalCostLamports` of a simulated rebalance counts the lamports that the position already holds.
+- The Curve strategy leaves nothing in the last bin of the X side. One unit there could be too little liquidity for the program, which failed the deposit. The amounts of the other bins change slightly.
+- The BidAsk strategy can deposit into a single bin at any amount.
+- `seedLiquidity` follows the curve in every bin. A small seed left up to a third of its amount in the last bin before.
+- `toWeightDistribution` keeps its precision at very low prices.
+- `increaseOracleLength` can add more than 320 observations. It splits them over several instructions.
+- `createCustomizablePermissionlessLbPair` accepts a fee that needs a base fee power factor. It threw before.
+- `getPairPubkeyIfExists` no longer returns a limit order pair when `ConcreteFunctionType.LiquidityMining` is asked for.
+- `getEmissionRate` returns `undefined` for a reward from its end time on, not one second later.
+- `ADMIN.devnet` is the admin of the deployed program.
+
+## dlmm-commons [0.4.0] - [PR #347](https://github.com/MeteoraAg/dlmm-sdk/pull/347)
+
+### Changed
+
+- **Breaking:** the crate is named `dlmm-commons`. It was `commons` before.
+- **Breaking:** it is on Anchor 1.2.1 and Rust 1.97.1. The features `solana-v3` (default) and `solana-v4` select the Solana crates.
+- **Breaking:** `quote_exact_in` and `quote_exact_out` take a params struct and the raw data of the mints. The errors are the program's, and the PDA helpers return the address alone.
+
+### Removed
+
+- **Breaking:** the RPC client extension and the account filters. The crate has no RPC client.
+
+### Fixed
+
+- The quotes honor the pre-activation swap address and count the host fee.
+- `DynamicPosition` gives the rewards of the active bin that the program pays.
+- A position that spans more than two bin arrays gets all of them.
+- The transfer hook accounts are resolved with the source, destination, authority and amount of the transfer.
+- `MAX_RESIZE_LENGTH` is 91, and the bin id range depends on the bin step.
+
+## cli [0.6.0] - [PR #347](https://github.com/MeteoraAg/dlmm-sdk/pull/347)
+
+### Added
+
+- `create-operator-account`, `show-operator-account`, `update-dynamic-fee-parameters`, `initialize-bin-array-bitmap-extension` and `withdraw-ineligible-reward`.
+- `--slippage-bps` for `swap-exact-in` and `swap-exact-out`. The default is the 1% they used before.
+- `--collect-fee-mode` for `initialize-preset-parameter`, `initialize-permission-pair` and both customizable pair commands.
+
+### Changed
+
+- It uses `dlmm-commons` 0.4.0 and Anchor 1.2.1.
+- `--priority-fee` applies to every transaction. Most commands ignored it before.
+- The commands that the program admin signs print the unsigned transaction message when the wallet is not the admin.
+- `sync-price` can move a disabled or not yet active pair when the wallet has the operator permission.
+- The commands that create a pair print the address of a pair that already exists.
+- `seed-liquidity-by-operator` exits with an error after its last retry. It exited with 0 before.
+
+### Removed
+
+- `create-claim-protocol-fee-operator`. The program rejects it. Use `create-operator-account`.
+
+### Fixed
+
+- `set-pair-status-permissionless --enable` enables the pair. It disabled it before.
+- `remove-liquidity-by-price-range` sends its transactions. It only printed the positions before.
+- `initialize-bin-array-with-price-range` and `initialize-position-with-price-range` use the token decimals.
+- A price that is exactly on a bin gives that bin, not the next one.
+- `list-all-bin-step` and `show-pair` show the base fee that the program charges, and `show-pair` lists the bins.
+- `claim-fee`, `claim-reward`, `remove-liquidity` and `close-position` work for an operator of the position. The tokens and the rent go to its owner.
+- The pair commands create the bitmap extension when the first bin needs it.
+- The seed commands work on a pair that already has a bitmap extension, and `seed-liquidity-single-bin-by-operator` with a Token 2022 token.
+- `initialize-customizable-permissionless-lb-pair` accepts a fee that needs a base fee power factor, and both customizable pair commands wrap SOL as the required balance.
+- `place-limit-order` and `cancel-limit-order` take negative bin ids, in any order.
+- `seed-liquidity-by-operator` follows the curve in every bin, also for small amounts.
+- `swap-exact-out` works with Token 2022 tokens, and both swap commands with very large amounts.
+- `add-liquidity` and `remove-liquidity` pass every bin array of a wide position, and round the percentages to the nearest basis point.
+- The commands that create bin arrays set a compute limit that is high enough.
+- `get-all-positions-for-an-owner` works for an owner with a limit order on the pair.
+- `initialize-preset-parameter` works after a preset was closed.
+- `set-pre-activation-duration` takes values above 65,535.
 
 ## @meteora-ag/dlmm [2.0.2] - [PR #346](https://github.com/MeteoraAg/dlmm-sdk/pull/346)
 
