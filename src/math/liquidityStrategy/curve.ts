@@ -5,6 +5,7 @@ import {
   toAmountIntoBins,
 } from "../../helpers/rebalancePosition";
 import { getQPriceFromId } from "../price";
+import { sumAmountX, sumAmountY } from "./sum";
 import { BidAskParameters, LiquidityStrategyParameterBuilder } from "./index";
 
 function findBaseY0(amountY: bigint, minDeltaId: number, maxDeltaId: number) {
@@ -61,9 +62,7 @@ function findY0AndDeltaY(
       baseY0,
     );
 
-    const totalAmountY = amountInBins.reduce((acc, { amountY }) => {
-      return acc + amountY;
-    }, 0n);
+    const totalAmountY = sumAmountY(amountInBins);
 
     if (totalAmountY > amountY) {
       baseY0 = baseY0 - 1n;
@@ -106,8 +105,8 @@ function findBaseX0(
 
   let b = 0n;
   let c = 0n;
-  let m1 = minDeltaId;
-  let m2 = maxDeltaId;
+  const m1 = minDeltaId;
+  const m2 = maxDeltaId;
 
   for (let m = m1; m <= m2; m++) {
     const binId = activeId + m;
@@ -130,7 +129,7 @@ function findX0AndDeltaX(
   binStep: number,
   activeId: number,
 ) {
-  if (minDeltaId > maxDeltaId || amountX <= 0n || amountX === 0n) {
+  if (minDeltaId > maxDeltaId || amountX <= 0n) {
     return {
       base: 0n,
       delta: 0n,
@@ -153,9 +152,7 @@ function findX0AndDeltaX(
       baseX0,
     );
 
-    const totalAmountX = amountInBins.reduce((acc, { amountX }) => {
-      return acc + amountX;
-    }, 0n);
+    const totalAmountX = sumAmountX(amountInBins);
 
     if (totalAmountX > amountX) {
       baseX0 = baseX0 - 1n;
@@ -219,19 +216,19 @@ export class CurveStrategyParameterBuilder implements LiquidityStrategyParameter
           (BigInt(askBinCount) * BigInt(maxDeltaId - askStartDeltaId));
     const x0 = askBinCount === 1 ? amountY : -deltaX * BigInt(maxDeltaId);
 
-    const totalAmountX = toAmountIntoBins(
-      activeId,
-      minDeltaId,
-      maxDeltaId,
-      deltaX,
-      0n,
-      x0,
-      0n,
-      binStep,
-      favorXInActiveBin,
-    ).reduce((acc, bin) => {
-      return acc + bin.amountX;
-    }, 0n);
+    const totalAmountX = sumAmountX(
+      toAmountIntoBins(
+        activeId,
+        minDeltaId,
+        maxDeltaId,
+        deltaX,
+        0n,
+        x0,
+        0n,
+        binStep,
+        favorXInActiveBin,
+      ),
+    );
 
     return {
       base: x0,
@@ -255,19 +252,19 @@ export class CurveStrategyParameterBuilder implements LiquidityStrategyParameter
       activeId,
     );
 
-    const amountY = toAmountIntoBins(
-      activeId,
-      minDeltaId,
-      maxDeltaId,
-      0n,
-      deltaY,
-      0n,
-      y0,
-      binStep,
-      favorXInActiveBin,
-    ).reduce((acc, bin) => {
-      return acc + bin.amountY;
-    }, 0n);
+    const amountY = sumAmountY(
+      toAmountIntoBins(
+        activeId,
+        minDeltaId,
+        maxDeltaId,
+        0n,
+        deltaY,
+        0n,
+        y0,
+        binStep,
+        favorXInActiveBin,
+      ),
+    );
 
     return {
       base: y0,

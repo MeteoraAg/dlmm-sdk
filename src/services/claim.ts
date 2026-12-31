@@ -1,7 +1,3 @@
-import {
-  findAssociatedTokenPda,
-  getCreateAssociatedTokenIdempotentInstruction,
-} from "@solana-program/token-2022";
 import { Instruction, TransactionSigner } from "@solana/kit";
 import {
   DEFAULT_ADDRESS,
@@ -13,7 +9,6 @@ import {
   getClaimFee2Instruction,
   getClaimReward2Instruction,
 } from "../generated";
-import { deriveEventAuthority } from "../helpers/derive";
 import {
   chunkBinIds,
   getBinArrayAccountMetasCoverage,
@@ -24,6 +19,11 @@ import {
 import { unwrapSOLInstruction } from "../helpers/token";
 import { chunks } from "../helpers/utils";
 import { LbPosition, MEMO_PROGRAM_ID } from "../types";
+import {
+  createAtaIdempotent,
+  getEventAccounts,
+  withRemainingAccounts,
+} from "./common";
 import { getRewardTransferHookAccounts } from "./transferHook";
 
 export interface ClaimLMRewardParams {
@@ -56,129 +56,100 @@ export interface ClaimAllRewardsParams {
   positions: LbPosition[];
 }
 
-interface CreateClaimBuildMethodParams {
-  owner: TransactionSigner;
-  position: LbPosition;
+interface Claim {
+  instructions: Instruction[];
 }
 
-interface CreateClaimSwapFeeMethodParams {
-  owner: TransactionSigner;
-  position: LbPosition;
+/** Packs the claims into as few transactions as allowed. */
+function packClaims(claims: Claim[]): Claim[] {
+  return chunks(claims, MAX_CLAIM_ALL_ALLOWED).map((transaction) => ({
+    instructions: transaction.flatMap(({ instructions }) => instructions),
+  }));
+}
+
+/** The swap fee claims of all positions, followed by their reward claims. */
+async function createAllClaims(
+  dlmm: DLMM,
+  owner: TransactionSigner,
+  positions: LbPosition[],
+): Promise<Claim[]> {
+  const swapFeeClaims = await Promise.all(
+    positions.map((position) =>
+      createClaimSwapFeeMethod(dlmm, { owner, position }),
+    ),
+  );
+  const rewardClaims = await Promise.all(
+    positions.map((position) =>
+      createClaimBuildMethod(dlmm, { owner, position }),
+    ),
+  );
+  return packClaims([...swapFeeClaims.flat(), ...rewardClaims.flat()]);
 }
 
 export async function claimLMReward(
   dlmm: DLMM,
   { owner, position }: ClaimLMRewardParams,
-): Promise<{ instructions: Instruction[] }[]> {
+): Promise<Claim[]> {
   if (isPositionNoReward(position.positionData)) {
     throw new Error("No LM reward to claim");
   }
 
-  const claimTransactions = await createClaimBuildMethod(dlmm, {
-    owner,
-    position,
-  });
-
-  if (!claimTransactions.length) return;
-
-  return claimTransactions.map((tx) => {
-    return { instructions: tx.instructions };
-  });
+  return createClaimBuildMethod(dlmm, { owner, position });
 }
 
 export async function claimAllLMRewards(
   dlmm: DLMM,
   { owner, positions }: ClaimAllLMRewardsParams,
-): Promise<{ instructions: Instruction[] }[]> {
-  if (
-    positions.every((position) => isPositionNoReward(position.positionData))
-  ) {
+): Promise<Claim[]> {
+  const claimable = positions.filter(
+    ({ positionData }) => !isPositionNoReward(positionData),
+  );
+  if (!claimable.length) {
     throw new Error("No LM reward to claim");
   }
 
-  const claimAllTxs = (
-    await Promise.all(
-      positions
-        .filter(
-          ({ positionData: { rewardOne, rewardTwo } }) =>
-            rewardOne !== 0n || rewardTwo !== 0n,
-        )
-        .map(async (position, idx) => {
-          return await createClaimBuildMethod(dlmm, {
-            owner,
-            position,
-          });
-        }),
-    )
-  ).flat();
-
-  const chunkedClaimAllTx = chunks(claimAllTxs, MAX_CLAIM_ALL_ALLOWED);
-
-  if (chunkedClaimAllTx.length === 0) return [];
-
-  return chunkedClaimAllTx.map((txs) => {
-    const ixs = txs.map((t) => t.instructions).flat();
-
-    return { instructions: ixs };
-  });
+  const claims = await Promise.all(
+    claimable.map((position) =>
+      createClaimBuildMethod(dlmm, { owner, position }),
+    ),
+  );
+  return packClaims(claims.flat());
 }
 
 export async function claimSwapFee(
   dlmm: DLMM,
   { owner, position }: ClaimSwapFeeParams,
-): Promise<{ instructions: Instruction[] }[]> {
+): Promise<Claim[]> {
   if (isPositionNoFee(position.positionData)) {
     throw new Error("No fee to claim");
   }
 
-  const claimFeeTxs = await createClaimSwapFeeMethod(dlmm, {
-    owner,
-    position,
-  });
-
-  return claimFeeTxs.map((tx) => {
-    return { instructions: tx.instructions };
-  });
+  return createClaimSwapFeeMethod(dlmm, { owner, position });
 }
 
 export async function claimAllSwapFee(
   dlmm: DLMM,
   { owner, positions }: ClaimAllSwapFeeParams,
-): Promise<{ instructions: Instruction[] }[]> {
-  if (positions.every((position) => isPositionNoFee(position.positionData))) {
+): Promise<Claim[]> {
+  const claimable = positions.filter(
+    ({ positionData }) => !isPositionNoFee(positionData),
+  );
+  if (!claimable.length) {
     throw new Error("No fee to claim");
   }
 
-  const claimAllTxs = (
-    await Promise.all(
-      positions
-        .filter(
-          ({ positionData: { feeX, feeY } }) => feeX !== 0n || feeY !== 0n,
-        )
-        .map(async (position) => {
-          return await createClaimSwapFeeMethod(dlmm, {
-            owner,
-            position,
-          });
-        }),
-    )
-  ).flat();
-
-  const chunkedClaimAllTx = chunks(claimAllTxs, MAX_CLAIM_ALL_ALLOWED);
-
-  if (chunkedClaimAllTx.length === 0) return [];
-
-  return chunkedClaimAllTx.map((tx) => {
-    const ixs = tx.map((t) => t.instructions).flat();
-
-    return { instructions: ixs };
-  });
+  const claims = await Promise.all(
+    claimable.map((position) =>
+      createClaimSwapFeeMethod(dlmm, { owner, position }),
+    ),
+  );
+  return packClaims(claims.flat());
 }
 
 export async function claimAllRewardsByPosition(
   dlmm: DLMM,
   { owner, position }: ClaimAllRewardsByPositionParams,
-): Promise<{ instructions: Instruction[] }[]> {
+): Promise<Claim[]> {
   if (
     isPositionNoFee(position.positionData) &&
     isPositionNoReward(position.positionData)
@@ -186,125 +157,68 @@ export async function claimAllRewardsByPosition(
     throw new Error("No fee/reward to claim");
   }
 
-  const claimAllSwapFeeTxs = await createClaimSwapFeeMethod(dlmm, {
-    owner,
-    position,
-  });
-
-  const claimAllLMTxs = await createClaimBuildMethod(dlmm, {
-    owner,
-    position,
-  });
-
-  const claimAllTxs = chunks(
-    [...claimAllSwapFeeTxs, ...claimAllLMTxs],
-    MAX_CLAIM_ALL_ALLOWED,
-  );
-
-  return claimAllTxs.map((txs) => {
-    const instructions = txs.flatMap((tx) => tx.instructions);
-
-    return { instructions };
-  });
+  return createAllClaims(dlmm, owner, [position]);
 }
 
 export async function claimAllRewards(
   dlmm: DLMM,
   { owner, positions }: ClaimAllRewardsParams,
-): Promise<{ instructions: Instruction[] }[]> {
-  // Filter only position with fees and/or rewards
-  positions = positions.filter(
-    ({ positionData: { feeX, feeY, rewardOne, rewardTwo } }) =>
-      feeX !== 0n || feeY !== 0n || rewardOne !== 0n || rewardTwo !== 0n,
+): Promise<Claim[]> {
+  const claimable = positions.filter(
+    ({ positionData }) =>
+      !isPositionNoFee(positionData) || !isPositionNoReward(positionData),
+  );
+  return createAllClaims(dlmm, owner, claimable);
+}
+
+/**
+ * The bin ranges to claim from, with their bin arrays. They only span bins with
+ * liquidity, so that the program is not given an uninitialized bin array.
+ */
+function getClaimRanges(dlmm: DLMM, position: LbPosition) {
+  const binIds = getPositionBinsWithLiquidity(position.positionData).map(
+    ({ binId }) => binId,
   );
 
-  const claimAllSwapFeeTxs = (
-    await Promise.all(
-      positions.map(async (position) => {
-        return await createClaimSwapFeeMethod(dlmm, {
-          owner,
-          position,
-        });
-      }),
-    )
-  ).flat();
-
-  const claimAllLMTxs = (
-    await Promise.all(
-      positions.map(async (position) => {
-        return await createClaimBuildMethod(dlmm, {
-          owner,
-          position,
-        });
-      }),
-    )
-  ).flat();
-
-  const transactions = chunks(
-    [...claimAllSwapFeeTxs, ...claimAllLMTxs],
-    MAX_CLAIM_ALL_ALLOWED,
+  return Promise.all(
+    chunkBinIds(binIds).map(async ({ lowerBinId, upperBinId }) => ({
+      minBinId: lowerBinId,
+      maxBinId: upperBinId,
+      binArrayAccounts: await getBinArrayAccountMetasCoverage(
+        lowerBinId,
+        upperBinId,
+        dlmm.pubkey,
+        dlmm.programAddress,
+      ),
+    })),
   );
-
-  return transactions.map((txs) => {
-    const instructions = txs.flatMap((i) => i.instructions);
-
-    return { instructions };
-  });
 }
 
 export async function createClaimBuildMethod(
   dlmm: DLMM,
-  { owner, position }: CreateClaimBuildMethodParams,
-): Promise<{ instructions: Instruction[] }[]> {
-  // Avoid to attempt to load uninitialized bin array on the program
-  const chunkedBinRange = chunkBinIds(
-    getPositionBinsWithLiquidity(position.positionData).map(
-      ({ binId }) => binId,
-    ),
-  );
+  { owner, position }: ClaimLMRewardParams,
+): Promise<Claim[]> {
+  const ranges = await getClaimRanges(dlmm, position);
+  const eventAccounts = await getEventAccounts(dlmm);
+  const positionOwner = position.positionData.owner;
+  const claims: Claim[] = [];
 
-  const claimTransactions: { instructions: Instruction[] }[] = [];
-
-  const [eventAuthority] = await deriveEventAuthority(dlmm.programAddress);
-
-  for (const {
-    lowerBinId: chunkedLowerBinId,
-    upperBinId: chunkedUpperBinId,
-  } of chunkedBinRange) {
-    const binArrayAccountsMeta = await getBinArrayAccountMetasCoverage(
-      chunkedLowerBinId,
-      chunkedUpperBinId,
-      dlmm.pubkey,
-      dlmm.programAddress,
-    );
-
+  for (const { minBinId, maxBinId, binArrayAccounts } of ranges) {
     for (let i = 0; i < 2; i++) {
       const rewardInfo = dlmm.lbPair.rewardInfos[i];
-      if (!rewardInfo || rewardInfo.mint === DEFAULT_ADDRESS) continue;
+      if (rewardInfo.mint === DEFAULT_ADDRESS) continue;
 
-      const preInstructions: Instruction[] = [];
-      const [userRewardToken] = await findAssociatedTokenPda({
-        mint: rewardInfo.mint,
-        owner: position.positionData.owner,
-        tokenProgram: dlmm.rewards[i].owner,
-      });
+      const reward = dlmm.rewards[i];
+      if (!reward) throw new Error(`Reward ${i} is not initialized`);
 
-      const createUserTokenIx = getCreateAssociatedTokenIdempotentInstruction({
-        payer: owner,
-        ata: userRewardToken,
-        owner: position.positionData.owner,
-        mint: rewardInfo.mint,
-        tokenProgram: dlmm.rewards[i].owner,
-      });
-
-      preInstructions.push(createUserTokenIx);
-
+      const userToken = await createAtaIdempotent(
+        owner,
+        positionOwner,
+        rewardInfo.mint,
+        reward.owner,
+      );
       const { slices, accounts: transferHookAccounts } =
-        await getRewardTransferHookAccounts(
-          dlmm,
-          i,
-          position.positionData.owner,
-        );
+        await getRewardTransferHookAccounts(dlmm, i, positionOwner);
 
       const claimRewardIx = getClaimReward2Instruction(
         {
@@ -313,120 +227,67 @@ export async function createClaimBuildMethod(
           position: position.publicKey,
           rewardVault: rewardInfo.vault,
           rewardMint: rewardInfo.mint,
-          tokenProgram: dlmm.rewards[i].owner,
-          userTokenAccount: userRewardToken,
+          tokenProgram: reward.owner,
+          userTokenAccount: userToken.ata,
           memoProgram: MEMO_PROGRAM_ID,
-          eventAuthority,
-          program: dlmm.programAddress,
+          ...eventAccounts,
           rewardIndex: BigInt(i),
-          minBinId: chunkedLowerBinId,
-          maxBinId: chunkedUpperBinId,
-          remainingAccountsInfo: {
-            slices,
-          },
+          minBinId,
+          maxBinId,
+          remainingAccountsInfo: { slices },
         },
         { programAddress: dlmm.programAddress },
       );
 
-      claimTransactions.push({
+      claims.push({
         instructions: [
-          ...preInstructions,
-          {
-            ...claimRewardIx,
-            accounts: [
-              ...claimRewardIx.accounts,
-              ...transferHookAccounts,
-              ...binArrayAccountsMeta,
-            ],
-          },
+          userToken.instruction,
+          withRemainingAccounts(claimRewardIx, [
+            ...transferHookAccounts,
+            ...binArrayAccounts,
+          ]),
         ],
       });
     }
   }
 
-  return claimTransactions;
+  return claims;
 }
 
 export async function createClaimSwapFeeMethod(
   dlmm: DLMM,
-  { owner, position }: CreateClaimSwapFeeMethodParams,
-): Promise<{ instructions: Instruction[] }[]> {
-  // Avoid to attempt to load uninitialized bin array on the program
-  const chunkedBinRange = chunkBinIds(
-    getPositionBinsWithLiquidity(position.positionData).map(
-      ({ binId }) => binId,
-    ),
-  );
+  { owner, position }: ClaimSwapFeeParams,
+): Promise<Claim[]> {
+  const ranges = await getClaimRanges(dlmm, position);
+  const eventAccounts = await getEventAccounts(dlmm);
 
-  const claimFeeTxs: { instructions: Instruction[] }[] = [];
+  const { feeOwner, owner: positionOwner } = position.positionData;
+  const feeReceiver = feeOwner === DEFAULT_ADDRESS ? positionOwner : feeOwner;
+  const unwrapsSol =
+    [dlmm.tokenX.publicKey, dlmm.tokenY.publicKey].includes(NATIVE_MINT) &&
+    feeReceiver === owner.address &&
+    !dlmm.opt?.skipSolWrappingOperation;
 
-  const [eventAuthority] = await deriveEventAuthority(dlmm.programAddress);
+  const claims: Claim[] = [];
 
-  for (const {
-    lowerBinId: chunkedLowerBinId,
-    upperBinId: chunkedUpperBinId,
-  } of chunkedBinRange) {
-    const binArrayAccountsMeta = await getBinArrayAccountMetasCoverage(
-      chunkedLowerBinId,
-      chunkedUpperBinId,
-      dlmm.pubkey,
-      dlmm.programAddress,
+  for (const { minBinId, maxBinId, binArrayAccounts } of ranges) {
+    const userTokenX = await createAtaIdempotent(
+      owner,
+      feeReceiver,
+      dlmm.lbPair.tokenXMint,
+      dlmm.tokenX.owner,
     );
-
-    const { feeOwner, owner: positionOwner } = position.positionData;
-
-    const walletToReceiveFee =
-      feeOwner === DEFAULT_ADDRESS ? positionOwner : feeOwner;
-
-    const preInstructions: Instruction[] = [];
-
-    const [userTokenX] = await findAssociatedTokenPda({
-      mint: dlmm.lbPair.tokenXMint,
-      owner: walletToReceiveFee,
-      tokenProgram: dlmm.tokenX.owner,
-    });
-
-    const [userTokenY] = await findAssociatedTokenPda({
-      mint: dlmm.lbPair.tokenYMint,
-      owner: walletToReceiveFee,
-      tokenProgram: dlmm.tokenY.owner,
-    });
-
-    const createUserTokenXIx = getCreateAssociatedTokenIdempotentInstruction({
-      payer: owner,
-      ata: userTokenX,
-      owner: walletToReceiveFee,
-      mint: dlmm.lbPair.tokenXMint,
-      tokenProgram: dlmm.tokenX.owner,
-    });
-
-    const createUserTokenYIx = getCreateAssociatedTokenIdempotentInstruction({
-      payer: owner,
-      ata: userTokenY,
-      owner: walletToReceiveFee,
-      mint: dlmm.lbPair.tokenYMint,
-      tokenProgram: dlmm.tokenY.owner,
-    });
-
-    preInstructions.push(createUserTokenXIx);
-    preInstructions.push(createUserTokenYIx);
-
-    const postInstructions: Array<Instruction> = [];
-    if (
-      [dlmm.tokenX.publicKey, dlmm.tokenY.publicKey].includes(NATIVE_MINT) &&
-      walletToReceiveFee === owner.address &&
-      !dlmm.opt?.skipSolWrappingOperation
-    ) {
-      const closeWrappedSOLIx = await unwrapSOLInstruction(owner);
-      closeWrappedSOLIx && postInstructions.push(closeWrappedSOLIx);
-    }
-
+    const userTokenY = await createAtaIdempotent(
+      owner,
+      feeReceiver,
+      dlmm.lbPair.tokenYMint,
+      dlmm.tokenY.owner,
+    );
+    const postInstructions = unwrapsSol
+      ? [await unwrapSOLInstruction(owner)]
+      : [];
     const { slices, accounts: transferHookAccounts } =
-      await dlmm.getTransferHookAccounts(
-        walletToReceiveFee,
-        "fromPool",
-        "fromPool",
-      );
+      await dlmm.getTransferHookAccounts(feeReceiver, "fromPool", "fromPool");
 
     const claimFeeIx = getClaimFee2Instruction(
       {
@@ -439,35 +300,29 @@ export async function createClaimSwapFeeMethod(
         tokenProgramY: dlmm.tokenY.owner,
         tokenXMint: dlmm.tokenX.publicKey,
         tokenYMint: dlmm.tokenY.publicKey,
-        userTokenX,
-        userTokenY,
+        userTokenX: userTokenX.ata,
+        userTokenY: userTokenY.ata,
         memoProgram: MEMO_PROGRAM_ID,
-        eventAuthority,
-        program: dlmm.programAddress,
-        minBinId: chunkedLowerBinId,
-        maxBinId: chunkedUpperBinId,
-        remainingAccountsInfo: {
-          slices,
-        },
+        ...eventAccounts,
+        minBinId,
+        maxBinId,
+        remainingAccountsInfo: { slices },
       },
       { programAddress: dlmm.programAddress },
     );
 
-    claimFeeTxs.push({
+    claims.push({
       instructions: [
-        ...preInstructions,
-        {
-          ...claimFeeIx,
-          accounts: [
-            ...claimFeeIx.accounts,
-            ...transferHookAccounts,
-            ...binArrayAccountsMeta,
-          ],
-        },
+        userTokenX.instruction,
+        userTokenY.instruction,
+        withRemainingAccounts(claimFeeIx, [
+          ...transferHookAccounts,
+          ...binArrayAccounts,
+        ]),
         ...postInstructions,
       ],
     });
   }
 
-  return claimFeeTxs;
+  return claims;
 }

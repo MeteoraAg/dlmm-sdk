@@ -8,6 +8,7 @@ import { getPriceOfBinByBinId } from "../price";
 import { BidAskStrategyParameterBuilder } from "./bidAsk";
 import { CurveStrategyParameterBuilder } from "./curve";
 import { SpotStrategyParameterBuilder } from "./spot";
+import { sumAmountY } from "./sum";
 
 export interface LiquidityStrategyParameters {
   x0: bigint;
@@ -88,32 +89,26 @@ export function suggestBalancedXParametersFromY(
     };
   }
 
-  const minYDeltaId = minDeltaId;
-  const maxYDeltaId = endDeltaIdBidSide;
-
-  const totalAmountY = toAmountIntoBins(
-    activeId,
-    minYDeltaId,
-    maxYDeltaId,
-    0n,
-    deltaY,
-    0n,
-    y0,
-    binStep,
-    favorXInActiveBin,
-  ).reduce((acc, bin) => {
-    return acc + bin.amountY;
-  }, 0n);
-
-  const minXDeltaId = maxYDeltaId + 1;
-  const maxXDeltaId = maxDeltaId;
+  const totalAmountY = sumAmountY(
+    toAmountIntoBins(
+      activeId,
+      minDeltaId,
+      endDeltaIdBidSide,
+      0n,
+      deltaY,
+      0n,
+      y0,
+      binStep,
+      favorXInActiveBin,
+    ),
+  );
 
   return builder.suggestBalancedXParametersFromY(
     activeId,
     binStep,
     favorXInActiveBin,
-    minXDeltaId,
-    maxXDeltaId,
+    endDeltaIdBidSide + 1,
+    maxDeltaId,
     totalAmountY,
   );
 }
@@ -249,13 +244,10 @@ export function suggestBalancedYParametersFromX(
     };
   }
 
-  const minXDeltaId = startDeltaIdAskSide;
-  const maxXDeltaId = maxDeltaId;
-
   const amountXInBins = toAmountIntoBins(
     activeId,
-    minXDeltaId,
-    maxXDeltaId,
+    startDeltaIdAskSide,
+    maxDeltaId,
     deltaX,
     0n,
     x0,
@@ -273,15 +265,12 @@ export function suggestBalancedYParametersFromX(
     totalAmountXInQuote.floor().toFixed(),
   );
 
-  const minYDeltaId = minDeltaId;
-  const maxYDeltaId = startDeltaIdAskSide - 1;
-
   return builder.suggestBalancedYParametersFromX(
     activeId,
     binStep,
     favorXInActiveBin,
-    minYDeltaId,
-    maxYDeltaId,
+    minDeltaId,
+    startDeltaIdAskSide - 1,
     totalAmountXInQuoteBigInt,
   );
 }

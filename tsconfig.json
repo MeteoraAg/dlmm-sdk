@@ -7,11 +7,9 @@
     "moduleResolution": "bundler",
     "esModuleInterop": true,
     "resolveJsonModule": true,
-    "noImplicitAny": false,
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
-    "strict": true,
-    "strictNullChecks": false
+    "strict": true
   },
   "exclude": ["node_modules", "dist", "scripts"]
 }

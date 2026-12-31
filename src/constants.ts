@@ -68,34 +68,26 @@ export const BIN_ARRAY_BITMAP_FEE_BN = BigInt(
   new Decimal(BIN_ARRAY_BITMAP_FEE).mul(LAMPORTS_PER_SOL).toFixed(),
 );
 
-const CONSTANTS = Object.entries(IDL.constants);
+function getIdlConstant(name: string) {
+  return IDL.constants.find((constant) => constant.name == name)?.value ?? 0;
+}
 
-export const MAX_BIN_ARRAY_SIZE = BigInt(
-  CONSTANTS.find(([_, v]) => v.name == "MAX_BIN_PER_ARRAY")?.[1].value ?? 0,
-);
+export const MAX_BIN_ARRAY_SIZE = BigInt(getIdlConstant("MAX_BIN_PER_ARRAY"));
 export const DEFAULT_BIN_PER_POSITION = BigInt(
-  CONSTANTS.find(([_, v]) => v.name == "DEFAULT_BIN_PER_POSITION")?.[1].value ??
-    0,
+  getIdlConstant("DEFAULT_BIN_PER_POSITION"),
 );
 export const BIN_ARRAY_BITMAP_SIZE = BigInt(
-  CONSTANTS.find(([_, v]) => v.name == "BIN_ARRAY_BITMAP_SIZE")?.[1].value ?? 0,
+  getIdlConstant("BIN_ARRAY_BITMAP_SIZE"),
 );
 export const EXTENSION_BINARRAY_BITMAP_SIZE = BigInt(
-  CONSTANTS.find(([_, v]) => v.name == "EXTENSION_BINARRAY_BITMAP_SIZE")?.[1]
-    .value ?? 0,
+  getIdlConstant("EXTENSION_BINARRAY_BITMAP_SIZE"),
 );
-
 export const POSITION_MAX_LENGTH = BigInt(
-  CONSTANTS.find(([_, v]) => v.name == "POSITION_MAX_LENGTH")?.[1].value ?? 0,
+  getIdlConstant("POSITION_MAX_LENGTH"),
 );
-
-export const MAX_RESIZE_LENGTH = BigInt(
-  CONSTANTS.find(([_, v]) => v.name == "MAX_RESIZE_LENGTH")?.[1].value ?? 0,
-);
-
+export const MAX_RESIZE_LENGTH = BigInt(getIdlConstant("MAX_RESIZE_LENGTH"));
 export const MAX_BIN_ID_PER_BIN_STEP = Number(
-  CONSTANTS.find(([_, v]) => v.name == "MAX_BIN_ID_PER_BIN_STEP")?.[1].value ??
-    0,
+  getIdlConstant("MAX_BIN_ID_PER_BIN_STEP"),
 );
 
 export const SIMULATION_USER = address(
@@ -115,22 +107,14 @@ export const ILM_BASE = address("MFGQxwAmB91SwuYX36okv2Qmdc9aMuHTwWGUrp4AtB1");
 export const MAX_EXTRA_BIN_ARRAYS = 3;
 export const U64_MAX = 18446744073709551615n;
 
-export const MAX_BINS_PER_POSITION = BigInt(
-  CONSTANTS.find(([_, v]) => v.name == "POSITION_MAX_LENGTH")?.[1].value ?? 0,
-);
-
+export const MAX_BINS_PER_POSITION = POSITION_MAX_LENGTH;
 export const MAX_BIN_PER_LIMIT_ORDER = BigInt(
-  CONSTANTS.find(([_, v]) => v.name == "MAX_BIN_PER_LIMIT_ORDER")?.[1].value ??
-    0,
+  getIdlConstant("MAX_BIN_PER_LIMIT_ORDER"),
 );
-
 export const LIMIT_ORDER_FEE_SHARE = Number(
-  CONSTANTS.find(([_, v]) => v.name == "LIMIT_ORDER_FEE_SHARE")?.[1].value ?? 0,
+  getIdlConstant("LIMIT_ORDER_FEE_SHARE"),
 );
-
-export const MINIMUM_LIQUIDITY = BigInt(
-  CONSTANTS.find(([_, v]) => v.name == "MINIMUM_LIQUIDITY")?.[1].value ?? 0,
-);
+export const MINIMUM_LIQUIDITY = BigInt(getIdlConstant("MINIMUM_LIQUIDITY"));
 
 export enum FunctionType {
   // Undetermined pair type means the function type cannot be represented by PairFunctionType enum itself. The system will decide whether it's LO or LM based on whether rewards was initialized.

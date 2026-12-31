@@ -40,30 +40,22 @@ function getExcludedFeeAmountIn(
   let remainingOutAmount = includedFeeOutAmount;
   let totalAmountIn = 0n;
 
-  let exactOutAmount =
-    remainingOutAmount < mmAmount ? remainingOutAmount : mmAmount;
-  let amountIn = getAmountIn(exactOutAmount, bin.price, swapForY, Rounding.Up);
-
-  remainingOutAmount = remainingOutAmount - exactOutAmount;
-  totalAmountIn = totalAmountIn + amountIn;
-
-  if (remainingOutAmount > 0n) {
-    exactOutAmount =
-      remainingOutAmount < processedOrderRemainingAmount
-        ? remainingOutAmount
-        : processedOrderRemainingAmount;
-    amountIn = getAmountIn(exactOutAmount, bin.price, swapForY, Rounding.Up);
-    remainingOutAmount = remainingOutAmount - exactOutAmount;
-    totalAmountIn = totalAmountIn + amountIn;
-
-    if (remainingOutAmount > 0n) {
-      exactOutAmount =
-        remainingOutAmount < openOrderAmount
-          ? remainingOutAmount
-          : openOrderAmount;
-      amountIn = getAmountIn(exactOutAmount, bin.price, swapForY, Rounding.Up);
-      totalAmountIn = totalAmountIn + amountIn;
-    }
+  // Liquidity fills first, then the processed limit orders, then the open ones
+  for (const available of [
+    mmAmount,
+    processedOrderRemainingAmount,
+    openOrderAmount,
+  ]) {
+    const exactOutAmount =
+      remainingOutAmount < available ? remainingOutAmount : available;
+    totalAmountIn += getAmountIn(
+      exactOutAmount,
+      bin.price,
+      swapForY,
+      Rounding.Up,
+    );
+    remainingOutAmount -= exactOutAmount;
+    if (remainingOutAmount <= 0n) break;
   }
 
   return totalAmountIn;
@@ -86,16 +78,9 @@ export function swapExactOutQuoteAtBin(
 } {
   const tradeFeeNumerator = getTotalFee(binStep, sParameter, vParameter);
 
-  let includedFeeAmountOut = outAmount;
-
-  if (!feeOnInput) {
-    const { includedFeeAmount } = getIncludedFeeAmount(
-      outAmount,
-      tradeFeeNumerator,
-    );
-
-    includedFeeAmountOut = includedFeeAmount;
-  }
+  const includedFeeAmountOut = feeOnInput
+    ? outAmount
+    : getIncludedFeeAmount(outAmount, tradeFeeNumerator).includedFeeAmount;
 
   const maxAmountOut = getBinMaxAmountOut(bin, swapForY, supportLimitOrder);
 
@@ -110,52 +95,46 @@ export function swapExactOutQuoteAtBin(
       supportLimitOrder,
       feeOnInput,
     );
-  } else {
-    const excludedFeeAmountIn = getExcludedFeeAmountIn(
-      bin,
-      includedFeeAmountOut,
-      swapForY,
-    );
-
-    let includedFeeAmountIn = excludedFeeAmountIn;
-
-    if (feeOnInput) {
-      const { includedFeeAmount } = getIncludedFeeAmount(
-        excludedFeeAmountIn,
-        tradeFeeNumerator,
-      );
-
-      includedFeeAmountIn = includedFeeAmount;
-    }
-
-    let {
-      amountIn,
-      amountOut: quotedAmountOut,
-      fee,
-      protocolFee,
-    } = swapExactInQuoteAtBin(
-      bin,
-      binStep,
-      sParameter,
-      vParameter,
-      includedFeeAmountIn,
-      swapForY,
-      supportLimitOrder,
-      feeOnInput,
-    );
-
-    const delta = quotedAmountOut - outAmount;
-    if (!feeOnInput && delta > 0n) {
-      protocolFee = protocolFee + delta;
-    }
-
-    return {
-      amountIn,
-      amountOut: outAmount,
-      fee,
-      protocolFee,
-    };
   }
+
+  const excludedFeeAmountIn = getExcludedFeeAmountIn(
+    bin,
+    includedFeeAmountOut,
+    swapForY,
+  );
+  const includedFeeAmountIn = feeOnInput
+    ? getIncludedFeeAmount(excludedFeeAmountIn, tradeFeeNumerator)
+        .includedFeeAmount
+    : excludedFeeAmountIn;
+
+  const {
+    amountIn,
+    amountOut: quotedAmountOut,
+    fee,
+    protocolFee,
+  } = swapExactInQuoteAtBin(
+    bin,
+    binStep,
+    sParameter,
+    vParameter,
+    includedFeeAmountIn,
+    swapForY,
+    supportLimitOrder,
+    feeOnInput,
+  );
+
+  // Without a fee on input, the protocol keeps what the bin gives beyond the requested amount
+  const excessAmountOut = quotedAmountOut - outAmount;
+
+  return {
+    amountIn,
+    amountOut: outAmount,
+    fee,
+    protocolFee:
+      !feeOnInput && excessAmountOut > 0n
+        ? protocolFee + excessAmountOut
+        : protocolFee,
+  };
 }
 
 function calculateExactInFillAmount(
@@ -409,9 +388,5 @@ export function getBinMaxAmountOut(
     supportLimitOrder,
   );
 
-  const totalAmount = swapForY
-    ? bin.amountY + orderAmountY
-    : bin.amountX + orderAmountX;
-
-  return totalAmount;
+  return swapForY ? bin.amountY + orderAmountY : bin.amountX + orderAmountX;
 }

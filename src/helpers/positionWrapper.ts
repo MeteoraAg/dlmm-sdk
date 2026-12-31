@@ -64,23 +64,21 @@ function combineBaseAndExtendedPositionBinData(
 
 export function wrapPosition(key: Address, account: EncodedAccount): IPosition {
   const disc = account.data.subarray(0, 8);
-  if (bytesEqual(disc, getAccountDiscriminator("positionV2"))) {
-    const state = decodePositionV2(account).data;
-
-    const extended = decodeExtendedPosition(
-      state,
-      account.data.subarray(8 + POSITION_MIN_SIZE),
-    );
-
-    const combinedPositionBinData = combineBaseAndExtendedPositionBinData(
-      state,
-      extended,
-    );
-
-    return new PositionV2Wrapper(key, state, extended, combinedPositionBinData);
-  } else {
+  if (!bytesEqual(disc, getAccountDiscriminator("positionV2"))) {
     throw new Error("Unknown position account");
   }
+
+  const state = decodePositionV2(account).data;
+  const extended = decodeExtendedPosition(
+    state,
+    account.data.subarray(8 + POSITION_MIN_SIZE),
+  );
+  const combinedPositionBinData = combineBaseAndExtendedPositionBinData(
+    state,
+    extended,
+  );
+
+  return new PositionV2Wrapper(key, state, extended, combinedPositionBinData);
 }
 
 export class PositionV2Wrapper implements IPosition {
@@ -148,14 +146,13 @@ export class PositionV2Wrapper implements IPosition {
   }
 
   getBinArrayIndexesCoverage(): bigint[] {
-    const isExtended = this.extended.length > 0;
-    if (isExtended) {
+    if (this.extended.length > 0) {
       return getBinArrayIndexesCoverage(this.lowerBinId(), this.upperBinId());
-    } else {
-      const lowerBinArrayIndex = binIdToBinArrayIndex(this.lowerBinId());
-      const upperBinArrayIndex = lowerBinArrayIndex + 1n;
-      return [lowerBinArrayIndex, upperBinArrayIndex];
     }
+
+    // A position that is not extended spans at most two bin arrays
+    const lowerBinArrayIndex = binIdToBinArrayIndex(this.lowerBinId());
+    return [lowerBinArrayIndex, lowerBinArrayIndex + 1n];
   }
 
   getBinArrayKeysCoverage(programAddress: Address): Promise<Address[]> {

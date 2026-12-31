@@ -1,6 +1,7 @@
 import Decimal from "decimal.js";
 import {
   decodeMint,
+  type Extension,
   findExtraAccountMetaListPda,
   type Mint,
   resolveExtraAccountMetasForExecute,
@@ -32,32 +33,20 @@ export interface TokenTransfer {
   recipient?: Address;
 }
 
-function getTransferFeeConfig(mint: Account<Mint>) {
+function getExtension<Kind extends Extension["__kind"]>(
+  mint: Account<Mint>,
+  kind: Kind,
+) {
   return (
     unwrapOption(mint.data.extensions)?.find(
-      (extension) => extension.__kind === "TransferFeeConfig",
-    ) ?? null
-  );
-}
-
-function getTransferHook(mint: Account<Mint>) {
-  return (
-    unwrapOption(mint.data.extensions)?.find(
-      (extension) => extension.__kind === "TransferHook",
-    ) ?? null
-  );
-}
-
-function getScaledUiAmountConfig(mint: Account<Mint>) {
-  return (
-    unwrapOption(mint.data.extensions)?.find(
-      (extension) => extension.__kind === "ScaledUiAmountConfig",
+      (extension): extension is Extract<Extension, { __kind: Kind }> =>
+        extension.__kind === kind,
     ) ?? null
   );
 }
 
 function getEpochFee(
-  transferFeeConfig: NonNullable<ReturnType<typeof getTransferFeeConfig>>,
+  transferFeeConfig: Extract<Extension, { __kind: "TransferFeeConfig" }>,
   epoch: bigint,
 ): TransferFee {
   return epoch >= transferFeeConfig.newerTransferFee.epoch
@@ -82,22 +71,20 @@ export async function getMultipleMintsExtraAccountMetasForTransferHook(
     mintAccountInfo: EncodedAccount;
   }[],
 ): Promise<Map<String, AccountMeta[]>> {
-  const extraAccountMetas = await Promise.all(
-    mintAddressesWithAccountInfo.map(({ mintAddress, mintAccountInfo }) =>
-      getExtraAccountMetasForTransferHook(rpc, mintAddress, mintAccountInfo),
+  const entries = await Promise.all(
+    mintAddressesWithAccountInfo.map(
+      async ({ mintAddress, mintAccountInfo }) =>
+        [
+          mintAddress,
+          await getExtraAccountMetasForTransferHook(
+            rpc,
+            mintAddress,
+            mintAccountInfo,
+          ),
+        ] as const,
     ),
   );
-
-  const mintsWithHookAccountMap = new Map<String, AccountMeta[]>();
-
-  for (let i = 0; i < extraAccountMetas.length; i++) {
-    const { mintAddress } = mintAddressesWithAccountInfo[i];
-    const transferHooks = extraAccountMetas[i];
-
-    mintsWithHookAccountMap.set(mintAddress, transferHooks);
-  }
-
-  return mintsWithHookAccountMap;
+  return new Map<String, AccountMeta[]>(entries);
 }
 
 export async function getExtraAccountMetasForTransferHook(
@@ -125,7 +112,7 @@ export async function resolveTransferHook(
   mint: Account<Mint>,
   { source, destination, authority, recipient }: TokenTransfer,
 ): Promise<AccountMeta[]> {
-  const transferHook = getTransferHook(mint);
+  const transferHook = getExtension(mint, "TransferHook");
 
   if (!transferHook || transferHook.programId === DEFAULT_ADDRESS) {
     return [];
@@ -191,7 +178,7 @@ function calculateInverseFee(transferFee: TransferFee, postFeeAmount: bigint) {
   return calculateFee(transferFee, preFeeAmount);
 }
 
-interface TransferFeeIncludedAmount {
+interface TransferFeeAmount {
   amount: bigint;
   transferFee: bigint;
 }
@@ -200,7 +187,7 @@ export function calculateTransferFeeIncludedAmount(
   transferFeeExcludedAmount: bigint,
   mint: Account<Mint>,
   currentEpoch: bigint,
-): TransferFeeIncludedAmount {
+): TransferFeeAmount {
   if (transferFeeExcludedAmount === 0n) {
     return {
       amount: 0n,
@@ -208,7 +195,7 @@ export function calculateTransferFeeIncludedAmount(
     };
   }
 
-  const transferFeeConfig = getTransferFeeConfig(mint);
+  const transferFeeConfig = getExtension(mint, "TransferFeeConfig");
 
   if (transferFeeConfig === null) {
     return {
@@ -232,17 +219,12 @@ export function calculateTransferFeeIncludedAmount(
   };
 }
 
-interface TransferFeeExcludedAmount {
-  amount: bigint;
-  transferFee: bigint;
-}
-
 export function calculateTransferFeeExcludedAmount(
   transferFeeIncludedAmount: bigint,
   mint: Account<Mint>,
   currentEpoch: bigint,
-): TransferFeeExcludedAmount {
-  const transferFeeConfig = getTransferFeeConfig(mint);
+): TransferFeeAmount {
+  const transferFeeConfig = getExtension(mint, "TransferFeeConfig");
   if (transferFeeConfig === null) {
     return {
       amount: transferFeeIncludedAmount,
@@ -267,7 +249,7 @@ export function getScaledUiAmountMultiplier(
   mint: Account<Mint>,
   unixTimestamp: number,
 ): Decimal {
-  const config = getScaledUiAmountConfig(mint);
+  const config = getExtension(mint, "ScaledUiAmountConfig");
   if (config === null) {
     return new Decimal(1);
   }

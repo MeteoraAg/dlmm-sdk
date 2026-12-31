@@ -2,11 +2,22 @@ import {
   AccountMeta,
   AccountRole,
   Address,
+  assertAccountExists,
+  type EncodedAccount,
   Instruction,
+  type MaybeEncodedAccount,
   TransactionSigner,
 } from "@solana/kit";
+import {
+  findAssociatedTokenPda,
+  getCreateAssociatedTokenIdempotentInstruction,
+} from "@solana-program/token-2022";
 import { NATIVE_MINT } from "../constants";
 import type { DLMM } from "../dlmm";
+import {
+  getInitializeBinArrayBitmapExtensionInstruction,
+  getInitializeBinArrayInstruction,
+} from "../generated";
 import {
   binIdToBinArrayIndex,
   deriveBinArrayBitmapExtension,
@@ -113,4 +124,65 @@ export async function prepareUserTokens(
   }
 
   return { userTokens, preInstructions, postInstructions };
+}
+
+export function existingAccount(account: MaybeEncodedAccount): EncodedAccount {
+  assertAccountExists(account);
+  return account;
+}
+
+/** The associated token account of `owner`, with the instruction that creates it if it is missing. */
+export async function createAtaIdempotent(
+  payer: TransactionSigner,
+  owner: Address,
+  mint: Address,
+  tokenProgram: Address,
+) {
+  const [ata] = await findAssociatedTokenPda({ mint, owner, tokenProgram });
+  const instruction = getCreateAssociatedTokenIdempotentInstruction({
+    payer,
+    ata,
+    owner,
+    mint,
+    tokenProgram,
+  });
+  return { ata, instruction };
+}
+
+/** The token accounts of `owner` for the pair, with the instructions that create them if missing. */
+export async function getIdempotentUserTokens(
+  { lbPair, tokenX, tokenY }: DLMM,
+  owner: Address,
+  payer: TransactionSigner,
+) {
+  const [
+    { ata: userTokenX, instruction: createUserTokenXIx },
+    { ata: userTokenY, instruction: createUserTokenYIx },
+  ] = await Promise.all([
+    createAtaIdempotent(payer, owner, lbPair.tokenXMint, tokenX.owner),
+    createAtaIdempotent(payer, owner, lbPair.tokenYMint, tokenY.owner),
+  ]);
+  return { userTokenX, userTokenY, createUserTokenXIx, createUserTokenYIx };
+}
+
+export function initializeBinArrayInstruction(
+  { pubkey, programAddress }: DLMM,
+  { address, index }: { address: Address; index: bigint },
+  funder: TransactionSigner,
+) {
+  return getInitializeBinArrayInstruction(
+    { binArray: address, funder, lbPair: pubkey, index },
+    { programAddress },
+  );
+}
+
+export function initializeBitmapExtensionInstruction(
+  { pubkey, programAddress }: DLMM,
+  binArrayBitmapExtension: Address,
+  funder: TransactionSigner,
+) {
+  return getInitializeBinArrayBitmapExtensionInstruction(
+    { binArrayBitmapExtension, funder, lbPair: pubkey },
+    { programAddress },
+  );
 }

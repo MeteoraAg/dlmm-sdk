@@ -31,6 +31,80 @@ import {
   vParameters,
 } from "../types";
 
+function assertMaxExtraBinArrays(maxExtraBinArrays: number) {
+  if (maxExtraBinArrays < 0 || maxExtraBinArrays > MAX_EXTRA_BIN_ARRAYS) {
+    throw new DlmmSdkError(
+      "INVALID_MAX_EXTRA_BIN_ARRAYS",
+      `maxExtraBinArrays must be a value between 0 and ${MAX_EXTRA_BIN_ARRAYS}`,
+    );
+  }
+}
+
+/** The pair state a quote starts from. */
+function prepareQuote(dlmm: DLMM, swapForY: boolean) {
+  const vParameterClone = Object.assign({}, dlmm.lbPair.vParameters);
+  const sParameters = dlmm.lbPair.parameters;
+  const supportLimitOrder = isSupportLimitOrder(dlmm.lbPair);
+  const feeOnInput = getFeeMode(dlmm.lbPair, swapForY).feeOnInput;
+
+  updateReference(
+    dlmm.lbPair.activeId,
+    vParameterClone,
+    sParameters,
+    Number(dlmm.clock.unixTimestamp),
+  );
+
+  return {
+    vParameterClone,
+    binStep: dlmm.lbPair.binStep,
+    sParameters,
+    supportLimitOrder,
+    feeOnInput,
+  };
+}
+
+function findNextBinArray(
+  dlmm: DLMM,
+  swapForY: boolean,
+  activeId: number,
+  binArrays: BinArrayAccount[],
+) {
+  return findNextBinArrayWithLiquidity(
+    swapForY,
+    activeId,
+    dlmm.lbPair,
+    dlmm.binArrayBitmapExtension?.account ?? null,
+    binArrays,
+  );
+}
+
+/** Adds up to `count` bin arrays beyond the ones the quote reads. */
+function addExtraBinArrays(
+  dlmm: DLMM,
+  swapForY: boolean,
+  activeId: number,
+  binArrays: BinArrayAccount[],
+  binArraysForSwap: Set<Address>,
+  count: number,
+) {
+  let added = 0;
+  while (added < count) {
+    const binArray = findNextBinArray(dlmm, swapForY, activeId, binArrays);
+    if (binArray == null) break;
+
+    if (binArraysForSwap.has(binArray.publicKey)) {
+      activeId = swapForY ? activeId - 1 : activeId + 1;
+    } else {
+      binArraysForSwap.add(binArray.publicKey);
+      added++;
+      const [lowerBinId, upperBinId] = getBinArrayLowerUpperBinId(
+        binArray.account.index,
+      );
+      activeId = swapForY ? lowerBinId - 1 : upperBinId + 1;
+    }
+  }
+}
+
 export function swapQuoteExactOut(
   dlmm: DLMM,
   outAmount: bigint,
@@ -39,8 +113,6 @@ export function swapQuoteExactOut(
   binArrays: BinArrayAccount[],
   maxExtraBinArrays: number = 0,
 ): SwapQuoteExactOut {
-  const currentTimestamp = Number(dlmm.clock.unixTimestamp);
-
   const [inMint, outMint] = swapForY
     ? [dlmm.tokenX.mint, dlmm.tokenY.mint]
     : [dlmm.tokenY.mint, dlmm.tokenX.mint];
@@ -51,36 +123,28 @@ export function swapQuoteExactOut(
     dlmm.clock.epoch,
   ).amount;
 
-  if (maxExtraBinArrays < 0 || maxExtraBinArrays > MAX_EXTRA_BIN_ARRAYS) {
-    throw new DlmmSdkError(
-      "INVALID_MAX_EXTRA_BIN_ARRAYS",
-      `maxExtraBinArrays must be a value between 0 and ${MAX_EXTRA_BIN_ARRAYS}`,
-    );
-  }
+  assertMaxExtraBinArrays(maxExtraBinArrays);
 
-  let vParameterClone = Object.assign({}, dlmm.lbPair.vParameters);
+  const {
+    vParameterClone,
+    binStep,
+    sParameters,
+    supportLimitOrder,
+    feeOnInput,
+  } = prepareQuote(dlmm, swapForY);
   let activeId = dlmm.lbPair.activeId;
 
-  const binStep = dlmm.lbPair.binStep;
-  const sParameters = dlmm.lbPair.parameters;
-
-  const supportLimitOrder = isSupportLimitOrder(dlmm.lbPair);
-  const feeOnInput = getFeeMode(dlmm.lbPair, swapForY).feeOnInput;
-
-  updateReference(activeId, vParameterClone, sParameters, currentTimestamp);
-
   let startBinId: number | null = null;
-  let binArraysForSwap = new Map();
+  const binArraysForSwap = new Set<Address>();
   let actualInAmount: bigint = 0n;
   let feeAmount: bigint = 0n;
   let protocolFeeAmount: bigint = 0n;
 
   while (outAmountLeft !== 0n) {
-    let binArrayAccountToSwap = findNextBinArrayWithLiquidity(
+    const binArrayAccountToSwap = findNextBinArray(
+      dlmm,
       swapForY,
       activeId,
-      dlmm.lbPair,
-      dlmm.binArrayBitmapExtension?.account ?? null,
       binArrays,
     );
 
@@ -91,7 +155,7 @@ export function swapQuoteExactOut(
       );
     }
 
-    binArraysForSwap.set(binArrayAccountToSwap.publicKey, true);
+    binArraysForSwap.add(binArrayAccountToSwap.publicKey);
 
     if (isBinIdWithinBinArray(activeId, binArrayAccountToSwap.account.index)) {
       const bin = getBinFromBinArray(activeId, binArrayAccountToSwap.account);
@@ -124,11 +188,7 @@ export function swapQuoteExactOut(
     }
 
     if (outAmountLeft !== 0n) {
-      if (swapForY) {
-        activeId = activeId - 1;
-      } else {
-        activeId = activeId + 1;
-      }
+      activeId = swapForY ? activeId - 1 : activeId + 1;
     }
   }
 
@@ -154,53 +214,16 @@ export function swapQuoteExactOut(
     (actualInAmount * BigInt(BASIS_POINT_MAX + Math.trunc(allowedSlippage))) /
     BigInt(BASIS_POINT_MAX);
 
-  if (maxExtraBinArrays > 0 && maxExtraBinArrays <= MAX_EXTRA_BIN_ARRAYS) {
-    const extraBinArrays: Array<Address> = new Array<Address>();
+  addExtraBinArrays(
+    dlmm,
+    swapForY,
+    activeId,
+    binArrays,
+    binArraysForSwap,
+    maxExtraBinArrays,
+  );
 
-    while (extraBinArrays.length < maxExtraBinArrays) {
-      let binArrayAccountToSwap = findNextBinArrayWithLiquidity(
-        swapForY,
-        activeId,
-        dlmm.lbPair,
-        dlmm.binArrayBitmapExtension?.account ?? null,
-        binArrays,
-      );
-
-      if (binArrayAccountToSwap == null) {
-        break;
-      }
-
-      const binArrayAccountToSwapExisted = binArraysForSwap.has(
-        binArrayAccountToSwap.publicKey,
-      );
-
-      if (binArrayAccountToSwapExisted) {
-        if (swapForY) {
-          activeId = activeId - 1;
-        } else {
-          activeId = activeId + 1;
-        }
-      } else {
-        extraBinArrays.push(binArrayAccountToSwap.publicKey);
-        const [lowerBinId, upperBinId] = getBinArrayLowerUpperBinId(
-          binArrayAccountToSwap.account.index,
-        );
-
-        if (swapForY) {
-          activeId = lowerBinId - 1;
-        } else {
-          activeId = upperBinId + 1;
-        }
-      }
-    }
-
-    // save to binArraysForSwap result
-    extraBinArrays.forEach((binArrayPubkey) => {
-      binArraysForSwap.set(binArrayPubkey, true);
-    });
-  }
-
-  const binArraysPubkey = Array.from(binArraysForSwap.keys());
+  const binArraysPubkey = Array.from(binArraysForSwap);
 
   return {
     inAmount: actualInAmount,
@@ -222,20 +245,13 @@ export function swapQuote(
   isPartialFill?: boolean,
   maxExtraBinArrays: number = 0,
 ): SwapQuote {
-  const currentTimestamp = Number(dlmm.clock.unixTimestamp);
-
-  if (maxExtraBinArrays < 0 || maxExtraBinArrays > MAX_EXTRA_BIN_ARRAYS) {
-    throw new DlmmSdkError(
-      "INVALID_MAX_EXTRA_BIN_ARRAYS",
-      `maxExtraBinArrays must be a value between 0 and ${MAX_EXTRA_BIN_ARRAYS}`,
-    );
-  }
+  assertMaxExtraBinArrays(maxExtraBinArrays);
 
   const [inMint, outMint] = swapForY
     ? [dlmm.tokenX.mint, dlmm.tokenY.mint]
     : [dlmm.tokenY.mint, dlmm.tokenX.mint];
 
-  let transferFeeExcludedAmountIn = calculateTransferFeeExcludedAmount(
+  const transferFeeExcludedAmountIn = calculateTransferFeeExcludedAmount(
     inAmount,
     inMint,
     dlmm.clock.epoch,
@@ -243,44 +259,40 @@ export function swapQuote(
 
   let inAmountLeft = transferFeeExcludedAmountIn;
 
-  let vParameterClone = Object.assign({}, dlmm.lbPair.vParameters);
+  const {
+    vParameterClone,
+    binStep,
+    sParameters,
+    supportLimitOrder,
+    feeOnInput,
+  } = prepareQuote(dlmm, swapForY);
   let activeId = dlmm.lbPair.activeId;
 
-  const binStep = dlmm.lbPair.binStep;
-  const sParameters = dlmm.lbPair.parameters;
-  const supportLimitOrder = isSupportLimitOrder(dlmm.lbPair);
-  const feeOnInput = getFeeMode(dlmm.lbPair, swapForY).feeOnInput;
-
-  updateReference(activeId, vParameterClone, sParameters, currentTimestamp);
-
   let startBin: Bin | null = null;
-  let binArraysForSwap = new Map();
+  const binArraysForSwap = new Set<Address>();
   let totalOutAmount: bigint = 0n;
   let feeAmount: bigint = 0n;
   let protocolFeeAmount: bigint = 0n;
   let lastFilledActiveBinId = activeId;
 
   while (inAmountLeft !== 0n) {
-    let binArrayAccountToSwap = findNextBinArrayWithLiquidity(
+    const binArrayAccountToSwap = findNextBinArray(
+      dlmm,
       swapForY,
       activeId,
-      dlmm.lbPair,
-      dlmm.binArrayBitmapExtension?.account ?? null,
       binArrays,
     );
 
     if (binArrayAccountToSwap == null) {
-      if (isPartialFill) {
-        break;
-      } else {
-        throw new DlmmSdkError(
-          "SWAP_QUOTE_INSUFFICIENT_LIQUIDITY",
-          "Insufficient liquidity in binArrays for swapQuote",
-        );
-      }
+      if (isPartialFill) break;
+
+      throw new DlmmSdkError(
+        "SWAP_QUOTE_INSUFFICIENT_LIQUIDITY",
+        "Insufficient liquidity in binArrays for swapQuote",
+      );
     }
 
-    binArraysForSwap.set(binArrayAccountToSwap.publicKey, true);
+    binArraysForSwap.add(binArrayAccountToSwap.publicKey);
 
     if (isBinIdWithinBinArray(activeId, binArrayAccountToSwap.account.index)) {
       const bin = getBinFromBinArray(activeId, binArrayAccountToSwap.account);
@@ -317,16 +329,11 @@ export function swapQuote(
     }
 
     if (inAmountLeft !== 0n) {
-      if (swapForY) {
-        activeId = activeId - 1;
-      } else {
-        activeId = activeId + 1;
-      }
+      activeId = swapForY ? activeId - 1 : activeId + 1;
     }
   }
 
   if (!startBin) {
-    // The pool insufficient liquidity
     throw new DlmmSdkError(
       "SWAP_QUOTE_INSUFFICIENT_LIQUIDITY",
       "Insufficient liquidity",
@@ -369,53 +376,16 @@ export function swapQuote(
     dlmm.lbPair.binStep,
   );
 
-  if (maxExtraBinArrays > 0 && maxExtraBinArrays <= MAX_EXTRA_BIN_ARRAYS) {
-    const extraBinArrays: Array<Address> = new Array<Address>();
+  addExtraBinArrays(
+    dlmm,
+    swapForY,
+    activeId,
+    binArrays,
+    binArraysForSwap,
+    maxExtraBinArrays,
+  );
 
-    while (extraBinArrays.length < maxExtraBinArrays) {
-      let binArrayAccountToSwap = findNextBinArrayWithLiquidity(
-        swapForY,
-        activeId,
-        dlmm.lbPair,
-        dlmm.binArrayBitmapExtension?.account ?? null,
-        binArrays,
-      );
-
-      if (binArrayAccountToSwap == null) {
-        break;
-      }
-
-      const binArrayAccountToSwapExisted = binArraysForSwap.has(
-        binArrayAccountToSwap.publicKey,
-      );
-
-      if (binArrayAccountToSwapExisted) {
-        if (swapForY) {
-          activeId = activeId - 1;
-        } else {
-          activeId = activeId + 1;
-        }
-      } else {
-        extraBinArrays.push(binArrayAccountToSwap.publicKey);
-        const [lowerBinId, upperBinId] = getBinArrayLowerUpperBinId(
-          binArrayAccountToSwap.account.index,
-        );
-
-        if (swapForY) {
-          activeId = lowerBinId - 1;
-        } else {
-          activeId = upperBinId + 1;
-        }
-      }
-    }
-
-    // save to binArraysForSwap result
-    extraBinArrays.forEach((binArrayPubkey) => {
-      binArraysForSwap.set(binArrayPubkey, true);
-    });
-  }
-
-  const binArraysPubkey = Array.from(binArraysForSwap.keys());
+  const binArraysPubkey = Array.from(binArraysForSwap);
   const transferFeeExcludedAmountOut = calculateTransferFeeExcludedAmount(
     totalOutAmount,
     outMint,

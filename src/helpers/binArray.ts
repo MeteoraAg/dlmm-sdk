@@ -7,7 +7,6 @@ import {
 } from "@solana/kit";
 import {
   BIN_ARRAY_BITMAP_SIZE,
-  DEFAULT_ADDRESS,
   DEFAULT_BIN_PER_POSITION,
   EXTENSION_BINARRAY_BITMAP_SIZE,
   MAX_BIN_ARRAY_SIZE,
@@ -19,43 +18,25 @@ import {
   BinArrayAccount,
   BinArrayBitmapExtension,
   BinLiquidity,
-  BitmapType,
   LbPair,
-  RewardInfo,
 } from "../types";
 import { deriveBinArray } from "./derive";
 import { getBinArrayIndexesCoverage } from "./position";
 import { TokenScale } from "./token2022";
 
-/** private */
 function internalBitmapRange() {
   const lowerBinArrayIndex = -BIN_ARRAY_BITMAP_SIZE;
   const upperBinArrayIndex = BIN_ARRAY_BITMAP_SIZE - 1n;
   return [lowerBinArrayIndex, upperBinArrayIndex];
 }
 
-function buildBitmapFromU64Arrays(
-  u64Arrays: readonly bigint[],
-  type: BitmapType,
-) {
+const INTERNAL_BITMAP_BITS = 1024;
+
+function buildBitmapFromU64Arrays(u64Arrays: readonly bigint[]) {
   return u64Arrays.reduce(
     (bitmap, u64, i) => bitmap | (u64 << BigInt(i * 64)),
     0n,
   );
-}
-
-function bitmapTypeDetail(type: BitmapType) {
-  if (type == BitmapType.U1024) {
-    return {
-      bits: 1024,
-      bytes: 1024 / 8,
-    };
-  } else {
-    return {
-      bits: 512,
-      bytes: 512 / 8,
-    };
-  }
 }
 
 function testBit(number: bigint, bit: number) {
@@ -112,37 +93,21 @@ function findSetBit(
       : -(binArrayIndex + 1n) / BIN_ARRAY_BITMAP_SIZE - 1n;
   };
 
-  if (startIndex <= endIndex) {
-    for (let i = startIndex; i <= endIndex; i++) {
-      const binArrayOffset = Number(getBinArrayOffset(BigInt(i)));
-      const bitmapOffset = Number(getBitmapOffset(BigInt(i)));
-      const bitmapChunks =
-        i > 0
-          ? binArrayBitmapExtension.positiveBinArrayBitmap[bitmapOffset]
-          : binArrayBitmapExtension.negativeBinArrayBitmap[bitmapOffset];
-      const bitmap = buildBitmapFromU64Arrays(bitmapChunks, BitmapType.U512);
-      if (testBit(bitmap, binArrayOffset)) {
-        return i;
-      }
-    }
-  } else {
-    for (let i = startIndex; i >= endIndex; i--) {
-      const binArrayOffset = Number(getBinArrayOffset(BigInt(i)));
-      const bitmapOffset = Number(getBitmapOffset(BigInt(i)));
-      const bitmapChunks =
-        i > 0
-          ? binArrayBitmapExtension.positiveBinArrayBitmap[bitmapOffset]
-          : binArrayBitmapExtension.negativeBinArrayBitmap[bitmapOffset];
-      const bitmap = buildBitmapFromU64Arrays(bitmapChunks, BitmapType.U512);
-      if (testBit(bitmap, binArrayOffset)) {
-        return i;
-      }
+  const step = startIndex <= endIndex ? 1 : -1;
+  for (let i = startIndex; i !== endIndex + step; i += step) {
+    const binArrayOffset = Number(getBinArrayOffset(BigInt(i)));
+    const bitmapOffset = Number(getBitmapOffset(BigInt(i)));
+    const bitmapChunks =
+      i > 0
+        ? binArrayBitmapExtension.positiveBinArrayBitmap[bitmapOffset]
+        : binArrayBitmapExtension.negativeBinArrayBitmap[bitmapOffset];
+    if (testBit(buildBitmapFromU64Arrays(bitmapChunks), binArrayOffset)) {
+      return i;
     }
   }
 
   return null;
 }
-/** private */
 
 export function isOverflowDefaultBinArrayBitmap(binArrayIndex: bigint) {
   const [minBinArrayIndex, maxBinArrayIndex] = internalBitmapRange();
@@ -181,13 +146,10 @@ export function isBinIdWithinBinArray(activeId: number, binArrayIndex: bigint) {
 export function getBinFromBinArray(binId: number, binArray: BinArray): Bin {
   const [lowerBinId, upperBinId] = getBinArrayLowerUpperBinId(binArray.index);
 
-  let index = 0;
-  if (binId > 0) {
-    index = binId - lowerBinId;
-  } else {
-    const delta = upperBinId - binId;
-    index = Number(MAX_BIN_ARRAY_SIZE) - delta - 1;
-  }
+  const index =
+    binId > 0
+      ? binId - lowerBinId
+      : Number(MAX_BIN_ARRAY_SIZE) - (upperBinId - binId) - 1;
 
   return binArray.bins[index];
 }
@@ -207,95 +169,54 @@ export function findNextBinArrayIndexWithLiquidity(
         return null;
       }
       // When bin array index is negative, the MSB is smallest bin array index.
-
       const [minBinArrayIndex, maxBinArrayIndex] = extensionBitmapRange();
-
-      if (startBinArrayIndex < 0n) {
-        if (swapForY) {
-          const binArrayIndex = findSetBit(
-            Number(startBinArrayIndex),
-            Number(minBinArrayIndex),
-            binArrayBitmapExtension,
-          );
-
-          if (binArrayIndex !== null) {
-            return BigInt(binArrayIndex);
-          } else {
-            return null;
-          }
-        } else {
-          const binArrayIndex = findSetBit(
-            Number(startBinArrayIndex),
-            Number(-BIN_ARRAY_BITMAP_SIZE - 1n),
-            binArrayBitmapExtension,
-          );
-
-          if (binArrayIndex !== null) {
-            return BigInt(binArrayIndex);
-          } else {
-            // Move to internal bitmap
-            startBinArrayIndex = -BIN_ARRAY_BITMAP_SIZE;
-          }
-        }
+      const isNegative = startBinArrayIndex < 0n;
+      let endBinArrayIndex: bigint;
+      if (isNegative) {
+        endBinArrayIndex = swapForY
+          ? minBinArrayIndex
+          : -BIN_ARRAY_BITMAP_SIZE - 1n;
       } else {
-        if (swapForY) {
-          const binArrayIndex = findSetBit(
-            Number(startBinArrayIndex),
-            Number(BIN_ARRAY_BITMAP_SIZE),
-            binArrayBitmapExtension,
-          );
-
-          if (binArrayIndex !== null) {
-            return BigInt(binArrayIndex);
-          } else {
-            // Move to internal bitmap
-            startBinArrayIndex = BIN_ARRAY_BITMAP_SIZE - 1n;
-          }
-        } else {
-          const binArrayIndex = findSetBit(
-            Number(startBinArrayIndex),
-            Number(maxBinArrayIndex),
-            binArrayBitmapExtension,
-          );
-
-          if (binArrayIndex !== null) {
-            return BigInt(binArrayIndex);
-          } else {
-            return null;
-          }
-        }
+        endBinArrayIndex = swapForY ? BIN_ARRAY_BITMAP_SIZE : maxBinArrayIndex;
       }
-    } else {
-      // Internal bitmap
-      const bitmapType = BitmapType.U1024;
-      const bitmapDetail = bitmapTypeDetail(bitmapType);
-      const offset = startBinArrayIndex + BIN_ARRAY_BITMAP_SIZE;
 
-      const bitmap = buildBitmapFromU64Arrays(
-        lbPairState.binArrayBitmap,
-        bitmapType,
+      const binArrayIndex = findSetBit(
+        Number(startBinArrayIndex),
+        Number(endBinArrayIndex),
+        binArrayBitmapExtension,
       );
+      if (binArrayIndex !== null) {
+        return BigInt(binArrayIndex);
+      }
+
+      // The search ends unless it was heading towards the internal bitmap
+      if (isNegative === swapForY) {
+        return null;
+      }
+      startBinArrayIndex = isNegative
+        ? -BIN_ARRAY_BITMAP_SIZE
+        : BIN_ARRAY_BITMAP_SIZE - 1n;
+    } else {
+      const offset = startBinArrayIndex + BIN_ARRAY_BITMAP_SIZE;
+      const bitmap = buildBitmapFromU64Arrays(lbPairState.binArrayBitmap);
 
       if (swapForY) {
-        const upperBitRange = BigInt(bitmapDetail.bits - 1) - offset;
+        const upperBitRange = BigInt(INTERNAL_BITMAP_BITS - 1) - offset;
         const croppedBitmap = bitmap << upperBitRange;
 
-        const msb = mostSignificantBit(croppedBitmap, bitmapDetail.bits);
+        const msb = mostSignificantBit(croppedBitmap, INTERNAL_BITMAP_BITS);
 
         if (msb !== null) {
           return startBinArrayIndex - BigInt(msb);
         } else {
-          // Move to extension
           startBinArrayIndex = lowerBinArrayIndex - 1n;
         }
       } else {
-        const lowerBitRange = offset;
-        const croppedBitmap = bitmap >> lowerBitRange;
-        const lsb = leastSignificantBit(croppedBitmap, bitmapDetail.bits);
+        const croppedBitmap = bitmap >> offset;
+        const lsb = leastSignificantBit(croppedBitmap, INTERNAL_BITMAP_BITS);
         if (lsb !== null) {
           return startBinArrayIndex + BigInt(lsb);
         } else {
-          // Move to extension
           startBinArrayIndex = upperBinArrayIndex + 1n;
         }
       }
@@ -321,26 +242,15 @@ export function findNextBinArrayWithLiquidity(
     return null;
   }
 
-  const binArrayAccount = binArrays.find(
-    (ba) => ba.account.index === nearestBinArrayIndexWithLiquidity,
+  // Null when the cached bin arrays do not reach it, which gives a partial quote
+  return (
+    binArrays.find(
+      (ba) => ba.account.index === nearestBinArrayIndexWithLiquidity,
+    ) ?? null
   );
-  if (!binArrayAccount) {
-    // Cached bin array couldn't cover more bins, partial quoted.
-    return null;
-  }
-
-  return binArrayAccount;
 }
 
-/**
- * @deprecated Use `getBinArraysRequiredByPositionRange2` instead, unless you're manually constructing a transaction for v1 liquidity related endpoint such as addLiquidity, removeLiquidity, claimFee, etc.
- * Retrieves the bin arrays required to initialize multiple positions in continuous range.
- *
- * @param {Address} pair - The address of the pair.
- * @param {number} fromBinId - The starting bin ID.
- * @param {number} toBinId - The ending bin ID.
- * @return {[{key: Address, index: bigint }]} An array of bin arrays required for the given position range.
- */
+/** @deprecated Use `getBinArraysRequiredByPositionRange2`. This one always returns at least two bin arrays, which only the v1 liquidity instructions need. */
 export async function getBinArraysRequiredByPositionRange(
   pair: Address,
   fromBinId: number,
@@ -380,14 +290,7 @@ export async function getBinArraysRequiredByPositionRange(
   }));
 }
 
-/**
- * Retrieves the bin arrays required to initialize multiple positions in continuous range.
- *
- * @param {Address} pair - The address of the pair.
- * @param {number} fromBinId - The starting bin ID.
- * @param {number} toBinId - The ending bin ID.
- * @return {[{key: Address, index: bigint }]} An array of bin arrays required for the given position range.
- */
+/** The bin arrays that cover a bin range. */
 export async function getBinArraysRequiredByPositionRange2(
   pair: Address,
   fromBinId: number,
@@ -455,17 +358,14 @@ export function* enumerateBins(
   }
 }
 
-function isRewardInitialized(reward: RewardInfo) {
-  return reward.mint !== DEFAULT_ADDRESS;
-}
-
+/** The index is `null` for a bin outside the array, which the return type leaves out. */
 export function getBinIdIndexInBinArray(
   binId: number,
   lowerBinId: number,
   upperBinId: number,
-) {
+): number {
   if (binId < lowerBinId || binId > upperBinId) {
-    return null;
+    return null!;
   }
   return binId - lowerBinId;
 }
@@ -489,6 +389,7 @@ export function decodeRewardPerTokenStored(bin: Bin) {
   return [rewardPerTokenStored0, rewardPerTokenStored1];
 }
 
+/** `binArrayBitmapExtension` is `null` when no bin needs it, which the return type leaves out. */
 export async function getBinArrayInfoForNonContiguousBinIds(
   binIds: number[],
   programAddress: Address,
@@ -516,16 +417,13 @@ export async function getBinArrayInfoForNonContiguousBinIds(
     ),
   );
 
-  const binArrayAccountMetas: AccountMeta[] = binArrayPubkeys.map((pubkey) => {
-    return {
-      address: pubkey,
-      role: AccountRole.WRITABLE,
-    };
-  });
+  const binArrayAccountMetas: AccountMeta[] = binArrayPubkeys.map(
+    (address) => ({ address, role: AccountRole.WRITABLE }),
+  );
 
   return {
     binArrayAccountMetas,
-    binArrayBitmapExtension,
+    binArrayBitmapExtension: binArrayBitmapExtension!,
     binArrayIndexes: [...binArrayIndexes],
   };
 }

@@ -4,10 +4,11 @@ import {
   toAmountIntoBins,
 } from "../../helpers/rebalancePosition";
 import { getQPriceBaseFactor, getQPriceFromId } from "../price";
+import { sumAmountX, sumAmountY } from "./sum";
 import { BidAskParameters, LiquidityStrategyParameterBuilder } from "./index";
 
 function findY0(amountY: bigint, minDeltaId: number, maxDeltaId: number) {
-  if (minDeltaId > maxDeltaId || amountY <= 0n || amountY === 0n) {
+  if (minDeltaId > maxDeltaId || amountY <= 0n) {
     return 0n;
   }
 
@@ -58,7 +59,7 @@ function findBaseX0(
   const minBinId = activeId + minDeltaId;
   const maxBinId = activeId + maxDeltaId;
 
-  let baseFactor = getQPriceBaseFactor(binStep);
+  const baseFactor = getQPriceBaseFactor(binStep);
   let basePrice = getQPriceFromId(-maxBinId, binStep);
 
   for (let binId = minBinId; binId <= maxBinId; binId++) {
@@ -76,18 +77,13 @@ function findX0(
   binStep: number,
   activeId: number,
 ) {
-  if (minDeltaId > maxDeltaId || amountX <= 0n || amountX === 0n) {
+  if (minDeltaId > maxDeltaId || amountX <= 0n) {
     return 0n;
   }
   const fits = (x0: bigint) =>
-    getAmountInBinsAskSide(
-      activeId,
-      binStep,
-      minDeltaId,
-      maxDeltaId,
-      0n,
-      x0,
-    ).reduce((acc, bin) => acc + bin.amountX, 0n) <= amountX;
+    sumAmountX(
+      getAmountInBinsAskSide(activeId, binStep, minDeltaId, maxDeltaId, 0n, x0),
+    ) <= amountX;
 
   let x0 = findBaseX0(amountX, minDeltaId, maxDeltaId, binStep, activeId);
   while (x0 > 0n && !fits(x0)) {
@@ -159,19 +155,19 @@ export class SpotStrategyParameterBuilder implements LiquidityStrategyParameterB
 
     const x0 = amountY / BigInt(askBinCount);
 
-    const totalAmountX = toAmountIntoBins(
-      activeId,
-      minDeltaId,
-      maxDeltaId,
-      0n,
-      0n,
-      x0,
-      0n,
-      binStep,
-      favorXInActiveBin,
-    ).reduce((acc, bin) => {
-      return acc + bin.amountX;
-    }, 0n);
+    const totalAmountX = sumAmountX(
+      toAmountIntoBins(
+        activeId,
+        minDeltaId,
+        maxDeltaId,
+        0n,
+        0n,
+        x0,
+        0n,
+        binStep,
+        favorXInActiveBin,
+      ),
+    );
 
     return {
       base: x0,
@@ -199,19 +195,19 @@ export class SpotStrategyParameterBuilder implements LiquidityStrategyParameterB
 
     const y0 = amountXInQuoteValue / BigInt(maxDeltaId - minDeltaId + 1);
 
-    const amountY = toAmountIntoBins(
-      activeId,
-      minDeltaId,
-      maxDeltaId,
-      0n,
-      0n,
-      0n,
-      y0,
-      binStep,
-      favorXInActiveBin,
-    ).reduce((acc, bin) => {
-      return acc + bin.amountY;
-    }, 0n);
+    const amountY = sumAmountY(
+      toAmountIntoBins(
+        activeId,
+        minDeltaId,
+        maxDeltaId,
+        0n,
+        0n,
+        0n,
+        y0,
+        binStep,
+        favorXInActiveBin,
+      ),
+    );
 
     return {
       base: y0,

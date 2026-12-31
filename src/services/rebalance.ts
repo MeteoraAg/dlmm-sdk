@@ -20,11 +20,7 @@ import {
   U64_MAX,
 } from "../constants";
 import type { DLMM } from "../dlmm";
-import {
-  getInitializeBinArrayBitmapExtensionInstruction,
-  getInitializeBinArrayInstruction,
-  getRebalanceLiquidityInstruction,
-} from "../generated";
+import { getRebalanceLiquidityInstruction } from "../generated";
 import {
   chunkedGetMultipleAccountInfos,
   fetchBinArrayExistence,
@@ -32,7 +28,6 @@ import {
 import { isOverflowDefaultBinArrayBitmap } from "../helpers/binArray";
 import {
   deriveBinArray,
-  deriveEventAuthority,
   derivePlaceHolderAccountMeta,
 } from "../helpers/derive";
 import {
@@ -51,11 +46,7 @@ import {
   getSlippageMaxAmount,
   getSlippageMinAmount,
 } from "../helpers/slippage";
-import {
-  getOrCreateATAInstruction,
-  unwrapSOLInstruction,
-  wrapSOLInstruction,
-} from "../helpers/token";
+import { wrapSOLInstruction } from "../helpers/token";
 import {
   calculateTransferFeeExcludedAmount,
   calculateTransferFeeIncludedAmount,
@@ -73,6 +64,15 @@ import {
   ShrinkMode,
   StrategyType,
 } from "../types";
+import {
+  getEventAccounts,
+  getTokenAccounts,
+  initializeBinArrayInstruction,
+  initializeBitmapExtensionInstruction,
+  prepareUserTokens,
+  toWritable,
+  withRemainingAccounts,
+} from "./common";
 import { increasePositionLengthIxs } from "./position";
 import { resolveTokenTransferHook } from "./transferHook";
 
@@ -125,6 +125,15 @@ export async function simulateRebalancePositionWithStrategy(
   const { deposits, withdraws } =
     rebalanceStrategy.buildRebalanceStrategyParameters();
 
+  return simulateAndQuote(dlmm, rebalancePosition, deposits, withdraws);
+}
+
+async function simulateAndQuote(
+  dlmm: DLMM,
+  rebalancePosition: RebalancePosition,
+  deposits: RebalanceWithDeposit[],
+  withdraws: RebalanceWithWithdraw[],
+) {
   const simulationResult = await rebalancePosition.simulateRebalance(
     dlmm.rpc,
     dlmm.lbPair.binStep,
@@ -193,28 +202,19 @@ export async function quoteBinArrayAccountsRentalCost(
     accountPublicKeys,
   );
 
-  const binArrayAccounts = accounts.splice(0, binArrayPublicKeys.length);
-
   let binArrayCount = 0;
-  let bitmapExtensionCost = 0;
-
   const binArraySet = new Set<string>();
-
-  for (let i = 0; i < binArrayAccounts.length; i++) {
-    const binArrayAccount = binArrayAccounts[i];
-    const binArrayPubkey = binArrayPublicKeys[i];
-    if (!binArrayAccount.exists) {
-      binArrayCount++;
-    } else {
+  binArrayPublicKeys.forEach((binArrayPubkey, i) => {
+    if (accounts[i].exists) {
       binArraySet.add(binArrayPubkey);
+    } else {
+      binArrayCount++;
     }
-  }
+  });
 
-  if (binArrayBitmap !== null) {
-    const bitmapAccount = accounts.pop();
-    if (!bitmapAccount?.exists) {
-      bitmapExtensionCost = BIN_ARRAY_BITMAP_FEE;
-    }
+  let bitmapExtensionCost = 0;
+  if (binArrayBitmap !== null && !accounts[binArrayPublicKeys.length].exists) {
+    bitmapExtensionCost = BIN_ARRAY_BITMAP_FEE;
   }
 
   return {
@@ -245,28 +245,7 @@ export async function simulateRebalancePosition(
     pairAddress: dlmm.pubkey,
   });
 
-  const simulationResult = await rebalancePosition.simulateRebalance(
-    dlmm.rpc,
-    dlmm.lbPair.binStep,
-    dlmm.tokenX.mint.data.decimals,
-    dlmm.tokenY.mint.data.decimals,
-    withdraws,
-    deposits,
-  );
-
-  const binArrayQuoteResult = await quoteBinArrayAccountsRentalCost(
-    dlmm,
-    simulationResult.depositParams,
-    simulationResult.withdrawParams,
-    rebalancePosition.lbPair.activeId,
-    rebalancePosition.expandedBinRanges,
-  );
-
-  return {
-    rebalancePosition,
-    simulationResult,
-    ...binArrayQuoteResult,
-  };
+  return simulateAndQuote(dlmm, rebalancePosition, deposits, withdraws);
 }
 
 export async function rebalancePosition(
@@ -293,8 +272,6 @@ export async function rebalancePosition(
 
   const { slices, accounts: transferHookAccounts } =
     await dlmm.getTransferHookAccounts(owner.address, "both", "both");
-
-  const [eventAuthority] = await deriveEventAuthority(dlmm.programAddress);
 
   const preInstructions: Instruction[] = [];
 
@@ -326,71 +303,48 @@ export async function rebalancePosition(
 
   if (shouldClaimReward) {
     for (const [idx, reward] of dlmm.lbPair.rewardInfos.entries()) {
-      if (reward.mint !== DEFAULT_ADDRESS) {
-        const rewardTokenInfo = dlmm.rewards[idx];
-        const rewardTransferHookAccounts = await resolveTokenTransferHook(
-          dlmm,
-          rewardTokenInfo,
-          "fromPool",
-          owner.address,
-        );
-        slices.push({
-          accountsType: {
-            __kind: "TransferHookMultiReward",
-            fields: [idx],
-          },
-          length: rewardTransferHookAccounts.length,
-        });
+      if (reward.mint === DEFAULT_ADDRESS) continue;
 
-        transferHookAccounts.push(...rewardTransferHookAccounts);
+      const rewardTokenInfo = dlmm.rewards[idx]!;
+      const rewardTransferHookAccounts = await resolveTokenTransferHook(
+        dlmm,
+        rewardTokenInfo,
+        "fromPool",
+        owner.address,
+      );
+      slices.push({
+        accountsType: {
+          __kind: "TransferHookMultiReward",
+          fields: [idx],
+        },
+        length: rewardTransferHookAccounts.length,
+      });
+      transferHookAccounts.push(...rewardTransferHookAccounts);
 
-        const [userTokenRewardAddress] = await findAssociatedTokenPda({
-          mint: reward.mint,
+      const [userTokenReward] = await findAssociatedTokenPda({
+        mint: reward.mint,
+        owner: owner.address,
+        tokenProgram: rewardTokenInfo.owner,
+      });
+
+      preInstructions.push(
+        getCreateAssociatedTokenIdempotentInstruction({
+          payer: funder,
+          ata: userTokenReward,
           owner: owner.address,
+          mint: reward.mint,
           tokenProgram: rewardTokenInfo.owner,
-        });
+        }),
+      );
 
-        preInstructions.push(
-          getCreateAssociatedTokenIdempotentInstruction({
-            payer: funder,
-            ata: userTokenRewardAddress,
-            owner: owner.address,
-            mint: reward.mint,
-            tokenProgram: rewardTokenInfo.owner,
-          }),
-        );
-
-        const rewardVault: AccountMeta = {
-          address: reward.vault,
-          role: AccountRole.WRITABLE,
-        };
-
-        const userTokenReward: AccountMeta = {
-          address: userTokenRewardAddress,
-          role: AccountRole.WRITABLE,
-        };
-
-        const rewardMint: AccountMeta = {
-          address: reward.mint,
-          role: AccountRole.READONLY,
-        };
-
-        const rewardTokenProgram: AccountMeta = {
-          address: rewardTokenInfo.owner,
-          role: AccountRole.READONLY,
-        };
-
-        harvestRewardRemainingAccountMetas.push(
-          rewardVault,
-          userTokenReward,
-          rewardMint,
-          rewardTokenProgram,
-        );
-      }
+      harvestRewardRemainingAccountMetas.push(
+        toWritable(reward.vault),
+        toWritable(userTokenReward),
+        { address: reward.mint, role: AccountRole.READONLY },
+        { address: rewardTokenInfo.owner, role: AccountRole.READONLY },
+      );
     }
   }
-
-  const initBinArrayInstructions: Instruction[] = [];
 
   const { binArrayBitmap, binArrayIndexes } =
     await getRebalanceBinArrayIndexesAndBitmapCoverage(
@@ -426,23 +380,9 @@ export async function rebalancePosition(
   const passedBinArrays = windowBinArrays.filter(
     ({ index, exists }) => exists || requiredBinArrayIndexes.has(index),
   );
-  const binArrayPublicKeys = passedBinArrays.map(({ address }) => address);
-
-  for (const { index, address, exists } of passedBinArrays) {
-    if (!exists) {
-      initBinArrayInstructions.push(
-        getInitializeBinArrayInstruction(
-          {
-            binArray: address,
-            funder,
-            lbPair: dlmm.pubkey,
-            index,
-          },
-          { programAddress: dlmm.programAddress },
-        ),
-      );
-    }
-  }
+  const initBinArrayInstructions: Instruction[] = passedBinArrays
+    .filter(({ exists }) => !exists)
+    .map((binArray) => initializeBinArrayInstruction(dlmm, binArray, funder));
 
   if (binArrayBitmap !== null) {
     const [bitmapAccount] = await chunkedGetMultipleAccountInfos(dlmm.rpc, [
@@ -450,48 +390,31 @@ export async function rebalancePosition(
     ]);
 
     if (!bitmapAccount.exists) {
-      const initBitmapExtensionIx =
-        getInitializeBinArrayBitmapExtensionInstruction(
-          {
-            binArrayBitmapExtension: binArrayBitmap,
-            funder,
-            lbPair: dlmm.pubkey,
-          },
-          { programAddress: dlmm.programAddress },
-        );
-      preInstructions.push(initBitmapExtensionIx);
+      preInstructions.push(
+        initializeBitmapExtensionInstruction(dlmm, binArrayBitmap, funder),
+      );
     }
   }
 
   const passedBinArrayBitmap = passedBinArrays.some(({ index }) =>
     isOverflowDefaultBinArrayBitmap(index),
   )
-    ? windowBinArrayBitmap
-    : null;
+    ? (windowBinArrayBitmap ?? undefined)
+    : undefined;
 
-  const [
-    { ataPubKey: userTokenX, ix: createUserTokenXIx },
-    { ataPubKey: userTokenY, ix: createUserTokenYIx },
-  ] = await Promise.all([
-    getOrCreateATAInstruction(
-      dlmm.rpc,
-      dlmm.tokenX.publicKey,
-      owner.address,
-      dlmm.tokenX.owner,
-      funder,
-    ),
-    getOrCreateATAInstruction(
-      dlmm.rpc,
-      dlmm.tokenY.publicKey,
-      owner.address,
-      dlmm.tokenY.owner,
-      funder,
-    ),
-  ]);
-  createUserTokenXIx && preInstructions.push(createUserTokenXIx);
-  createUserTokenYIx && preInstructions.push(createUserTokenYIx);
+  const {
+    userTokens: [userTokenX, userTokenY],
+    preInstructions: userTokenInstructions,
+    postInstructions,
+  } = await prepareUserTokens(
+    dlmm,
+    owner,
+    [{ token: dlmm.tokenX }, { token: dlmm.tokenY }],
+    funder,
+  );
+  preInstructions.push(...userTokenInstructions);
 
-  slippage = capSlippagePercentage(slippage);
+  const cappedSlippage = capSlippagePercentage(slippage);
 
   const maxDepositXAmount = getSlippageMaxAmount(
     calculateTransferFeeIncludedAmount(
@@ -499,7 +422,7 @@ export async function rebalancePosition(
       dlmm.tokenX.mint,
       dlmm.clock.epoch,
     ).amount,
-    slippage,
+    cappedSlippage,
   );
 
   const maxDepositYAmount = getSlippageMaxAmount(
@@ -508,7 +431,7 @@ export async function rebalancePosition(
       dlmm.tokenY.mint,
       dlmm.clock.epoch,
     ).amount,
-    slippage,
+    cappedSlippage,
   );
 
   const minWithdrawXAmount = getSlippageMinAmount(
@@ -517,7 +440,7 @@ export async function rebalancePosition(
       dlmm.tokenX.mint,
       dlmm.clock.epoch,
     ).amount,
-    slippage,
+    cappedSlippage,
   );
 
   const minWithdrawYAmount = getSlippageMinAmount(
@@ -526,12 +449,9 @@ export async function rebalancePosition(
       dlmm.tokenY.mint,
       dlmm.clock.epoch,
     ).amount,
-    slippage,
+    cappedSlippage,
   );
 
-  const postInstructions: Array<Instruction> = [];
-
-  // Add wrapSOL instructions if tokenX or tokenY is NATIVE_MINT
   if (
     dlmm.tokenX.publicKey === NATIVE_MINT &&
     simulationResult.actualAmountXDeposited > 0n &&
@@ -583,16 +503,6 @@ export async function rebalancePosition(
     preInstructions.push(...wrapSOLIx);
   }
 
-  // Add unwrapSOL instructions if tokenX or tokenY is NATIVE_MINT
-  if (
-    (dlmm.tokenX.publicKey === NATIVE_MINT ||
-      dlmm.tokenY.publicKey === NATIVE_MINT) &&
-    !dlmm.opt?.skipSolWrappingOperation
-  ) {
-    const closeWrappedSOLIx = await unwrapSOLInstruction(owner);
-    closeWrappedSOLIx && postInstructions.push(closeWrappedSOLIx);
-  }
-
   const rebalanceLiquidityIx = getRebalanceLiquidityInstruction(
     {
       lbPair: dlmm.pubkey,
@@ -601,16 +511,10 @@ export async function rebalancePosition(
       owner,
       userTokenX,
       userTokenY,
-      reserveX: dlmm.lbPair.reserveX,
-      reserveY: dlmm.lbPair.reserveY,
-      tokenXMint: dlmm.tokenX.publicKey,
-      tokenYMint: dlmm.tokenY.publicKey,
-      tokenXProgram: dlmm.tokenX.owner,
-      tokenYProgram: dlmm.tokenY.owner,
+      ...getTokenAccounts(dlmm),
       memoProgram: MEMO_PROGRAM_ID,
       rentPayer: funder,
-      eventAuthority,
-      program: dlmm.programAddress,
+      ...(await getEventAccounts(dlmm)),
       params: {
         adds: depositParams,
         removes: withdrawParams,
@@ -632,34 +536,23 @@ export async function rebalancePosition(
     { programAddress: dlmm.programAddress },
   );
 
-  const instruction = {
-    ...rebalanceLiquidityIx,
-    accounts: [
-      ...rebalanceLiquidityIx.accounts,
-      ...transferHookAccounts,
-      ...binArrayPublicKeys.map((binArrayPubkey) => {
-        return {
-          address: binArrayPubkey,
-          role: AccountRole.WRITABLE,
-        };
-      }),
-      ...(harvestRewardRemainingAccountMetas.length > 0
-        ? [
-            derivePlaceHolderAccountMeta(dlmm.programAddress),
-            ...harvestRewardRemainingAccountMetas,
-          ]
-        : []),
-    ],
-  };
-
-  const rebalancePositionInstruction = [
-    ...preInstructions,
-    instruction,
-    ...postInstructions,
-  ];
+  const instruction = withRemainingAccounts(rebalanceLiquidityIx, [
+    ...transferHookAccounts,
+    ...passedBinArrays.map(({ address }) => toWritable(address)),
+    ...(harvestRewardRemainingAccountMetas.length > 0
+      ? [
+          derivePlaceHolderAccountMeta(dlmm.programAddress),
+          ...harvestRewardRemainingAccountMetas,
+        ]
+      : []),
+  ]);
 
   return {
     initBinArrayInstructions,
-    rebalancePositionInstruction,
+    rebalancePositionInstruction: [
+      ...preInstructions,
+      instruction,
+      ...postInstructions,
+    ],
   };
 }

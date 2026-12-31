@@ -9,8 +9,7 @@ export function getQPriceFromId(binId: number, binStep: number): bigint {
 export function getQPriceBaseFactor(binStep: number): bigint {
   const bps =
     (BigInt(binStep) << BigInt(SCALE_OFFSET)) / BigInt(BASIS_POINT_MAX);
-  const base = ONE + bps;
-  return base;
+  return ONE + bps;
 }
 
 export function getPriceOfBinByBinId(binId: number, binStep: number): Decimal {

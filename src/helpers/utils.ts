@@ -27,23 +27,12 @@ export function getProgramAddress(opt?: Opt) {
   return opt?.programAddress ?? LBCLMM_PROGRAM_IDS[cluster];
 }
 
-/**
- * Calculates the number of bins in a given range.
- *
- * @param minBinId The minimum bin id of the range.
- * @param maxBinId The maximum bin id of the range.
- * @returns The number of bins in the range.
- */
+/** The number of bins in a range, both ends included. */
 export function getBinCount(minBinId: number, maxBinId: number) {
   return maxBinId - minBinId + 1;
 }
 
-/**
- * Calculates the number of positions required to cover a range of bins.
- *
- * @param binCount The number of bins in the range.
- * @returns The number of positions required to cover the range of bins.
- */
+/** The number of positions of MAX_BINS_PER_POSITION bins that cover `binCount` bins. */
 export function getPositionCountByBinCount(binCount: number) {
   return Math.ceil(binCount / Number(MAX_BINS_PER_POSITION));
 }

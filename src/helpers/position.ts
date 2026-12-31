@@ -71,13 +71,13 @@ export async function getBinArrayAccountMetasCoverage(
 }
 
 export function getPositionBinsWithLiquidity(position: PositionData) {
-  return position.positionBinData.filter(
-    (b) =>
-      BigInt(b.positionLiquidity) !== 0n ||
-      BigInt(b.positionFeeXAmount.toString()) !== 0n ||
-      BigInt(b.positionFeeYAmount.toString()) !== 0n ||
-      BigInt(b.positionRewardAmount[0].toString()) !== 0n ||
-      BigInt(b.positionRewardAmount[1].toString()) !== 0n,
+  return position.positionBinData.filter((b) =>
+    [
+      b.positionLiquidity,
+      b.positionFeeXAmount,
+      b.positionFeeYAmount,
+      ...b.positionRewardAmount,
+    ].some((amount) => BigInt(amount) !== 0n),
   );
 }
 
@@ -102,16 +102,7 @@ export function isPositionNoReward(position: PositionData): boolean {
   return position.rewardOne === 0n && position.rewardTwo === 0n;
 }
 
-/**
- * Divides a range of bin IDs into chunks, each with a maximum length defined by POSITION_MAX_LENGTH,
- * and returns an array of objects representing the lower and upper bin IDs for each chunk.
- *
- * @param {number} minBinId - The starting bin ID of the range.
- * @param {number} maxBinId - The ending bin ID of the range.
- * @returns {{ lowerBinId: number; upperBinId: number }[]} An array of objects, each containing a
- *   'lowerBinId' and 'upperBinId', representing the range of bin IDs in each chunk.
- */
-
+/** Splits a bin range into ranges of up to POSITION_MAX_LENGTH bins. */
 export function chunkBinRangeIntoExtendedPositions(
   minBinId: number,
   maxBinId: number,
@@ -137,16 +128,7 @@ export function chunkBinRangeIntoExtendedPositions(
   return chunkedBinRange;
 }
 
-/**
- * Divides a range of bin IDs into chunks, each with a length defined by DEFAULT_BIN_PER_POSITION,
- * and returns an array of objects representing the lower and upper bin IDs for each chunk.
- * Mainly used for chunking bin range to execute multiple add/remove liquidity, claim fee/reward
- *
- * @param {number} minBinId - The starting bin ID of the range.
- * @param {number} maxBinId - The ending bin ID of the range.
- * @returns {{ lowerBinId: number; upperBinId: number }[]} An array of objects, each containing a
- *   'lowerBinId' and 'upperBinId', representing the range of bin IDs in each chunk.
- */
+/** Splits a bin range into ranges of up to `binPerChunk` bins, by default DEFAULT_BIN_PER_POSITION. */
 export function chunkBinRange(
   minBinId: number,
   maxBinId: number,
@@ -264,41 +246,20 @@ export function chunkPositionBinRange(
 }
 
 export function calculatePositionSize(binCount: number) {
-  const extraBinCount =
-    binCount > Number(DEFAULT_BIN_PER_POSITION)
-      ? binCount - Number(DEFAULT_BIN_PER_POSITION)
-      : 0;
+  const extraBinCount = Math.max(
+    binCount - Number(DEFAULT_BIN_PER_POSITION),
+    0,
+  );
   return 8 + POSITION_MIN_SIZE + extraBinCount * POSITION_BIN_DATA_SIZE;
 }
 
-/**
- * Get the minimum balance required to pay for the rent exemption of a
- * position with the given bin count.
- *
- * @param rpc The RPC of the Solana node.
- * @param binCount The number of bins in the position.
- * @returns The minimum balance required to pay for the rent exemption.
- */
+/** The rent-exempt minimum of a position with `binCount` bins. */
 export function getPositionRentExemption(rpc: DlmmRpc, binCount: number) {
   const size = calculatePositionSize(binCount);
   return rpc.getMinimumBalanceForRentExemption(BigInt(size)).send();
 }
 
-/**
- * Calculate the minimum lamports required to expand a position to a given
- * width.
- *
- * The function takes into account the current width of the position and the
- * width to expand to. If the expanded width is less than or equal to the
- * default bin count per position, the function returns 0.
- *
- * @param currentMinBinId The current minimum bin ID of the position.
- * @param currentMaxBinId The current maximum bin ID of the position.
- * @param rpc The RPC of the Solana node.
- * @param binCountToExpand The number of bins to expand the position by.
- * @returns The minimum lamports required to expand the position to the given
- * width.
- */
+/** The lamports that `binCountToExpand` more bins add to the rent of a position. Bins within DEFAULT_BIN_PER_POSITION cost nothing. */
 export async function getPositionExpandRentExemption(
   currentMinBinId: number,
   currentMaxBinId: number,
@@ -309,45 +270,30 @@ export async function getPositionExpandRentExemption(
   const positionWidthAfterExpand = currentPositionWidth + binCountToExpand;
   if (positionWidthAfterExpand <= Number(DEFAULT_BIN_PER_POSITION)) {
     return 0n;
-  } else {
-    const binCountInExpandedBytes =
-      positionWidthAfterExpand -
-      Math.max(currentPositionWidth, Number(DEFAULT_BIN_PER_POSITION));
-    const expandSize = binCountInExpandedBytes * POSITION_BIN_DATA_SIZE;
-    const [minimumLamports, rentExemptionLamports] = await Promise.all([
-      rpc.getMinimumBalanceForRentExemption(0n).send(),
-      rpc.getMinimumBalanceForRentExemption(BigInt(expandSize)).send(),
-    ]);
-
-    return rentExemptionLamports - minimumLamports;
   }
+
+  const binCountInExpandedBytes =
+    positionWidthAfterExpand -
+    Math.max(currentPositionWidth, Number(DEFAULT_BIN_PER_POSITION));
+  const expandSize = binCountInExpandedBytes * POSITION_BIN_DATA_SIZE;
+  const [minimumLamports, rentExemptionLamports] = await Promise.all([
+    rpc.getMinimumBalanceForRentExemption(0n).send(),
+    rpc.getMinimumBalanceForRentExemption(BigInt(expandSize)).send(),
+  ]);
+
+  return rentExemptionLamports - minimumLamports;
 }
 
-/**
- * Calculate the number of extended bins in a position.
- *
- * @param minBinId The minimum bin ID of the position.
- * @param maxBinId The maximum bin ID of the position.
- * @returns The number of extended bins in the position. If the position width is
- * less than or equal to the default bin count per position, returns 0.
- */
+/** The number of bins a position has beyond DEFAULT_BIN_PER_POSITION. */
 export function getExtendedPositionBinCount(
   minBinId: number,
   maxBinId: number,
 ) {
   const width = maxBinId - minBinId + 1;
-  const extended = width - Number(DEFAULT_BIN_PER_POSITION);
-
-  return extended <= 0 ? 0 : extended;
+  return Math.max(width - Number(DEFAULT_BIN_PER_POSITION), 0);
 }
 
-/**
- * Decode the extended position data.
- *
- * @param base The base position with the base data.
- * @param bytes The buffer of bytes to decode.
- * @returns The decoded extended position data.
- */
+/** Decodes the bins of a position beyond DEFAULT_BIN_PER_POSITION. */
 export function decodeExtendedPosition(
   base: PositionV2,
   bytes: ReadonlyUint8Array,

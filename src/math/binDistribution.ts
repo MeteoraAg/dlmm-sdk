@@ -82,20 +82,13 @@ export function findOptimumDecompressMultiplier(
   let multiplier = 10n ** BigInt(tokenDecimal);
 
   while (multiplier !== 0n) {
-    let found = true;
-
-    for (const [_binId, amount] of binAmount) {
-      const compressedAmount = amount / multiplier;
-      if (compressedAmount === 0n) {
-        multiplier = multiplier / 10n;
-        found = false;
-        break;
-      }
-    }
-
-    if (found) {
+    const fitsEveryBin = [...binAmount.values()].every(
+      (amount) => amount / multiplier !== 0n,
+    );
+    if (fitsEveryBin) {
       return multiplier;
     }
+    multiplier = multiplier / 10n;
   }
 
   throw "Couldn't find optimum multiplier";

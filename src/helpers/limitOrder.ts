@@ -27,23 +27,6 @@ import { binIdToBinArrayIndex, getBinFromBinArray } from "./binArray";
 import { deriveBinArray } from "./derive";
 import { calculateTransferFeeExcludedAmount } from "./token2022";
 
-export function decodeLimitOrderBinData(
-  limitOrder: LimitOrder,
-  bytes: ReadonlyUint8Array,
-): LimitOrderBinData[] {
-  const limitOrderBinData: LimitOrderBinData[] = [];
-
-  for (let i = 0; i < limitOrder.binCount; i++) {
-    const offset = i * LIMIT_ORDER_BIN_DATA_SIZE;
-    const data = bytes.subarray(offset, offset + LIMIT_ORDER_BIN_DATA_SIZE);
-    const decodedLimitOrderBinData = getLimitOrderBinDataDecoder().decode(data);
-
-    limitOrderBinData.push(decodedLimitOrderBinData);
-  }
-
-  return limitOrderBinData;
-}
-
 export interface ILimitOrderBinData {
   amount(): bigint;
   age(): number;
@@ -103,6 +86,21 @@ export interface ParsedLimitOrder {
   transferFeeExcludedWithdrawableAmountY: string;
 }
 
+export function decodeLimitOrderBinData(
+  limitOrder: LimitOrder,
+  bytes: ReadonlyUint8Array,
+): LimitOrderBinData[] {
+  const limitOrderBinData: LimitOrderBinData[] = [];
+
+  for (let i = 0; i < limitOrder.binCount; i++) {
+    const offset = i * LIMIT_ORDER_BIN_DATA_SIZE;
+    const data = bytes.subarray(offset, offset + LIMIT_ORDER_BIN_DATA_SIZE);
+    limitOrderBinData.push(getLimitOrderBinDataDecoder().decode(data));
+  }
+
+  return limitOrderBinData;
+}
+
 export class LimitOrderBinDataWrapper implements ILimitOrderBinData {
   constructor(public inner: LimitOrderBinData) {}
 
@@ -157,8 +155,7 @@ export class LimitOrderV1Wrapper implements ILimitOrder {
   getBinArrayIndexesCoverage(): bigint[] {
     const binArrayIndexes = new Set<bigint>();
     for (const bin of this.limitOrderBinData) {
-      const binArrayIndex = binIdToBinArrayIndex(bin.binId());
-      binArrayIndexes.add(binArrayIndex);
+      binArrayIndexes.add(binIdToBinArrayIndex(bin.binId()));
     }
 
     return [...binArrayIndexes];
@@ -201,6 +198,10 @@ export class LimitOrderV1Wrapper implements ILimitOrder {
     const tokenYUiMultiplier = new Decimal(10).pow(
       new Decimal(quoteMint.data.decimals),
     );
+    const toUiX = (amount: bigint) =>
+      new Decimal(amount.toString()).div(tokenXUiMultiplier).toFixed();
+    const toUiY = (amount: bigint) =>
+      new Decimal(amount.toString()).div(tokenYUiMultiplier).toFixed();
 
     for (const loBin of this.limitOrderBinData) {
       const binArrayIndex = binIdToBinArrayIndex(loBin.binId());
@@ -235,8 +236,6 @@ export class LimitOrderV1Wrapper implements ILimitOrder {
       let filledAmountY = 0n;
       let unFilledAmountX = 0n;
       let unFilledAmountY = 0n;
-      let feeAmountX = 0n;
-      let feeAmountY = 0n;
 
       if (loBin.isAsk()) {
         depositAmountX = loBin.amount();
@@ -250,8 +249,8 @@ export class LimitOrderV1Wrapper implements ILimitOrder {
         swappedAmountX = updatedLimitOrderAmount.swappedAmount;
       }
 
-      feeAmountX = updatedLimitOrderAmount.feeXAmount;
-      feeAmountY = updatedLimitOrderAmount.feeYAmount;
+      const feeAmountX = updatedLimitOrderAmount.feeXAmount;
+      const feeAmountY = updatedLimitOrderAmount.feeYAmount;
 
       totalFeeAmountX = totalFeeAmountX + feeAmountX;
       totalFeeAmountY = totalFeeAmountY + feeAmountY;
@@ -267,37 +266,17 @@ export class LimitOrderV1Wrapper implements ILimitOrder {
       parsedLimitOrderBinData.push({
         binId: loBin.binId(),
         empty: loBin.isEmpty(),
-        depositAmountX: new Decimal(depositAmountX.toString())
-          .div(tokenXUiMultiplier)
-          .toFixed(),
-        depositAmountY: new Decimal(depositAmountY.toString())
-          .div(tokenYUiMultiplier)
-          .toFixed(),
-        unfilledAmountX: new Decimal(unFilledAmountX.toString())
-          .div(tokenXUiMultiplier)
-          .toFixed(),
-        unfilledAmountY: new Decimal(unFilledAmountY.toString())
-          .div(tokenYUiMultiplier)
-          .toFixed(),
-        swappedAmountX: new Decimal(swappedAmountX.toString())
-          .div(tokenXUiMultiplier)
-          .toFixed(),
-        swappedAmountY: new Decimal(swappedAmountY.toString())
-          .div(tokenYUiMultiplier)
-          .toFixed(),
+        depositAmountX: toUiX(depositAmountX),
+        depositAmountY: toUiY(depositAmountY),
+        unfilledAmountX: toUiX(unFilledAmountX),
+        unfilledAmountY: toUiY(unFilledAmountY),
+        swappedAmountX: toUiX(swappedAmountX),
+        swappedAmountY: toUiY(swappedAmountY),
         isAskSide: loBin.isAsk(),
-        filledAmountX: new Decimal(filledAmountX.toString())
-          .div(tokenXUiMultiplier)
-          .toFixed(),
-        filledAmountY: new Decimal(filledAmountY.toString())
-          .div(tokenYUiMultiplier)
-          .toFixed(),
-        feeAmountX: new Decimal(feeAmountX.toString())
-          .div(tokenXUiMultiplier)
-          .toFixed(),
-        feeAmountY: new Decimal(feeAmountY.toString())
-          .div(tokenYUiMultiplier)
-          .toFixed(),
+        filledAmountX: toUiX(filledAmountX),
+        filledAmountY: toUiY(filledAmountY),
+        feeAmountX: toUiX(feeAmountX),
+        feeAmountY: toUiY(feeAmountY),
         status: limitOrderStatus,
       });
     }
@@ -323,47 +302,23 @@ export class LimitOrderV1Wrapper implements ILimitOrder {
       ).amount;
 
     return {
-      totalDepositAmountX: new Decimal(totalAmountXDeposited.toString())
-        .div(tokenXUiMultiplier)
-        .toFixed(),
-      totalDepositAmountY: new Decimal(totalAmountYDeposited.toString())
-        .div(tokenYUiMultiplier)
-        .toFixed(),
+      totalDepositAmountX: toUiX(totalAmountXDeposited),
+      totalDepositAmountY: toUiY(totalAmountYDeposited),
       limitOrderBinData: parsedLimitOrderBinData,
-      totalUnfilledAmountX: new Decimal(totalUnfilledAmountX.toString())
-        .div(tokenXUiMultiplier)
-        .toFixed(),
-      totalUnfilledAmountY: new Decimal(totalUnfilledAmountY.toString())
-        .div(tokenYUiMultiplier)
-        .toFixed(),
-      totalFilledAmountX: new Decimal(totalFilledAmountX.toString())
-        .div(tokenXUiMultiplier)
-        .toFixed(),
-      totalFilledAmountY: new Decimal(totalFilledAmountY.toString())
-        .div(tokenYUiMultiplier)
-        .toFixed(),
-      totalSwappedAmountX: new Decimal(totalSwappedAmountX.toString())
-        .div(tokenXUiMultiplier)
-        .toFixed(),
-      totalSwappedAmountY: new Decimal(totalSwappedAmountY.toString())
-        .div(tokenYUiMultiplier)
-        .toFixed(),
-      totalFeeAmountX: new Decimal(totalFeeAmountX.toString())
-        .div(tokenXUiMultiplier)
-        .toFixed(),
-      totalFeeAmountY: new Decimal(totalFeeAmountY.toString())
-        .div(tokenYUiMultiplier)
-        .toFixed(),
-      transferFeeExcludedWithdrawableAmountX: new Decimal(
-        transferFeeExcludedWithdrawableAmountX.toString(),
-      )
-        .div(tokenXUiMultiplier)
-        .toFixed(),
-      transferFeeExcludedWithdrawableAmountY: new Decimal(
-        transferFeeExcludedWithdrawableAmountY.toString(),
-      )
-        .div(tokenYUiMultiplier)
-        .toFixed(),
+      totalUnfilledAmountX: toUiX(totalUnfilledAmountX),
+      totalUnfilledAmountY: toUiY(totalUnfilledAmountY),
+      totalFilledAmountX: toUiX(totalFilledAmountX),
+      totalFilledAmountY: toUiY(totalFilledAmountY),
+      totalSwappedAmountX: toUiX(totalSwappedAmountX),
+      totalSwappedAmountY: toUiY(totalSwappedAmountY),
+      totalFeeAmountX: toUiX(totalFeeAmountX),
+      totalFeeAmountY: toUiY(totalFeeAmountY),
+      transferFeeExcludedWithdrawableAmountX: toUiX(
+        transferFeeExcludedWithdrawableAmountX,
+      ),
+      transferFeeExcludedWithdrawableAmountY: toUiY(
+        transferFeeExcludedWithdrawableAmountY,
+      ),
     };
   }
 }

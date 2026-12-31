@@ -9,9 +9,7 @@ import {
   type Account,
   AccountRole,
   Address,
-  address,
   assertAccountExists,
-  type EncodedAccount,
   fetchEncodedAccount,
   getAddressDecoder,
   Instruction,
@@ -55,7 +53,7 @@ import {
   binIdToBinArrayIndex,
   isOverflowDefaultBinArrayBitmap,
 } from "../helpers/binArray";
-import { deriveEventAuthority, derivePosition } from "../helpers/derive";
+import { derivePosition } from "../helpers/derive";
 import { getTokenProgramId, isSupportLimitOrder } from "../helpers/lbPair";
 import {
   getBinArrayIndexesCoverage,
@@ -68,11 +66,13 @@ import {
   TokenScale,
 } from "../helpers/token2022";
 import {
+  chunks,
   encodePositionPermissions,
   getProgramAddress,
   Opt,
 } from "../helpers/utils";
 import { mulShr, Rounding, wrappingSubU128 } from "../math/utils";
+import { SYSVAR_CLOCK_ADDRESS } from "../sysvars";
 import {
   BinArray,
   BinLiquidity,
@@ -86,7 +86,6 @@ import {
   PositionData,
   PositionInfo,
   PositionPermission,
-  PositionVersion,
   ResizeSide,
   TokenReserve,
   TQuoteCreatePositionParams,
@@ -96,17 +95,11 @@ import {
   createBinArraysIfNeeded,
   getBinsInRange,
 } from "./bins";
-
-const SYSVAR_CLOCK_ADDRESS = address(
-  "SysvarC1ock11111111111111111111111111111111",
-);
-const SYSVAR_RENT_ADDRESS = address(
-  "SysvarRent111111111111111111111111111111111",
-);
-function existingAccount(account: MaybeEncodedAccount): EncodedAccount {
-  assertAccountExists(account);
-  return account;
-}
+import {
+  existingAccount,
+  getEventAccounts,
+  withRemainingAccounts,
+} from "./common";
 
 export interface CreateEmptyPositionParams {
   positionPubKey: TransactionSigner;
@@ -141,6 +134,107 @@ export interface EnablePositionPermissionlessClaimFeeParams {
   owner: TransactionSigner;
 }
 
+/** Fetches the bin arrays the positions cover, in the same requests as `otherKeys`. */
+export async function fetchPositionAccounts(
+  rpc: DlmmRpc,
+  programAddress: Address,
+  positions: IPosition[],
+  otherKeys: Address[],
+) {
+  const binArrayKeys = [
+    ...new Set(
+      (
+        await Promise.all(
+          positions.map((position) =>
+            position.getBinArrayKeysCoverage(programAddress),
+          ),
+        )
+      ).flat(),
+    ),
+  ];
+  const accounts = await chunkedGetMultipleAccountInfos(rpc, [
+    ...otherKeys,
+    ...binArrayKeys,
+  ]);
+
+  const binArrayMap = new Map<string, BinArray>();
+  accounts.slice(otherKeys.length).forEach((account, i) => {
+    if (account.exists) {
+      binArrayMap.set(binArrayKeys[i], decodeBinArray(account).data);
+    }
+  });
+
+  return { otherAccounts: accounts.slice(0, otherKeys.length), binArrayMap };
+}
+
+/** A position of the pair of `dlmm`, with its amounts, fees and rewards. */
+export async function toLbPosition(
+  dlmm: DLMM,
+  lbPair: LbPair,
+  clock: Clock,
+  position: IPosition,
+  binArrayMap: Map<string, BinArray>,
+): Promise<LbPosition> {
+  return {
+    publicKey: position.address(),
+    positionData: await processPosition(
+      dlmm.programAddress,
+      lbPair,
+      clock,
+      position,
+      dlmm.tokenX.mint,
+      dlmm.tokenY.mint,
+      dlmm.rewards[0]?.mint,
+      dlmm.rewards[1]?.mint,
+      binArrayMap,
+    ),
+    version: position.version(),
+  };
+}
+
+/** Decodes the reserves, mints and reward mints of a pair, in that order. */
+function decodePairTokens(
+  lbPairKey: Address,
+  lbPair: LbPair,
+  accounts: MaybeEncodedAccount[],
+) {
+  const [reserveX, reserveY, mintX, mintY, ...rewardMints] = accounts;
+  if (!reserveX.exists || !reserveY.exists)
+    throw new Error(`Reserve account for LB Pair ${lbPairKey} not found`);
+  const reserveXAmount = decodeToken(reserveX).data.amount;
+  const reserveYAmount = decodeToken(reserveY).data.amount;
+
+  if (!mintX.exists || !mintY.exists)
+    throw new Error(`Mint account for LB Pair ${lbPairKey} not found`);
+  const { tokenXProgram, tokenYProgram } = getTokenProgramId(lbPair);
+
+  // These reserves only serve to process positions, so they need no transfer hook accounts
+  const tokenX: TokenReserve = {
+    publicKey: lbPair.tokenXMint,
+    reserve: lbPair.reserveX,
+    amount: reserveXAmount,
+    mint: decodeMint(mintX),
+    owner: tokenXProgram,
+    transferHookAccountMetas: [],
+  };
+  const tokenY: TokenReserve = {
+    publicKey: lbPair.tokenYMint,
+    reserve: lbPair.reserveY,
+    amount: reserveYAmount,
+    mint: decodeMint(mintY),
+    owner: tokenYProgram,
+    transferHookAccountMetas: [],
+  };
+
+  const [rewardMint0, rewardMint1] = rewardMints.map((account, i) =>
+    lbPair.rewardInfos[i].mint === DEFAULT_ADDRESS
+      ? null
+      : decodeMint(existingAccount(account)),
+  );
+
+  return { tokenX, tokenY, rewardMint0, rewardMint1 };
+}
+
 export async function getAllLbPairPositionsByUser(
   rpc: DlmmRpc,
   userPubKey: Address,
@@ -149,7 +243,7 @@ export async function getAllLbPairPositionsByUser(
 ): Promise<Map<string, PositionInfo>> {
   const programAddress = getProgramAddress(opt);
 
-  const positionsV2 = await chunkedGetProgramAccounts(
+  const positionAccounts = await chunkedGetProgramAccounts(
     rpc,
     programAddress,
     [positionV2Filter(), positionOwnerFilter(userPubKey)],
@@ -157,209 +251,77 @@ export async function getAllLbPairPositionsByUser(
     getPositionsOpt?.onChunkFetched,
     getPositionsOpt?.isParallelExecution,
   );
-
-  const positionWrappers: IPosition[] = [
-    ...positionsV2.map((p) => wrapPosition(p.pubkey, p.account)),
-  ];
-
-  const binArrayPubkeySetV2 = new Set<Address>();
-  const lbPairSetV2 = new Set<Address>();
-
-  await Promise.all(
-    positionWrappers.map(async (p) => {
-      const binArrayKeys = await p.getBinArrayKeysCoverage(programAddress);
-      binArrayKeys.forEach((binArrayKey) => {
-        binArrayPubkeySetV2.add(binArrayKey);
-      });
-      lbPairSetV2.add(p.lbPair());
-    }),
+  const positions = positionAccounts.map((p) =>
+    wrapPosition(p.pubkey, p.account),
   );
+  const lbPairKeys = [...new Set(positions.map((p) => p.lbPair()))];
 
-  const binArrayPubkeyArrayV2 = Array.from(binArrayPubkeySetV2);
-  const lbPairKeys = Array.from(lbPairSetV2);
+  const {
+    otherAccounts: [clockAccount, ...lbPairAccounts],
+    binArrayMap,
+  } = await fetchPositionAccounts(rpc, programAddress, positions, [
+    SYSVAR_CLOCK_ADDRESS,
+    ...lbPairKeys,
+  ]);
 
-  const [clockAccInfo, ...binArraysAccInfo] =
-    await chunkedGetMultipleAccountInfos(rpc, [
-      SYSVAR_CLOCK_ADDRESS,
-      ...binArrayPubkeyArrayV2,
-      ...lbPairKeys,
-    ]);
-
-  const positionBinArraysMapV2 = new Map();
-
-  for (let i = 0; i < binArrayPubkeyArrayV2.length; i++) {
-    const binArrayPubkey = binArrayPubkeyArrayV2[i];
-    const binArrayAccInfoBufferV2 = binArraysAccInfo[i];
-    if (binArrayAccInfoBufferV2.exists) {
-      const binArrayAccInfo = decodeBinArray(binArrayAccInfoBufferV2).data;
-      positionBinArraysMapV2.set(binArrayPubkey, binArrayAccInfo);
-    }
-  }
-
-  const lbPairMap = new Map<string, LbPair>();
-  for (let i = binArrayPubkeyArrayV2.length; i < binArraysAccInfo.length; i++) {
-    const lbPairPubkey = lbPairKeys[i - binArrayPubkeyArrayV2.length];
-    const lbPairAccInfoBufferV2 = binArraysAccInfo[i];
-    if (!lbPairAccInfoBufferV2.exists)
-      throw new Error(`LB Pair account ${lbPairPubkey} not found`);
-    const lbPairAccInfo = decodeLbPair(lbPairAccInfoBufferV2).data;
-    lbPairMap.set(lbPairPubkey, lbPairAccInfo);
-  }
-
-  const accountKeys = Array.from(lbPairMap.values())
-    .map(({ reserveX, reserveY, tokenXMint, tokenYMint, rewardInfos }) => [
-      reserveX,
-      reserveY,
-      tokenXMint,
-      tokenYMint,
-      rewardInfos[0].mint,
-      rewardInfos[1].mint,
-    ])
-    .flat();
-
-  const accountInfos = await chunkedGetMultipleAccountInfos(rpc, accountKeys);
-
-  const lbPairReserveMap = new Map<
-    string,
-    { reserveX: bigint; reserveY: bigint }
-  >();
-
-  const lbPairMintMap = new Map<
-    string,
-    {
-      mintX: Account<Mint>;
-      mintY: Account<Mint>;
-      rewardMint0: Account<Mint> | null;
-      rewardMint1: Account<Mint> | null;
-    }
-  >();
-
-  lbPairKeys.forEach((lbPair, idx) => {
-    const index = idx * 6;
-    const reserveXAccount = accountInfos[index];
-    const reserveYAccount = accountInfos[index + 1];
-
-    if (!reserveXAccount.exists || !reserveYAccount.exists)
-      throw new Error(`Reserve account for LB Pair ${lbPair} not found`);
-
-    const reserveAccX = decodeToken(reserveXAccount).data;
-    const reserveAccY = decodeToken(reserveYAccount).data;
-
-    lbPairReserveMap.set(lbPair, {
-      reserveX: reserveAccX.amount,
-      reserveY: reserveAccY.amount,
-    });
-
-    const mintXAccount = accountInfos[index + 2];
-    const mintYAccount = accountInfos[index + 3];
-    if (!mintXAccount.exists || !mintYAccount.exists)
-      throw new Error(`Mint account for LB Pair ${lbPair} not found`);
-
-    const mintX = decodeMint(mintXAccount);
-
-    const mintY = decodeMint(mintYAccount);
-
-    const rewardMint0Account = accountInfos[index + 4];
-    const rewardMint1Account = accountInfos[index + 5];
-
-    const lbPairState = lbPairMap.get(lbPair);
-
-    let rewardMint0: Account<Mint> | null = null;
-    let rewardMint1: Account<Mint> | null = null;
-
-    if (lbPairState.rewardInfos[0].mint !== DEFAULT_ADDRESS) {
-      rewardMint0 = decodeMint(existingAccount(rewardMint0Account));
-    }
-
-    if (lbPairState.rewardInfos[1].mint !== DEFAULT_ADDRESS) {
-      rewardMint1 = decodeMint(existingAccount(rewardMint1Account));
-    }
-
-    lbPairMintMap.set(lbPair, {
-      mintX,
-      mintY,
-      rewardMint0,
-      rewardMint1,
-    });
+  const lbPairs = lbPairAccounts.map((account, i) => {
+    if (!account.exists)
+      throw new Error(`LB Pair account ${lbPairKeys[i]} not found`);
+    return decodeLbPair(account).data;
   });
 
-  const clock: Clock = ClockLayout.decode(existingAccount(clockAccInfo).data);
+  const tokenAccounts = await chunkedGetMultipleAccountInfos(
+    rpc,
+    lbPairs.flatMap(
+      ({ reserveX, reserveY, tokenXMint, tokenYMint, rewardInfos }) => [
+        reserveX,
+        reserveY,
+        tokenXMint,
+        tokenYMint,
+        rewardInfos[0].mint,
+        rewardInfos[1].mint,
+      ],
+    ),
+  );
+  const tokens = chunks(tokenAccounts, 6).map((accounts, i) =>
+    decodePairTokens(lbPairKeys[i], lbPairs[i], accounts),
+  );
 
-  const positionsMap: Map<
-    string,
-    {
-      publicKey: Address;
-      lbPair: LbPair;
-      tokenX: TokenReserve;
-      tokenY: TokenReserve;
-      lbPairPositionsData: Array<{
-        publicKey: Address;
-        positionData: PositionData;
-        version: PositionVersion;
-      }>;
-    }
-  > = new Map();
+  const clock: Clock = ClockLayout.decode(existingAccount(clockAccount).data);
 
-  for (const position of positionWrappers) {
-    const lbPair = position.lbPair();
-    const positionPubkey = position.address();
-    const version = position.version();
+  const positionsMap = new Map<string, PositionInfo>();
 
-    const lbPairAcc = lbPairMap.get(lbPair);
-    const { mintX, mintY, rewardMint0, rewardMint1 } =
-      lbPairMintMap.get(lbPair);
+  for (const [i, lbPairKey] of lbPairKeys.entries()) {
+    const lbPair = lbPairs[i];
+    const { tokenX, tokenY, rewardMint0, rewardMint1 } = tokens[i];
 
-    const reserveXBalance = lbPairReserveMap.get(lbPair)?.reserveX ?? BigInt(0);
-    const reserveYBalance = lbPairReserveMap.get(lbPair)?.reserveY ?? BigInt(0);
-
-    const { tokenXProgram, tokenYProgram } = getTokenProgramId(lbPairAcc);
-
-    const tokenX: TokenReserve = {
-      publicKey: lbPairAcc.tokenXMint,
-      reserve: lbPairAcc.reserveX,
-      amount: reserveXBalance,
-      mint: mintX,
-      owner: tokenXProgram,
-      transferHookAccountMetas: [], // No need, the TokenReserve created just for processing position info, doesn't require any transaction
-    };
-
-    const tokenY: TokenReserve = {
-      publicKey: lbPairAcc.tokenYMint,
-      reserve: lbPairAcc.reserveY,
-      amount: reserveYBalance,
-      mint: mintY,
-      owner: tokenYProgram,
-      transferHookAccountMetas: [], // No need, the TokenReserve created just for processing position info, doesn't require any transaction
-    };
-
-    const positionData = await processPosition(
-      programAddress,
-      lbPairAcc,
-      clock,
-      position,
-      mintX,
-      mintY,
-      rewardMint0,
-      rewardMint1,
-      positionBinArraysMapV2,
+    const lbPairPositionsData = await Promise.all(
+      positions
+        .filter((position) => position.lbPair() === lbPairKey)
+        .map(async (position) => ({
+          publicKey: position.address(),
+          positionData: await processPosition(
+            programAddress,
+            lbPair,
+            clock,
+            position,
+            tokenX.mint,
+            tokenY.mint,
+            rewardMint0,
+            rewardMint1,
+            binArrayMap,
+          ),
+          version: position.version(),
+        })),
     );
 
-    if (positionData) {
-      positionsMap.set(lbPair, {
-        publicKey: lbPair,
-        lbPair: lbPairAcc,
-        tokenX,
-        tokenY,
-        lbPairPositionsData: [
-          ...(positionsMap.get(lbPair)?.lbPairPositionsData ?? []),
-          {
-            publicKey: positionPubkey,
-            positionData,
-            version,
-          },
-        ],
-      });
-    }
+    positionsMap.set(lbPairKey, {
+      publicKey: lbPairKey,
+      lbPair,
+      tokenX,
+      tokenY,
+      lbPairPositionsData,
+    });
   }
 
   return positionsMap;
@@ -379,14 +341,12 @@ export async function getPositionsByUserAndTokenAddress(
     getPositionsOpt,
   );
 
-  const targetMint = tokenMint;
   const filteredPositions = new Map<string, PositionInfo>();
 
   for (const [lbPairKey, positionInfo] of allPositions) {
-    const tokenXMint = positionInfo.lbPair.tokenXMint;
-    const tokenYMint = positionInfo.lbPair.tokenYMint;
+    const { tokenXMint, tokenYMint } = positionInfo.lbPair;
 
-    if (tokenXMint === targetMint || tokenYMint === targetMint) {
+    if (tokenXMint === tokenMint || tokenYMint === tokenMint) {
       filteredPositions.set(lbPairKey, positionInfo);
     }
   }
@@ -402,108 +362,56 @@ export async function getPositionsByUserAndLbPair(
   activeBin: BinLiquidity;
   userPositions: Array<LbPosition>;
 }> {
-  const promiseResults = await Promise.all([
+  const [activeBin, positionAccounts] = await Promise.all([
     dlmm.getActiveBin(),
-    userPubKey &&
-      chunkedGetProgramAccounts(
-        dlmm.rpc,
-        dlmm.programAddress,
-        [
-          positionV2Filter(),
-          positionOwnerFilter(userPubKey),
-          positionLbPairFilter(dlmm.pubkey),
-        ],
-        getPositionsOpt?.chunkSize,
-        getPositionsOpt?.onChunkFetched,
-        getPositionsOpt?.isParallelExecution,
-      ),
+    userPubKey
+      ? chunkedGetProgramAccounts(
+          dlmm.rpc,
+          dlmm.programAddress,
+          [
+            positionV2Filter(),
+            positionOwnerFilter(userPubKey),
+            positionLbPairFilter(dlmm.pubkey),
+          ],
+          getPositionsOpt?.chunkSize,
+          getPositionsOpt?.onChunkFetched,
+          getPositionsOpt?.isParallelExecution,
+        )
+      : undefined,
   ]);
-
-  const [activeBin, positionsV2] = promiseResults;
 
   if (!activeBin) {
     throw new Error("Error fetching active bin");
   }
 
-  if (!userPubKey) {
-    return {
-      activeBin,
-      userPositions: [],
-    };
+  if (!positionAccounts) {
+    return { activeBin, userPositions: [] };
   }
 
-  const positions = [
-    ...positionsV2.map((p) => wrapPosition(p.pubkey, p.account)),
-  ];
-
-  if (!positions) {
-    throw new Error("Error fetching positions");
-  }
-
-  const binArrayPubkeySetV2 = new Set<Address>();
-  await Promise.all(
-    positions.map(async (position) => {
-      const binArrayKeys = await position.getBinArrayKeysCoverage(
-        dlmm.programAddress,
-      );
-
-      binArrayKeys.forEach((key) => {
-        binArrayPubkeySetV2.add(key);
-      });
-    }),
+  const positions = positionAccounts.map((p) =>
+    wrapPosition(p.pubkey, p.account),
   );
-
-  const binArrayPubkeyArrayV2 = Array.from(binArrayPubkeySetV2);
-
-  const lbPairAndBinArrays = await chunkedGetMultipleAccountInfos(dlmm.rpc, [
+  const {
+    otherAccounts: [lbPairAccount, clockAccount],
+    binArrayMap,
+  } = await fetchPositionAccounts(dlmm.rpc, dlmm.programAddress, positions, [
     dlmm.pubkey,
     SYSVAR_CLOCK_ADDRESS,
-    ...binArrayPubkeyArrayV2,
   ]);
 
-  const [lbPairAccInfo, clockAccInfo, ...binArraysAccInfo] = lbPairAndBinArrays;
-
-  const positionBinArraysMapV2 = new Map();
-  for (let i = 0; i < binArraysAccInfo.length; i++) {
-    const binArrayPubkey = binArrayPubkeyArrayV2[i];
-    const binArrayAccBufferV2 = binArraysAccInfo[i];
-    if (binArrayAccBufferV2.exists) {
-      const binArrayAccInfo = decodeBinArray(binArrayAccBufferV2).data;
-      positionBinArraysMapV2.set(binArrayPubkey, binArrayAccInfo);
-    }
-  }
-
-  if (!lbPairAccInfo.exists)
+  if (!lbPairAccount.exists)
     throw new Error(`LB Pair account ${dlmm.pubkey} not found`);
 
-  const lbPair = decodeLbPair(lbPairAccInfo).data;
-
-  const clock: Clock = ClockLayout.decode(existingAccount(clockAccInfo).data);
+  const lbPair = decodeLbPair(lbPairAccount).data;
+  const clock: Clock = ClockLayout.decode(existingAccount(clockAccount).data);
 
   const userPositions = await Promise.all(
-    positions.map(async (position) => {
-      return {
-        publicKey: position.address(),
-        positionData: await processPosition(
-          dlmm.programAddress,
-          lbPair,
-          clock,
-          position,
-          dlmm.tokenX.mint,
-          dlmm.tokenY.mint,
-          dlmm.rewards[0]?.mint,
-          dlmm.rewards[1]?.mint,
-          positionBinArraysMapV2,
-        ),
-        version: position.version(),
-      };
-    }),
+    positions.map((position) =>
+      toLbPosition(dlmm, lbPair, clock, position, binArrayMap),
+    ),
   );
 
-  return {
-    activeBin,
-    userPositions,
-  };
+  return { activeBin, userPositions };
 }
 
 export async function quoteExtendPosition(
@@ -614,111 +522,92 @@ export async function quoteCreatePosition(
   };
 }
 
+async function getInitializePositionIx(
+  dlmm: DLMM,
+  position: TransactionSigner,
+  user: TransactionSigner,
+  lowerBinId: number,
+  width: number,
+) {
+  return getInitializePositionInstruction(
+    {
+      payer: user,
+      position,
+      lbPair: dlmm.pubkey,
+      owner: user,
+      ...(await getEventAccounts(dlmm)),
+      lowerBinId,
+      width,
+    },
+    { programAddress: dlmm.programAddress },
+  );
+}
+
 export async function createEmptyPosition(
   dlmm: DLMM,
   { positionPubKey, minBinId, maxBinId, user }: CreateEmptyPositionParams,
 ) {
-  const [eventAuthority] = await deriveEventAuthority(dlmm.programAddress);
-
-  const createPositionIx = getInitializePositionInstruction(
-    {
-      payer: user,
-      position: positionPubKey,
-      lbPair: dlmm.pubkey,
-      owner: user,
-      rent: SYSVAR_RENT_ADDRESS,
-      eventAuthority,
-      program: dlmm.programAddress,
-      lowerBinId: minBinId,
-      width: maxBinId - minBinId + 1,
-    },
-    { programAddress: dlmm.programAddress },
+  const createPositionIx = await getInitializePositionIx(
+    dlmm,
+    positionPubKey,
+    user,
+    minBinId,
+    maxBinId - minBinId + 1,
   );
-
-  const binArrayIndexes = getBinArrayIndexesCoverage(minBinId, maxBinId);
-
   const createBinArrayIxs = await createBinArraysIfNeeded(
     dlmm,
-    binArrayIndexes,
+    getBinArrayIndexesCoverage(minBinId, maxBinId),
     user,
   );
 
-  const instructions = [createPositionIx, ...createBinArrayIxs];
-
-  return { instructions };
+  return { instructions: [createPositionIx, ...createBinArrayIxs] };
 }
 
 export async function getPosition(
   dlmm: DLMM,
   positionPubKey: Address,
 ): Promise<LbPosition> {
-  const positionAccountInfo = await fetchEncodedAccount(
-    dlmm.rpc,
-    positionPubKey,
-  );
-
-  if (!positionAccountInfo.exists) {
+  const positionAccount = await fetchEncodedAccount(dlmm.rpc, positionPubKey);
+  if (!positionAccount.exists) {
     throw new Error(`Position account ${positionPubKey} not found`);
   }
 
-  let position: IPosition = wrapPosition(positionPubKey, positionAccountInfo);
-
-  const binArrayKeys = await position.getBinArrayKeysCoverage(
+  const position = wrapPosition(positionPubKey, positionAccount);
+  const {
+    otherAccounts: [lbPairAccount, clockAccount],
+    binArrayMap,
+  } = await fetchPositionAccounts(
+    dlmm.rpc,
     dlmm.programAddress,
+    [position],
+    [dlmm.pubkey, SYSVAR_CLOCK_ADDRESS],
   );
 
-  const [lbPairAccInfo, clockAccInfo, ...binArrayAccountsInfo] =
-    await chunkedGetMultipleAccountInfos(dlmm.rpc, [
-      dlmm.pubkey,
-      SYSVAR_CLOCK_ADDRESS,
-      ...binArrayKeys,
-    ]);
+  const lbPair = decodeLbPair(existingAccount(lbPairAccount)).data;
+  const clock: Clock = ClockLayout.decode(existingAccount(clockAccount).data);
 
-  const lbPair = decodeLbPair(existingAccount(lbPairAccInfo)).data;
-  const clock: Clock = ClockLayout.decode(existingAccount(clockAccInfo).data);
+  return toLbPosition(dlmm, lbPair, clock, position, binArrayMap);
+}
 
-  const binArrayMap = new Map<String, BinArray>();
-
-  for (let i = 0; i < binArrayAccountsInfo.length; i++) {
-    const binArrayAccountInfo = binArrayAccountsInfo[i];
-    if (binArrayAccountInfo.exists) {
-      const binArrayState = decodeBinArray(binArrayAccountInfo).data;
-
-      binArrayMap.set(binArrayKeys[i], binArrayState);
-    }
-  }
-
+/** The accounts shared by both ways of closing a position. */
+async function getClosePositionAccounts(
+  dlmm: DLMM,
+  { owner, position }: ClosePositionParams,
+) {
   return {
-    publicKey: positionPubKey,
-    positionData: await processPosition(
-      dlmm.programAddress,
-      lbPair,
-      clock,
-      position,
-      dlmm.tokenX.mint,
-      dlmm.tokenY.mint,
-      dlmm.rewards[0]?.mint,
-      dlmm.rewards[1]?.mint,
-      binArrayMap,
-    ),
-    version: position.version(),
+    rentReceiver: owner.address,
+    position: position.publicKey,
+    sender: owner,
+    ...(await getEventAccounts(dlmm)),
   };
 }
 
 export async function closePositionIfEmpty(
   dlmm: DLMM,
-  { owner, position }: ClosePositionIfEmptyParams,
+  params: ClosePositionIfEmptyParams,
 ): Promise<{ instructions: Instruction[] }> {
-  const [eventAuthority] = await deriveEventAuthority(dlmm.programAddress);
-
   const closePositionIfEmptyIx = getClosePositionIfEmptyInstruction(
-    {
-      rentReceiver: owner.address,
-      position: position.publicKey,
-      sender: owner,
-      eventAuthority,
-      program: dlmm.programAddress,
-    },
+    await getClosePositionAccounts(dlmm, params),
     { programAddress: dlmm.programAddress },
   );
 
@@ -727,18 +616,10 @@ export async function closePositionIfEmpty(
 
 export async function closePosition(
   dlmm: DLMM,
-  { owner, position }: ClosePositionParams,
+  params: ClosePositionParams,
 ): Promise<{ instructions: Instruction[] }> {
-  const [eventAuthority] = await deriveEventAuthority(dlmm.programAddress);
-
   const closePositionIx = getClosePosition2Instruction(
-    {
-      rentReceiver: owner.address,
-      position: position.publicKey,
-      sender: owner,
-      eventAuthority,
-      program: dlmm.programAddress,
-    },
+    await getClosePositionAccounts(dlmm, params),
     { programAddress: dlmm.programAddress },
   );
 
@@ -758,7 +639,7 @@ export async function initializePositionByOperator(
     lockReleasePoint,
   }: InitializePositionByOperatorParams,
 ): Promise<{ instructions: Instruction[] }> {
-  const [positionPda, _bump] = await derivePosition(
+  const [positionPda] = await derivePosition(
     dlmm.pubkey,
     base.address,
     lowerBinId,
@@ -778,7 +659,7 @@ export async function initializePositionByOperator(
     tokenProgram: dlmm.tokenX.owner,
   });
 
-  const [eventAuthority] = await deriveEventAuthority(dlmm.programAddress);
+  const eventAccounts = await getEventAccounts(dlmm);
 
   const initializePositionByOperatorIx =
     getInitializePositionByOperatorInstruction(
@@ -791,8 +672,7 @@ export async function initializePositionByOperator(
         ownerTokenX,
         operatorTokenX,
         payer,
-        eventAuthority,
-        program: dlmm.programAddress,
+        ...eventAccounts,
         lowerBinId,
         width: positionWidth,
         feeOwner,
@@ -804,6 +684,24 @@ export async function initializePositionByOperator(
   return { instructions: [initializePositionByOperatorIx] };
 }
 
+async function fetchPositionToResize(dlmm: DLMM, position: Address) {
+  const account = await fetchEncodedAccount(dlmm.rpc, position);
+  assertAccountExists(account);
+  return wrapPosition(position, account);
+}
+
+/** Adds a random account, so that equal resize transactions differ and can be sent in parallel. */
+function withUniqueAccount(instruction: Instruction): Instruction {
+  return withRemainingAccounts(instruction, [
+    {
+      address: getAddressDecoder().decode(
+        crypto.getRandomValues(new Uint8Array(32)),
+      ),
+      role: AccountRole.READONLY,
+    },
+  ]);
+}
+
 export async function decreasePositionLength(
   dlmm: DLMM,
   position: Address,
@@ -812,62 +710,39 @@ export async function decreasePositionLength(
   owner: TransactionSigner,
   allowParallelExecution = true,
 ) {
-  const positionAccount = await fetchEncodedAccount(dlmm.rpc, position);
-  assertAccountExists(positionAccount);
+  const positionState = await fetchPositionToResize(dlmm, position);
 
-  const positionState = wrapPosition(position, positionAccount);
-
+  // A position keeps at least one bin
   const newWidth = positionState.width() - length;
-
-  // 1. Cap if it exceeds the min position length
   if (newWidth <= 0) {
-    // Position must have at least one bin
     length = length - Math.abs(newWidth) - 1;
   }
 
-  const groupedIxs: Instruction[][] = [];
+  const eventAccounts = await getEventAccounts(dlmm);
+  const transactions: { instructions: Instruction[] }[] = [];
 
-  const [eventAuthority] = await deriveEventAuthority(dlmm.programAddress);
-
-  // 2. Split into multiple decrease position length ix to bypass stack size limit
+  // One instruction resizes at most MAX_RESIZE_LENGTH bins, to stay within the stack size limit
   for (let i = length; i > 0; i -= Number(MAX_RESIZE_LENGTH)) {
-    const lengthToReduce = Math.min(i, Number(MAX_RESIZE_LENGTH));
-
-    const decreasePositionLengthIx = getDecreasePositionLengthInstruction(
+    const instruction = getDecreasePositionLengthInstruction(
       {
         position,
         owner,
         rentReceiver: positionState.owner(),
-        eventAuthority,
-        program: dlmm.programAddress,
-        lengthToRemove: lengthToReduce,
+        ...eventAccounts,
+        lengthToRemove: Math.min(i, Number(MAX_RESIZE_LENGTH)),
         side: Number(side),
       },
       { programAddress: dlmm.programAddress },
     );
 
-    groupedIxs.push([
-      allowParallelExecution
-        ? {
-            // Trick to make each decrease position length transaction to be unique to allow parallel execution
-            ...decreasePositionLengthIx,
-            accounts: [
-              ...decreasePositionLengthIx.accounts,
-              {
-                address: getAddressDecoder().decode(
-                  crypto.getRandomValues(new Uint8Array(32)),
-                ),
-                role: AccountRole.READONLY,
-              },
-            ],
-          }
-        : decreasePositionLengthIx,
-    ]);
+    transactions.push({
+      instructions: [
+        allowParallelExecution ? withUniqueAccount(instruction) : instruction,
+      ],
+    });
   }
 
-  return groupedIxs.map((ixs) => {
-    return { instructions: ixs };
-  });
+  return transactions;
 }
 
 export async function increasePositionLength(
@@ -879,15 +754,9 @@ export async function increasePositionLength(
   owner: TransactionSigner,
   allowParallelExecution = true,
 ) {
-  const positionAccount = await fetchEncodedAccount(dlmm.rpc, position);
-  assertAccountExists(positionAccount);
+  const positionState = await fetchPositionToResize(dlmm, position);
 
-  const positionState = wrapPosition(position, positionAccount);
-
-  const newWidth = positionState.width() + length;
-
-  // 1. Cap if it exceeds the max position length
-  if (newWidth > Number(POSITION_MAX_LENGTH)) {
+  if (positionState.width() + length > Number(POSITION_MAX_LENGTH)) {
     length = Number(POSITION_MAX_LENGTH) - positionState.width();
   }
 
@@ -901,9 +770,7 @@ export async function increasePositionLength(
     allowParallelExecution,
   );
 
-  return groupedIxs.map((ixs) => {
-    return { instructions: ixs };
-  });
+  return groupedIxs.map((instructions) => ({ instructions }));
 }
 
 export async function createExtendedEmptyPosition(
@@ -913,9 +780,8 @@ export async function createExtendedEmptyPosition(
   position: TransactionSigner,
   owner: TransactionSigner,
 ) {
-  const positionWidth = upperBinId - lowerBinid + 1;
   const basePositionWidth = Math.min(
-    positionWidth,
+    upperBinId - lowerBinid + 1,
     Number(DEFAULT_BIN_PER_POSITION),
   );
 
@@ -935,15 +801,12 @@ export async function enablePositionPermissionlessClaimFee(
   dlmm: DLMM,
   { position, owner }: EnablePositionPermissionlessClaimFeeParams,
 ) {
-  const [eventAuthority] = await deriveEventAuthority(dlmm.programAddress);
-
   const enablePositionPermissionlessClaimFeeIx =
     getSetPermissionlessOperationBitsInstruction(
       {
         position,
         owner,
-        eventAuthority,
-        program: dlmm.programAddress,
+        ...(await getEventAccounts(dlmm)),
         bits: encodePositionPermissions([PositionPermission.ClaimFee]),
       },
       { programAddress: dlmm.programAddress },
@@ -960,39 +823,28 @@ export async function createInitAndExtendPositionIx(
   user: TransactionSigner,
   position: TransactionSigner,
 ) {
-  const [eventAuthority] = await deriveEventAuthority(dlmm.programAddress);
-
-  const createPositionIx = getInitializePositionInstruction(
-    {
-      payer: user,
-      position,
-      lbPair: dlmm.pubkey,
-      owner: user,
-      eventAuthority,
-      program: dlmm.programAddress,
-      lowerBinId,
-      width: basePositionWidth,
-    },
-    { programAddress: dlmm.programAddress },
+  const createPositionIx = await getInitializePositionIx(
+    dlmm,
+    position,
+    user,
+    lowerBinId,
+    basePositionWidth,
   );
 
   const extendedBinCount = getExtendedPositionBinCount(lowerBinId, upperBinId);
+  if (extendedBinCount === 0) return [createPositionIx];
 
-  if (extendedBinCount > 0) {
-    const extendPositionIxs = await increasePositionLengthIxs(
-      dlmm,
-      position.address,
-      ResizeSide.Upper,
-      extendedBinCount,
-      user,
-      user,
-      false,
-    );
+  const extendPositionIxs = await increasePositionLengthIxs(
+    dlmm,
+    position.address,
+    ResizeSide.Upper,
+    extendedBinCount,
+    user,
+    user,
+    false,
+  );
 
-    return [createPositionIx, ...extendPositionIxs.flat()];
-  } else {
-    return [createPositionIx];
-  }
+  return [createPositionIx, ...extendPositionIxs.flat()];
 }
 
 export async function increasePositionLengthIxs(
@@ -1004,44 +856,26 @@ export async function increasePositionLengthIxs(
   positionOwner: TransactionSigner,
   allowParallelExecution = true,
 ) {
-  // Split into multiple increase position length ix to bypass stack size limit
   const groupedIxs: Instruction[][] = [];
+  const eventAccounts = await getEventAccounts(dlmm);
 
-  const [eventAuthority] = await deriveEventAuthority(dlmm.programAddress);
-
+  // One instruction resizes at most MAX_RESIZE_LENGTH bins, to stay within the stack size limit
   for (let i = 0; i < length; i += Number(MAX_RESIZE_LENGTH)) {
-    const lengthToAdd = Math.min(length - i, Number(MAX_RESIZE_LENGTH));
-
-    const increasePositionLengthIx = getIncreasePositionLengthInstruction(
+    const instruction = getIncreasePositionLengthInstruction(
       {
         lbPair: dlmm.pubkey,
         position,
         owner: positionOwner,
         funder,
-        eventAuthority,
-        program: dlmm.programAddress,
-        lengthToAdd,
+        ...eventAccounts,
+        lengthToAdd: Math.min(length - i, Number(MAX_RESIZE_LENGTH)),
         side: Number(side),
       },
       { programAddress: dlmm.programAddress },
     );
 
     groupedIxs.push([
-      allowParallelExecution
-        ? {
-            // Trick to make each increase position length transaction to be unique to allow parallel execution
-            ...increasePositionLengthIx,
-            accounts: [
-              ...increasePositionLengthIx.accounts,
-              {
-                address: getAddressDecoder().decode(
-                  crypto.getRandomValues(new Uint8Array(32)),
-                ),
-                role: AccountRole.READONLY,
-              },
-            ],
-          }
-        : increasePositionLengthIx,
+      allowParallelExecution ? withUniqueAccount(instruction) : instruction,
     ]);
   }
 
@@ -1055,24 +889,15 @@ export async function processPosition(
   position: IPosition,
   baseMint: Account<Mint>,
   quoteMint: Account<Mint>,
-  rewardMint0: Account<Mint> | null,
-  rewardMint1: Account<Mint> | null,
+  rewardMint0: Account<Mint> | null | undefined,
+  rewardMint1: Account<Mint> | null | undefined,
   binArrayMap: Map<String, BinArray>,
-): Promise<PositionData | null> {
-  const lbPairKey = position.lbPair();
+): Promise<PositionData> {
   const lowerBinId = position.lowerBinId();
   const upperBinId = position.upperBinId();
-
   const posShares = position.liquidityShares();
-  const lastUpdatedAt = position.lastUpdatedAt();
   const feeInfos = position.feeInfos();
-
-  const totalClaimedFeeXAmount = position.totalClaimedFeeXAmount();
-  const totalClaimedFeeYAmount = position.totalClaimedFeeYAmount();
-
   const positionRewardInfos = position.rewardInfos();
-
-  const feeOwner = position.feeOwner();
 
   const tokenScale = TokenScale.fromMints(
     baseMint,
@@ -1081,7 +906,7 @@ export async function processPosition(
   );
 
   const bins = await getBinsInRange(
-    lbPairKey,
+    position.lbPair(),
     lbPair,
     lowerBinId,
     upperBinId,
@@ -1092,120 +917,89 @@ export async function processPosition(
     tokenScale,
   );
 
-  if (!bins.length) return null;
-
+  const hasRewards = !isSupportLimitOrder(lbPair);
   const positionData: PositionBinData[] = [];
 
   let totalXAmount = new Decimal(0);
   let totalYAmount = new Decimal(0);
-
-  const ZERO = 0n;
-
-  let feeX = ZERO;
-  let feeY = ZERO;
-
-  let rewards = [ZERO, ZERO];
+  let feeX = 0n;
+  let feeY = 0n;
+  const rewards = [0n, 0n];
 
   bins.forEach((bin, idx) => {
     const binSupply = bin.supply;
     const posShare = posShares[idx];
-
     const posBinRewardInfo = positionRewardInfos[idx];
+    const feeInfo = feeInfos[idx];
 
     const positionXAmount =
-      binSupply === ZERO ? ZERO : (posShare * bin.xAmount) / binSupply;
-
+      binSupply === 0n ? 0n : (posShare * bin.xAmount) / binSupply;
     const positionYAmount =
-      binSupply === ZERO ? ZERO : (posShare * bin.yAmount) / binSupply;
+      binSupply === 0n ? 0n : (posShare * bin.yAmount) / binSupply;
 
     totalXAmount = totalXAmount.add(new Decimal(positionXAmount.toString()));
     totalYAmount = totalYAmount.add(new Decimal(positionYAmount.toString()));
 
-    const feeInfo = feeInfos[idx];
-
-    const newFeeX =
+    const getNewFee = (perTokenStored: bigint, perTokenComplete: bigint) =>
       posShare === 0n
         ? 0n
         : mulShr(
-            posShares[idx] >> BigInt(SCALE_OFFSET),
-            wrappingSubU128(
-              bin.feeAmountXPerTokenStored,
-              feeInfo.feeXPerTokenComplete,
-            ),
+            posShare >> BigInt(SCALE_OFFSET),
+            wrappingSubU128(perTokenStored, perTokenComplete),
             SCALE_OFFSET,
             Rounding.Down,
           );
 
-    const newFeeY =
-      posShare === 0n
-        ? 0n
-        : mulShr(
-            posShares[idx] >> BigInt(SCALE_OFFSET),
-            wrappingSubU128(
-              bin.feeAmountYPerTokenStored,
-              feeInfo.feeYPerTokenComplete,
-            ),
-            SCALE_OFFSET,
-            Rounding.Down,
-          );
+    const claimableFeeX =
+      getNewFee(bin.feeAmountXPerTokenStored, feeInfo.feeXPerTokenComplete) +
+      feeInfo.feeXPending;
+    const claimableFeeY =
+      getNewFee(bin.feeAmountYPerTokenStored, feeInfo.feeYPerTokenComplete) +
+      feeInfo.feeYPending;
 
-    const claimableFeeX = newFeeX + feeInfo.feeXPending;
-    const claimableFeeY = newFeeY + feeInfo.feeYPending;
-
-    feeX = feeX + claimableFeeX;
-    feeY = feeY + claimableFeeY;
+    feeX += claimableFeeX;
+    feeY += claimableFeeY;
 
     const claimableRewardsInBin = [0n, 0n];
 
-    if (!isSupportLimitOrder(lbPair)) {
+    if (hasRewards) {
       for (let j = 0; j < claimableRewardsInBin.length; j++) {
         const pairRewardInfo = lbPair.rewardInfos[j];
+        if (pairRewardInfo.mint === DEFAULT_ADDRESS) continue;
 
-        if (pairRewardInfo.mint !== DEFAULT_ADDRESS) {
-          let rewardPerTokenStored = bin.rewardPerTokenStored[j];
+        let rewardPerTokenStored = bin.rewardPerTokenStored[j];
+        const liquiditySupply = bin.supply >> BigInt(SCALE_OFFSET);
 
-          if (
-            bin.binId == lbPair.activeId &&
-            bin.supply >> BigInt(SCALE_OFFSET) > 0n
-          ) {
-            const currentTime = BigInt(
-              Math.min(
-                Number(clock.unixTimestamp),
-                Number(pairRewardInfo.rewardDurationEnd),
-              ),
-            );
-
-            const delta = currentTime - pairRewardInfo.lastUpdateTime;
-            const liquiditySupply = bin.supply >> BigInt(SCALE_OFFSET);
-
-            const rewardPerTokenStoredDelta =
-              (pairRewardInfo.rewardRate * delta) / liquiditySupply;
-
-            rewardPerTokenStored =
-              rewardPerTokenStored + rewardPerTokenStoredDelta;
-          }
-
-          const delta = wrappingSubU128(
-            rewardPerTokenStored,
-            posBinRewardInfo.rewardPerTokenCompletes[j],
+        // The active bin has accrued rewards since the pair was last updated
+        if (bin.binId == lbPair.activeId && liquiditySupply > 0n) {
+          const currentTime = BigInt(
+            Math.min(
+              Number(clock.unixTimestamp),
+              Number(pairRewardInfo.rewardDurationEnd),
+            ),
           );
-
-          const newReward =
-            posShares[idx] === 0n
-              ? 0n
-              : mulShr(
-                  delta,
-                  posShares[idx] >> BigInt(SCALE_OFFSET),
-                  SCALE_OFFSET,
-                  Rounding.Down,
-                );
-
-          const claimableReward =
-            newReward + posBinRewardInfo.rewardPendings[j];
-
-          claimableRewardsInBin[j] = claimableRewardsInBin[j] + claimableReward;
-          rewards[j] = rewards[j] + claimableReward;
+          const delta = currentTime - pairRewardInfo.lastUpdateTime;
+          rewardPerTokenStored +=
+            (pairRewardInfo.rewardRate * delta) / liquiditySupply;
         }
+
+        const delta = wrappingSubU128(
+          rewardPerTokenStored,
+          posBinRewardInfo.rewardPerTokenCompletes[j],
+        );
+        const newReward =
+          posShare === 0n
+            ? 0n
+            : mulShr(
+                delta,
+                posShare >> BigInt(SCALE_OFFSET),
+                SCALE_OFFSET,
+                Rounding.Down,
+              );
+
+        claimableRewardsInBin[j] =
+          newReward + posBinRewardInfo.rewardPendings[j];
+        rewards[j] += claimableRewardsInBin[j];
       }
     }
 
@@ -1240,53 +1034,10 @@ export async function processPosition(
     });
   });
 
-  const currentEpoch = clock.epoch;
+  const excludeTransferFee = (amount: bigint, mint: Account<Mint>) =>
+    calculateTransferFeeExcludedAmount(amount, mint, clock.epoch).amount;
 
-  const feeXExcludeTransferFee = calculateTransferFeeExcludedAmount(
-    feeX,
-    baseMint,
-    currentEpoch,
-  ).amount;
-
-  const feeYExcludeTransferFee = calculateTransferFeeExcludedAmount(
-    feeY,
-    quoteMint,
-    currentEpoch,
-  ).amount;
-
-  const rewardOne = rewards[0];
-  const rewardTwo = rewards[1];
-
-  let rewardOneExcludeTransferFee = 0n;
-  let rewardTwoExcludeTransferFee = 0n;
-
-  if (rewardMint0) {
-    rewardOneExcludeTransferFee = calculateTransferFeeExcludedAmount(
-      rewardOne,
-      rewardMint0,
-      currentEpoch,
-    ).amount;
-  }
-
-  if (rewardMint1) {
-    rewardTwoExcludeTransferFee = calculateTransferFeeExcludedAmount(
-      rewardTwo,
-      rewardMint1,
-      currentEpoch,
-    ).amount;
-  }
-
-  const totalXAmountExcludeTransferFee = calculateTransferFeeExcludedAmount(
-    BigInt(totalXAmount.floor().toFixed()),
-    baseMint,
-    currentEpoch,
-  ).amount;
-
-  const totalYAmountExcludeTransferFee = calculateTransferFeeExcludedAmount(
-    BigInt(totalYAmount.floor().toFixed()),
-    quoteMint,
-    currentEpoch,
-  ).amount;
+  const [rewardOne, rewardTwo] = rewards;
 
   return {
     totalXAmount: totalXAmount.toString(),
@@ -1294,25 +1045,34 @@ export async function processPosition(
     totalXAmountScaled: tokenScale.scaleAmount(totalXAmount, true).toString(),
     totalYAmountScaled: tokenScale.scaleAmount(totalYAmount, false).toString(),
     positionBinData: positionData,
-    lastUpdatedAt,
+    lastUpdatedAt: position.lastUpdatedAt(),
     lowerBinId,
     upperBinId,
     feeX,
     feeY,
-    // `feeXScaled` and `feeYScaled` are bigint, so the fraction is discarded.
     feeXScaled: BigInt(tokenScale.scaleAmount(feeX, true).floor().toFixed(0)),
     feeYScaled: BigInt(tokenScale.scaleAmount(feeY, false).floor().toFixed(0)),
     rewardOne,
     rewardTwo,
-    feeOwner,
-    totalClaimedFeeXAmount,
-    totalClaimedFeeYAmount,
-    totalXAmountExcludeTransferFee,
-    totalYAmountExcludeTransferFee,
-    rewardOneExcludeTransferFee,
-    rewardTwoExcludeTransferFee,
-    feeXExcludeTransferFee,
-    feeYExcludeTransferFee,
+    feeOwner: position.feeOwner(),
+    totalClaimedFeeXAmount: position.totalClaimedFeeXAmount(),
+    totalClaimedFeeYAmount: position.totalClaimedFeeYAmount(),
+    totalXAmountExcludeTransferFee: excludeTransferFee(
+      BigInt(totalXAmount.floor().toFixed()),
+      baseMint,
+    ),
+    totalYAmountExcludeTransferFee: excludeTransferFee(
+      BigInt(totalYAmount.floor().toFixed()),
+      quoteMint,
+    ),
+    rewardOneExcludeTransferFee: rewardMint0
+      ? excludeTransferFee(rewardOne, rewardMint0)
+      : 0n,
+    rewardTwoExcludeTransferFee: rewardMint1
+      ? excludeTransferFee(rewardTwo, rewardMint1)
+      : 0n,
+    feeXExcludeTransferFee: excludeTransferFee(feeX, baseMint),
+    feeYExcludeTransferFee: excludeTransferFee(feeY, quoteMint),
     owner: position.owner(),
   };
 }

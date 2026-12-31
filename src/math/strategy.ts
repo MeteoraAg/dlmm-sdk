@@ -1,6 +1,7 @@
 import { type Mint } from "@solana-program/token-2022";
 import { type Account } from "@solana/kit";
 import { StrategyType as ProgramStrategyTypeEnum } from "../generated";
+import { range } from "../helpers/utils";
 import {
   Clock,
   ProgramStrategyParameter,
@@ -18,158 +19,74 @@ import {
 const DEFAULT_MAX_WEIGHT = 2000;
 const DEFAULT_MIN_WEIGHT = 200;
 
-function toWeightSpotBalanced(
-  minBinId: number,
-  maxBinId: number,
-): {
-  binId: number;
-  weight: number;
-}[] {
-  let distributions = [];
-  for (let i = minBinId; i <= maxBinId; i++) {
-    distributions.push({
-      binId: i,
-      weight: 1,
-    });
-  }
-  return distributions;
+type Weight = { binId: number; weight: number };
+type ToWeights = (minBinId: number, maxBinId: number) => Weight[];
+
+function toWeightSpotBalanced(minBinId: number, maxBinId: number) {
+  return range(minBinId, maxBinId, (binId) => ({ binId, weight: 1 }));
 }
 
-function toWeightDescendingOrder(
-  minBinId: number,
-  maxBinId: number,
-): {
-  binId: number;
-  weight: number;
-}[] {
-  let distributions = [];
-  for (let i = minBinId; i <= maxBinId; i++) {
-    distributions.push({
-      binId: i,
-      weight: maxBinId - i + 1,
-    });
-  }
-  return distributions;
+function toWeightDescendingOrder(minBinId: number, maxBinId: number) {
+  return range(minBinId, maxBinId, (binId) => ({
+    binId,
+    weight: maxBinId - binId + 1,
+  }));
 }
 
-function toWeightAscendingOrder(
-  minBinId: number,
-  maxBinId: number,
-): {
-  binId: number;
-  weight: number;
-}[] {
-  let distributions = [];
-  for (let i = minBinId; i <= maxBinId; i++) {
-    distributions.push({
-      binId: i,
-      weight: i - minBinId + 1,
-    });
-  }
-  return distributions;
+function toWeightAscendingOrder(minBinId: number, maxBinId: number) {
+  return range(minBinId, maxBinId, (binId) => ({
+    binId,
+    weight: binId - minBinId + 1,
+  }));
 }
 
-function toWeightCurve(
+/** The weight changes linearly from the active bin, by `direction` per step. */
+function toWeightFromActiveBin(
   minBinId: number,
   maxBinId: number,
   activeId: number,
-): {
-  binId: number;
-  weight: number;
-}[] {
+  activeWeight: number,
+  direction: 1 | -1,
+) {
   if (activeId < minBinId || activeId > maxBinId) {
     throw "Invalid strategy params";
   }
-  let maxWeight = DEFAULT_MAX_WEIGHT;
-  let minWeight = DEFAULT_MIN_WEIGHT;
-
-  let diffWeight = maxWeight - minWeight;
-  let diffMinWeight =
+  const diffWeight = DEFAULT_MAX_WEIGHT - DEFAULT_MIN_WEIGHT;
+  const diffMinWeight =
     activeId > minBinId ? Math.floor(diffWeight / (activeId - minBinId)) : 0;
-  let diffMaxWeight =
+  const diffMaxWeight =
     maxBinId > activeId ? Math.floor(diffWeight / (maxBinId - activeId)) : 0;
 
-  let distributions = [];
-  for (let i = minBinId; i <= maxBinId; i++) {
-    if (i < activeId) {
-      distributions.push({
-        binId: i,
-        weight: maxWeight - (activeId - i) * diffMinWeight,
-      });
-    } else if (i > activeId) {
-      distributions.push({
-        binId: i,
-        weight: maxWeight - (i - activeId) * diffMaxWeight,
-      });
-    } else {
-      distributions.push({
-        binId: i,
-        weight: maxWeight,
-      });
-    }
-  }
-  return distributions;
+  return range(minBinId, maxBinId, (binId) => {
+    const step = binId < activeId ? diffMinWeight : diffMaxWeight;
+    return {
+      binId,
+      weight: activeWeight + direction * Math.abs(binId - activeId) * step,
+    };
+  });
 }
 
-function toWeightBidAsk(
-  minBinId: number,
-  maxBinId: number,
-  activeId: number,
-): {
-  binId: number;
-  weight: number;
-}[] {
-  if (activeId < minBinId || activeId > maxBinId) {
-    throw "Invalid strategy params";
-  }
-  let maxWeight = DEFAULT_MAX_WEIGHT;
-  let minWeight = DEFAULT_MIN_WEIGHT;
-
-  let diffWeight = maxWeight - minWeight;
-  let diffMinWeight =
-    activeId > minBinId ? Math.floor(diffWeight / (activeId - minBinId)) : 0;
-  let diffMaxWeight =
-    maxBinId > activeId ? Math.floor(diffWeight / (maxBinId - activeId)) : 0;
-
-  let distributions = [];
-  for (let i = minBinId; i <= maxBinId; i++) {
-    if (i < activeId) {
-      distributions.push({
-        binId: i,
-        weight: minWeight + (activeId - i) * diffMinWeight,
-      });
-    } else if (i > activeId) {
-      distributions.push({
-        binId: i,
-        weight: minWeight + (i - activeId) * diffMaxWeight,
-      });
-    } else {
-      distributions.push({
-        binId: i,
-        weight: minWeight,
-      });
-    }
-  }
-  return distributions;
+function toWeightCurve(minBinId: number, maxBinId: number, activeId: number) {
+  return toWeightFromActiveBin(
+    minBinId,
+    maxBinId,
+    activeId,
+    DEFAULT_MAX_WEIGHT,
+    -1,
+  );
 }
 
-/**
- * Given a strategy type and amounts of X and Y, returns the distribution of liquidity.
- * @param activeId The bin id of the active bin.
- * @param binStep The step size of each bin.
- * @param minBinId The min bin id.
- * @param maxBinId The max bin id.
- * @param amountX The amount of X token to deposit.
- * @param amountY The amount of Y token to deposit.
- * @param amountXInActiveBin The amount of X token in the active bin.
- * @param amountYInActiveBin The amount of Y token in the active bin.
- * @param strategyType The strategy type.
- * @param mintX The mint info of X token. Get from DLMM instance.
- * @param mintY The mint info of Y token. Get from DLMM instance.
- * @param clock The clock info. Get from DLMM instance.
- * @param singleSidedX Whether the strategy parameters favour the ask side. Must match the value passed to `toStrategyParameters`.
- * @returns The distribution of liquidity.
- */
+function toWeightBidAsk(minBinId: number, maxBinId: number, activeId: number) {
+  return toWeightFromActiveBin(
+    minBinId,
+    maxBinId,
+    activeId,
+    DEFAULT_MIN_WEIGHT,
+    1,
+  );
+}
+
+/** The amounts of both tokens a strategy puts in each bin, after transfer fees. */
 export function toAmountsBothSideByStrategy(
   activeId: number,
   binStep: number,
@@ -189,325 +106,82 @@ export function toAmountsBothSideByStrategy(
   amountX: bigint;
   amountY: bigint;
 }[] {
-  const isSingleSideX = singleSidedX;
+  const distribute = (toBidWeights: ToWeights, toAskWeights: ToWeights) => {
+    if (activeId < minBinId || activeId > maxBinId) {
+      const toWeights = activeId < minBinId ? toAskWeights : toBidWeights;
+      return toAmountBothSide(
+        activeId,
+        binStep,
+        amountX,
+        amountY,
+        amountXInActiveBin,
+        amountYInActiveBin,
+        toWeights(minBinId, maxBinId),
+        mintX,
+        mintY,
+        clock,
+      );
+    }
+
+    // The active bin belongs to the bid side, or to the ask side when it is favoured
+    const bidEndId = singleSidedX ? activeId - 1 : activeId;
+    const askStartId = singleSidedX ? activeId : activeId + 1;
+    const amountsInBin: {
+      binId: number;
+      amountX: bigint;
+      amountY: bigint;
+    }[] = [];
+
+    if (minBinId <= bidEndId) {
+      const weights = toBidWeights(minBinId, bidEndId);
+      const amounts = toAmountBidSide(activeId, amountY, weights, mintY, clock);
+      for (const { binId, amount } of amounts) {
+        amountsInBin.push({ binId, amountX: 0n, amountY: amount });
+      }
+    }
+    if (askStartId <= maxBinId) {
+      const weights = toAskWeights(askStartId, maxBinId);
+      const amounts = toAmountAskSide(
+        activeId,
+        binStep,
+        amountX,
+        weights,
+        mintX,
+        clock,
+      );
+      for (const { binId, amount } of amounts) {
+        amountsInBin.push({ binId, amountX: amount, amountY: 0n });
+      }
+    }
+    return amountsInBin;
+  };
+
   switch (strategyType) {
-    case StrategyType.Spot: {
-      if (activeId < minBinId || activeId > maxBinId) {
-        const weights = toWeightSpotBalanced(minBinId, maxBinId);
-        return toAmountBothSide(
-          activeId,
-          binStep,
-          amountX,
-          amountY,
-          amountXInActiveBin,
-          amountYInActiveBin,
-          weights,
-          mintX,
-          mintY,
-          clock,
-        );
-      }
-      const amountsInBin = [];
-      if (!isSingleSideX) {
-        if (minBinId <= activeId) {
-          const weights = toWeightSpotBalanced(minBinId, activeId);
-          const amounts = toAmountBidSide(
-            activeId,
-            amountY,
-            weights,
-            mintY,
-            clock,
-          );
-
-          for (let bin of amounts) {
-            amountsInBin.push({
-              binId: bin.binId,
-              amountX: 0n,
-              amountY: bin.amount,
-            });
-          }
-        }
-        if (activeId < maxBinId) {
-          const weights = toWeightSpotBalanced(activeId + 1, maxBinId);
-          const amounts = toAmountAskSide(
-            activeId,
-            binStep,
-            amountX,
-            weights,
-            mintX,
-            clock,
-          );
-          for (let bin of amounts) {
-            amountsInBin.push({
-              binId: bin.binId,
-              amountX: bin.amount,
-              amountY: 0n,
-            });
-          }
-        }
-      } else {
-        if (minBinId < activeId) {
-          const weights = toWeightSpotBalanced(minBinId, activeId - 1);
-          const amountsIntoBidSide = toAmountBidSide(
-            activeId,
-            amountY,
-            weights,
-            mintY,
-            clock,
-          );
-          for (let bin of amountsIntoBidSide) {
-            amountsInBin.push({
-              binId: bin.binId,
-              amountX: 0n,
-              amountY: bin.amount,
-            });
-          }
-        }
-        if (activeId <= maxBinId) {
-          const weights = toWeightSpotBalanced(activeId, maxBinId);
-          const amountsIntoAskSide = toAmountAskSide(
-            activeId,
-            binStep,
-            amountX,
-            weights,
-            mintX,
-            clock,
-          );
-          for (let bin of amountsIntoAskSide) {
-            amountsInBin.push({
-              binId: bin.binId,
-              amountX: bin.amount,
-              amountY: 0n,
-            });
-          }
-        }
-      }
-      return amountsInBin;
-    }
-    case StrategyType.Curve: {
-      // ask side
-      if (activeId < minBinId) {
-        let weights = toWeightDescendingOrder(minBinId, maxBinId);
-        return toAmountBothSide(
-          activeId,
-          binStep,
-          amountX,
-          amountY,
-          amountXInActiveBin,
-          amountYInActiveBin,
-          weights,
-          mintX,
-          mintY,
-          clock,
-        );
-      }
-      // bid side
-      if (activeId > maxBinId) {
-        const weights = toWeightAscendingOrder(minBinId, maxBinId);
-        return toAmountBothSide(
-          activeId,
-          binStep,
-          amountX,
-          amountY,
-          amountXInActiveBin,
-          amountYInActiveBin,
-          weights,
-          mintX,
-          mintY,
-          clock,
-        );
-      }
-      const amountsInBin = [];
-      if (!isSingleSideX) {
-        if (minBinId <= activeId) {
-          const weights = toWeightAscendingOrder(minBinId, activeId);
-          const amounts = toAmountBidSide(
-            activeId,
-            amountY,
-            weights,
-            mintY,
-            clock,
-          );
-
-          for (let bin of amounts) {
-            amountsInBin.push({
-              binId: bin.binId,
-              amountX: 0n,
-              amountY: bin.amount,
-            });
-          }
-        }
-        if (activeId < maxBinId) {
-          const weights = toWeightDescendingOrder(activeId + 1, maxBinId);
-          const amounts = toAmountAskSide(
-            activeId,
-            binStep,
-            amountX,
-            weights,
-            mintX,
-            clock,
-          );
-          for (let bin of amounts) {
-            amountsInBin.push({
-              binId: bin.binId,
-              amountX: bin.amount,
-              amountY: 0n,
-            });
-          }
-        }
-      } else {
-        if (minBinId < activeId) {
-          const weights = toWeightAscendingOrder(minBinId, activeId - 1);
-          const amountsIntoBidSide = toAmountBidSide(
-            activeId,
-            amountY,
-            weights,
-            mintY,
-            clock,
-          );
-          for (let bin of amountsIntoBidSide) {
-            amountsInBin.push({
-              binId: bin.binId,
-              amountX: 0n,
-              amountY: bin.amount,
-            });
-          }
-        }
-        if (activeId <= maxBinId) {
-          const weights = toWeightDescendingOrder(activeId, maxBinId);
-          const amountsIntoAskSide = toAmountAskSide(
-            activeId,
-            binStep,
-            amountX,
-            weights,
-            mintX,
-            clock,
-          );
-          for (let bin of amountsIntoAskSide) {
-            amountsInBin.push({
-              binId: bin.binId,
-              amountX: bin.amount,
-              amountY: 0n,
-            });
-          }
-        }
-      }
-      return amountsInBin;
-    }
-    case StrategyType.BidAsk: {
-      // ask side
-      if (activeId < minBinId) {
-        const weights = toWeightAscendingOrder(minBinId, maxBinId);
-        return toAmountBothSide(
-          activeId,
-          binStep,
-          amountX,
-          amountY,
-          amountXInActiveBin,
-          amountYInActiveBin,
-          weights,
-          mintX,
-          mintY,
-          clock,
-        );
-      }
-      // bid side
-      if (activeId > maxBinId) {
-        const weights = toWeightDescendingOrder(minBinId, maxBinId);
-        return toAmountBothSide(
-          activeId,
-          binStep,
-          amountX,
-          amountY,
-          amountXInActiveBin,
-          amountYInActiveBin,
-          weights,
-          mintX,
-          mintY,
-          clock,
-        );
-      }
-      const amountsInBin = [];
-      if (!isSingleSideX) {
-        if (minBinId <= activeId) {
-          const weights = toWeightDescendingOrder(minBinId, activeId);
-          const amounts = toAmountBidSide(
-            activeId,
-            amountY,
-            weights,
-            mintY,
-            clock,
-          );
-
-          for (let bin of amounts) {
-            amountsInBin.push({
-              binId: bin.binId,
-              amountX: 0n,
-              amountY: bin.amount,
-            });
-          }
-        }
-        if (activeId < maxBinId) {
-          const weights = toWeightAscendingOrder(activeId + 1, maxBinId);
-          const amounts = toAmountAskSide(
-            activeId,
-            binStep,
-            amountX,
-            weights,
-            mintX,
-            clock,
-          );
-          for (let bin of amounts) {
-            amountsInBin.push({
-              binId: bin.binId,
-              amountX: bin.amount,
-              amountY: 0n,
-            });
-          }
-        }
-      } else {
-        if (minBinId < activeId) {
-          const weights = toWeightDescendingOrder(minBinId, activeId - 1);
-          const amountsIntoBidSide = toAmountBidSide(
-            activeId,
-            amountY,
-            weights,
-            mintY,
-            clock,
-          );
-          for (let bin of amountsIntoBidSide) {
-            amountsInBin.push({
-              binId: bin.binId,
-              amountX: 0n,
-              amountY: bin.amount,
-            });
-          }
-        }
-        if (activeId <= maxBinId) {
-          const weights = toWeightAscendingOrder(activeId, maxBinId);
-          const amountsIntoAskSide = toAmountAskSide(
-            activeId,
-            binStep,
-            amountX,
-            weights,
-            mintX,
-            clock,
-          );
-          for (let bin of amountsIntoAskSide) {
-            amountsInBin.push({
-              binId: bin.binId,
-              amountX: bin.amount,
-              amountY: 0n,
-            });
-          }
-        }
-      }
-      return amountsInBin;
-    }
+    case StrategyType.Spot:
+      return distribute(toWeightSpotBalanced, toWeightSpotBalanced);
+    case StrategyType.Curve:
+      return distribute(toWeightAscendingOrder, toWeightDescendingOrder);
+    case StrategyType.BidAsk:
+      return distribute(toWeightDescendingOrder, toWeightAscendingOrder);
   }
 }
 
-// only apply for
+function getAutoFillWeights(
+  strategyType: StrategyType,
+  minBinId: number,
+  maxBinId: number,
+  activeId: number,
+): Weight[] {
+  switch (strategyType) {
+    case StrategyType.Spot:
+      return toWeightSpotBalanced(minBinId, maxBinId);
+    case StrategyType.Curve:
+      return toWeightCurve(minBinId, maxBinId, activeId);
+    case StrategyType.BidAsk:
+      return toWeightBidAsk(minBinId, maxBinId, activeId);
+  }
+}
+
 export function autoFillYByStrategy(
   activeId: number,
   binStep: number,
@@ -518,41 +192,14 @@ export function autoFillYByStrategy(
   maxBinId: number,
   strategyType: StrategyType,
 ): bigint {
-  switch (strategyType) {
-    case StrategyType.Spot: {
-      let weights = toWeightSpotBalanced(minBinId, maxBinId);
-      return autoFillYByWeight(
-        activeId,
-        binStep,
-        amountX,
-        amountXInActiveBin,
-        amountYInActiveBin,
-        weights,
-      );
-    }
-    case StrategyType.Curve: {
-      let weights = toWeightCurve(minBinId, maxBinId, activeId);
-      return autoFillYByWeight(
-        activeId,
-        binStep,
-        amountX,
-        amountXInActiveBin,
-        amountYInActiveBin,
-        weights,
-      );
-    }
-    case StrategyType.BidAsk: {
-      let weights = toWeightBidAsk(minBinId, maxBinId, activeId);
-      return autoFillYByWeight(
-        activeId,
-        binStep,
-        amountX,
-        amountXInActiveBin,
-        amountYInActiveBin,
-        weights,
-      );
-    }
-  }
+  return autoFillYByWeight(
+    activeId,
+    binStep,
+    amountX,
+    amountXInActiveBin,
+    amountYInActiveBin,
+    getAutoFillWeights(strategyType, minBinId, maxBinId, activeId),
+  );
 }
 
 // only apply for balanced deposit
@@ -566,42 +213,21 @@ export function autoFillXByStrategy(
   maxBinId: number,
   strategyType: StrategyType,
 ): bigint {
-  switch (strategyType) {
-    case StrategyType.Spot: {
-      let weights = toWeightSpotBalanced(minBinId, maxBinId);
-      return autoFillXByWeight(
-        activeId,
-        binStep,
-        amountY,
-        amountXInActiveBin,
-        amountYInActiveBin,
-        weights,
-      );
-    }
-    case StrategyType.Curve: {
-      let weights = toWeightCurve(minBinId, maxBinId, activeId);
-      return autoFillXByWeight(
-        activeId,
-        binStep,
-        amountY,
-        amountXInActiveBin,
-        amountYInActiveBin,
-        weights,
-      );
-    }
-    case StrategyType.BidAsk: {
-      let weights = toWeightBidAsk(minBinId, maxBinId, activeId);
-      return autoFillXByWeight(
-        activeId,
-        binStep,
-        amountY,
-        amountXInActiveBin,
-        amountYInActiveBin,
-        weights,
-      );
-    }
-  }
+  return autoFillXByWeight(
+    activeId,
+    binStep,
+    amountY,
+    amountXInActiveBin,
+    amountYInActiveBin,
+    getAutoFillWeights(strategyType, minBinId, maxBinId, activeId),
+  );
 }
+
+const PROGRAM_STRATEGY_TYPES = {
+  [StrategyType.Spot]: ProgramStrategyTypeEnum.SpotImBalanced,
+  [StrategyType.Curve]: ProgramStrategyTypeEnum.CurveImBalanced,
+  [StrategyType.BidAsk]: ProgramStrategyTypeEnum.BidAskImBalanced,
+};
 
 export function toStrategyParameters({
   maxBinId,
@@ -609,35 +235,14 @@ export function toStrategyParameters({
   strategyType,
   singleSidedX,
 }: StrategyParameters): ProgramStrategyParameter {
-  // Favor ask = 1
+  // The first byte favours the ask side
   const parameteres = new Uint8Array(64);
-  const favorSide = singleSidedX ? 1 : 0;
-  parameteres[0] = favorSide;
+  parameteres[0] = singleSidedX ? 1 : 0;
 
-  switch (strategyType) {
-    case StrategyType.Spot: {
-      return {
-        minBinId,
-        maxBinId,
-        strategyType: ProgramStrategyTypeEnum.SpotImBalanced,
-        parameteres,
-      };
-    }
-    case StrategyType.Curve: {
-      return {
-        minBinId,
-        maxBinId,
-        strategyType: ProgramStrategyTypeEnum.CurveImBalanced,
-        parameteres,
-      };
-    }
-    case StrategyType.BidAsk: {
-      return {
-        minBinId,
-        maxBinId,
-        strategyType: ProgramStrategyTypeEnum.BidAskImBalanced,
-        parameteres,
-      };
-    }
-  }
+  return {
+    minBinId,
+    maxBinId,
+    strategyType: PROGRAM_STRATEGY_TYPES[strategyType],
+    parameteres,
+  };
 }

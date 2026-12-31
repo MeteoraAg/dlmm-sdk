@@ -1,7 +1,6 @@
 import Decimal from "decimal.js";
 import {
   type Address,
-  address,
   assertAccountsExist,
   containsBytes,
   fetchEncodedAccounts,
@@ -26,6 +25,7 @@ import {
   getQPriceFromId,
 } from "../math/price";
 import { pow } from "../math/u64x64";
+import { SYSVAR_CLOCK_ADDRESS } from "../sysvars";
 import {
   Bin,
   BinLiquidity,
@@ -48,10 +48,6 @@ import {
   isOverflowDefaultBinArrayBitmap,
 } from "./binArray";
 import { deriveBinArray } from "./derive";
-
-const SYSVAR_CLOCK_ADDRESS = address(
-  "SysvarC1ock11111111111111111111111111111111",
-);
 
 export function buildBitFlagAndNegateStrategyParameters(
   x0: bigint,
@@ -123,7 +119,7 @@ function toRebalancePositionBinData(
       return {
         binId,
         price,
-        pricePerToken: pricePerToken,
+        pricePerToken,
         amountX: BigInt(positionXAmount),
         amountY: BigInt(positionYAmount),
         liquidityShare: BigInt(positionLiquidity),
@@ -737,30 +733,10 @@ export class RebalancePosition {
       }
     }
 
-    let actualTotalAmountXDeposited = totalAmountXDeposited;
-    let actualTotalAmountYDeposited = totalAmountYDeposited;
-    let actualLiquidityAndFeeXWithdrawn = liquidityAndFeeXWithdrawn;
-    let actualLiquidityAndFeeYWithdrawn = liquidityAndFeeYWithdrawn;
-
-    if (actualTotalAmountXDeposited > actualLiquidityAndFeeXWithdrawn) {
-      actualTotalAmountXDeposited =
-        actualTotalAmountXDeposited - actualLiquidityAndFeeXWithdrawn;
-      actualLiquidityAndFeeXWithdrawn = 0n;
-    } else {
-      actualLiquidityAndFeeXWithdrawn =
-        actualLiquidityAndFeeXWithdrawn - actualTotalAmountXDeposited;
-      actualTotalAmountXDeposited = 0n;
-    }
-
-    if (actualTotalAmountYDeposited > actualLiquidityAndFeeYWithdrawn) {
-      actualTotalAmountYDeposited =
-        actualTotalAmountYDeposited - actualLiquidityAndFeeYWithdrawn;
-      actualLiquidityAndFeeYWithdrawn = 0n;
-    } else {
-      actualLiquidityAndFeeYWithdrawn =
-        actualLiquidityAndFeeYWithdrawn - actualTotalAmountYDeposited;
-      actualTotalAmountYDeposited = 0n;
-    }
+    const [actualTotalAmountXDeposited, actualLiquidityAndFeeXWithdrawn] =
+      netDepositAndWithdraw(totalAmountXDeposited, liquidityAndFeeXWithdrawn);
+    const [actualTotalAmountYDeposited, actualLiquidityAndFeeYWithdrawn] =
+      netDepositAndWithdraw(totalAmountYDeposited, liquidityAndFeeYWithdrawn);
 
     return {
       result: {
@@ -1143,6 +1119,16 @@ export class RebalancePosition {
   }
 }
 
+/** What is left to deposit and to withdraw once one pays for the other. */
+function netDepositAndWithdraw(
+  deposited: bigint,
+  withdrawn: bigint,
+): [bigint, bigint] {
+  return deposited > withdrawn
+    ? [deposited - withdrawn, 0n]
+    : [0n, withdrawn - deposited];
+}
+
 function getPositionWidthWithMinWidth(lowerBinId: number, upperBinId: number) {
   const width = upperBinId - lowerBinId + 1;
   return Math.max(width, Number(DEFAULT_BIN_PER_POSITION));
@@ -1203,55 +1189,41 @@ function validateAndSortRebalanceWithdraw(
 }
 
 interface RebalancePositionBinData {
-  /// Bin ID
   binId: number;
-  /// Price of the bin
   price: string;
-  /// Price per token of the bin
   pricePerToken: string;
-  /// Amount X in the bin
   amountX: bigint;
-  /// Amount Y in the bin
   amountY: bigint;
-  /// Liquidity share of the position in the bin
+  /** Liquidity share of the position in the bin */
   liquidityShare: bigint;
-  /// Amount X of all liquidity in the bin
+  /** Amount X of all liquidity in the bin */
   binAmountX: bigint;
-  /// Amount Y of all liquidity in the bin
+  /** Amount Y of all liquidity in the bin */
   binAmountY: bigint;
-  /// Liquidity supply of the bin
   binLiquiditySupply: bigint;
-  /// Claimable reward amount in the bin
   claimableRewardAmount: bigint[];
-  /// Claimable fee X amount in the bin
   claimableFeeXAmount: bigint;
-  /// Claimable fee Y amount in the bin
   claimableFeeYAmount: bigint;
 }
 
 export interface RebalanceWithDeposit {
-  /// minBinId = activeId + minDeltaId
+  /** Offset of the first bin from the active bin. */
   minDeltaId: number;
-  /// maxBinId = activeId + maxDeltaId
+  /** Offset of the last bin from the active bin. */
   maxDeltaId: number;
-  /// X0
   x0: bigint;
-  /// Y0
   y0: bigint;
-  /// Delta X
   deltaX: bigint;
-  /// Delta Y
   deltaY: bigint;
-  /// Deposit token X or Y in active bin
+  /** Whether the active bin receives token X instead of token Y. */
   favorXInActiveBin: boolean;
 }
 
 export interface RebalanceWithWithdraw {
-  /// Withdraw start from minBinId. When it's `null`, it will start from activeId.
+  /** `null` starts at the active bin. */
   minBinId: number | null;
-  /// Withdraw end at maxBinId. When it's `null`, it will end at activeId.
+  /** `null` ends at the active bin. */
   maxBinId: number | null;
-  /// BPS of liquidity to be withdrawn from minBinId to maxBinId
   bps: number;
 }
 
@@ -1269,16 +1241,11 @@ export interface SimulateRebalanceResp {
 }
 
 function binRangeToBinIdArray(minBinId: number, maxBinId: number): number[] {
-  const binIdArray = [];
-
-  const fromBinId = minBinId;
-  const toBinId = maxBinId;
-
-  for (let binId = fromBinId; binId <= toBinId; binId++) {
-    binIdArray.push(binId);
+  const binIds: number[] = [];
+  for (let binId = minBinId; binId <= maxBinId; binId++) {
+    binIds.push(binId);
   }
-
-  return binIdArray;
+  return binIds;
 }
 
 export async function getRebalanceBinArrayIndexesAndBitmapCoverage(
@@ -1293,7 +1260,7 @@ export async function getRebalanceBinArrayIndexesAndBitmapCoverage(
   binArrayIndexes: bigint[];
   binArrayBitmap: Address | null;
 }> {
-  const indexMap: Map<number, boolean> = new Map();
+  const indexes = new Set<bigint>();
   const addBinArrayIndexes = (minBinId: number, maxBinId: number) => {
     const upperIndex = binIdToBinArrayIndex(maxBinId);
     for (
@@ -1301,7 +1268,7 @@ export async function getRebalanceBinArrayIndexesAndBitmapCoverage(
       index <= upperIndex;
       index++
     ) {
-      indexMap.set(Number(index), true);
+      indexes.add(index);
     }
   };
 
@@ -1324,7 +1291,7 @@ export async function getRebalanceBinArrayIndexesAndBitmapCoverage(
     if (minBinId <= maxBinId) addBinArrayIndexes(minBinId, maxBinId);
   });
 
-  const binArrayIndexes = Array.from(indexMap.keys()).map((idx) => BigInt(idx));
+  const binArrayIndexes = [...indexes];
 
   const requireBitmapExtension = binArrayIndexes.some((index) =>
     isOverflowDefaultBinArrayBitmap(index),

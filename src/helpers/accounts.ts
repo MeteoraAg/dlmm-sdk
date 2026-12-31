@@ -12,6 +12,7 @@ import {
 import {
   BIN_ARRAY_BITMAP_EXTENSION_DISCRIMINATOR,
   BIN_ARRAY_DISCRIMINATOR,
+  type BinArrayBitmapExtension,
   CLAIM_FEE_OPERATOR_DISCRIMINATOR,
   decodeBinArrayBitmapExtension,
   decodeLbPair,
@@ -42,14 +43,15 @@ export async function chunkedFetchMultiplePoolAccount(
       : null,
   );
 
-  return accounts.filter(Boolean);
+  return accounts.filter((account) => account !== null);
 }
 
+/** A missing account is `null`, which the return type leaves out. */
 export async function chunkedFetchMultipleBinArrayBitmapExtensionAccount(
   rpc: DlmmRpc,
   pks: Address[],
   chunkSize: number = 100,
-) {
+): Promise<BinArrayBitmapExtension[]> {
   const accounts = (
     await chunkedGetMultipleAccountInfos(rpc, pks, chunkSize)
   ).map((account) =>
@@ -59,7 +61,7 @@ export async function chunkedFetchMultipleBinArrayBitmapExtensionAccount(
       : null,
   );
 
-  return accounts;
+  return accounts as BinArrayBitmapExtension[];
 }
 
 export async function chunkedGetMultipleAccountInfos(
@@ -101,24 +103,7 @@ export async function fetchBinArrayExistence(
   }));
 }
 
-/**
- * Fetches program accounts in a chunked manner to handle large result sets.
- *
- * This function uses a two-phase approach to avoid RPC timeouts and response size limits:
- * 1. First fetches only account pubkeys using dataSlice with zero length
- * 2. Then fetches full account data in chunks using getMultipleAccounts
- *
- * This is particularly useful when fetching many accounts (e.g., 1000+ positions)
- * where a single getProgramAccounts call might timeout or exceed the 50MB response limit.
- *
- * @param rpc - The Solana RPC object
- * @param programAddress - The program address to fetch accounts from
- * @param filters - Array of filters to apply (e.g., account discriminator, owner filter)
- * @param chunkSize - Optional number of accounts to fetch per chunk (default: 100)
- * @param onChunkFetched - Optional callback called as each chunk completes (in parallel mode, order not guaranteed)
- * @param isParallelExecution - Optional flag to control execution mode. When true, chunks are fetched in parallel. When false (default), chunks are fetched sequentially.
- * @returns Array of objects containing pubkey and account info
- */
+/** Fetches program accounts by their addresses first and their data in chunks, so that large results stay within the RPC limits. In parallel, `onChunkFetched` gets the chunks in the order they arrive. */
 export async function chunkedGetProgramAccounts(
   rpc: DlmmRpc,
   programAddress: Address,
@@ -129,7 +114,6 @@ export async function chunkedGetProgramAccounts(
   onChunkFetched?: ChunkCallback,
   isParallelExecution: boolean = false,
 ): Promise<{ pubkey: Address; account: EncodedAccount }[]> {
-  // Fetch only pubkeys using dataSlice with zero length
   const accountsWithoutData = await rpc
     .getProgramAccounts(programAddress, {
       encoding: "base64",
@@ -145,38 +129,27 @@ export async function chunkedGetProgramAccounts(
   const pubkeys = accountsWithoutData.map((account) => account.pubkey);
   const totalAccounts = pubkeys.length;
 
-  // Fetch full account data in chunks
   const chunkedPks = chunks(pubkeys, chunkSize);
   const totalChunks = chunkedPks.length;
 
-  // Track progress for callback
   let chunksLoaded = 0;
   let accountsLoaded = 0;
 
-  // Results array to maintain order
+  // Indexed by chunk, so that parallel execution keeps the order
   const chunkResults: MaybeEncodedAccount[][] = new Array(totalChunks);
 
+  const getExistingAccounts = (chunkIndex: number) =>
+    chunkResults[chunkIndex].flatMap((account, i) =>
+      account.exists
+        ? [{ pubkey: pubkeys[chunkIndex * chunkSize + i], account }]
+        : [],
+    );
+
   const processChunk = async (chunk: Address[], chunkIndex: number) => {
-    const chunkAccountInfos = await fetchEncodedAccounts(rpc, chunk);
-    chunkResults[chunkIndex] = chunkAccountInfos;
+    chunkResults[chunkIndex] = await fetchEncodedAccounts(rpc, chunk);
 
-    // Call callback if provided
     if (onChunkFetched) {
-      const chunkAccounts: {
-        pubkey: Address;
-        account: EncodedAccount;
-      }[] = [];
-      const startIdx = chunkIndex * chunkSize;
-      for (let i = 0; i < chunkAccountInfos.length; i++) {
-        const accountInfo = chunkAccountInfos[i];
-        if (accountInfo.exists) {
-          chunkAccounts.push({
-            pubkey: pubkeys[startIdx + i],
-            account: accountInfo,
-          });
-        }
-      }
-
+      const chunkAccounts = getExistingAccounts(chunkIndex);
       chunksLoaded++;
       accountsLoaded += chunkAccounts.length;
 
@@ -190,34 +163,19 @@ export async function chunkedGetProgramAccounts(
   };
 
   if (isParallelExecution) {
-    // Parallel execution (callback progress is approximate due to parallel execution)
+    // The callback gets the chunks in the order they arrive
     await Promise.all(
       chunkedPks.map((chunk, chunkIndex) => processChunk(chunk, chunkIndex)),
     );
   } else {
-    // Sequential execution (callback progress is accurate and in order)
     for (let chunkIndex = 0; chunkIndex < chunkedPks.length; chunkIndex++) {
       await processChunk(chunkedPks[chunkIndex], chunkIndex);
     }
   }
 
-  // Combine all results in order
-  const result: { pubkey: Address; account: EncodedAccount }[] = [];
-  for (let chunkIndex = 0; chunkIndex < chunkResults.length; chunkIndex++) {
-    const chunkAccountInfos = chunkResults[chunkIndex];
-    const startIdx = chunkIndex * chunkSize;
-    for (let i = 0; i < chunkAccountInfos.length; i++) {
-      const accountInfo = chunkAccountInfos[i];
-      if (accountInfo.exists) {
-        result.push({
-          pubkey: pubkeys[startIdx + i],
-          account: accountInfo,
-        });
-      }
-    }
-  }
-
-  return result;
+  return chunkResults.flatMap((_, chunkIndex) =>
+    getExistingAccounts(chunkIndex),
+  );
 }
 
 const ACCOUNT_DISCRIMINATORS: Record<AccountName, ReadonlyUint8Array> = {

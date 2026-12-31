@@ -9,6 +9,7 @@ export * from "./constants";
 export * from "./idl/dlmm";
 export { default as IDL } from "./idl/dlmm.json";
 export * from "./helpers/accountFilters";
+export * from "./services/chunkDeposit";
 export * from "./generated";
 export { Rounding } from "./math";
 export {

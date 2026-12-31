@@ -63,23 +63,18 @@ export function computeBaseFactorFromFeeBps(binStep: number, feeBps: number) {
     }
 
     return [truncatedBaseFactor, base_power_factor];
-  } else {
-    // Sanity check
-    const computedBaseFactorFloor = Math.floor(computedBaseFactor);
-    if (computedBaseFactor != computedBaseFactorFloor) {
-      if (computedBaseFactorFloor >= U16_MAX) {
-        throw "base factor for the give fee bps overflow u16";
-      }
-
-      if (computedBaseFactorFloor == 0) {
-        throw "base factor for the give fee bps underflow";
-      }
-
-      if (computedBaseFactor % 1 != 0) {
-        throw "couldn't compute base factor for the exact fee bps";
-      }
-    }
-
-    return [computedBaseFactor, 0];
   }
+
+  const computedBaseFactorFloor = Math.floor(computedBaseFactor);
+  if (computedBaseFactor != computedBaseFactorFloor) {
+    if (computedBaseFactorFloor >= U16_MAX) {
+      throw "base factor for the give fee bps overflow u16";
+    }
+    if (computedBaseFactorFloor == 0) {
+      throw "base factor for the give fee bps underflow";
+    }
+    throw "couldn't compute base factor for the exact fee bps";
+  }
+
+  return [computedBaseFactor, 0];
 }

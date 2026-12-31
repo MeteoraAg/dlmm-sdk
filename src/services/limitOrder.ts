@@ -8,16 +8,11 @@ import {
 } from "@solana-program/token-2022";
 import {
   type Account,
-  AccountMeta,
-  AccountRole,
   Address,
-  address,
-  assertAccountExists,
   type EncodedAccount,
   fetchEncodedAccount,
   Instruction,
   isOption,
-  type MaybeEncodedAccount,
   TransactionSigner,
   unwrapOption,
 } from "@solana/kit";
@@ -34,8 +29,6 @@ import {
   decodeLbPair,
   getCancelLimitOrderInstruction,
   getCloseLimitOrderIfEmptyInstruction,
-  getInitializeBinArrayBitmapExtensionInstruction,
-  getInitializeBinArrayInstruction,
   getPlaceLimitOrderInstruction,
   type PlaceLimitOrderParamsArgs,
 } from "../generated";
@@ -55,18 +48,17 @@ import {
   getBinArrayLowerUpperBinId,
   isOverflowDefaultBinArrayBitmap,
 } from "../helpers/binArray";
-import { deriveEventAuthority } from "../helpers/derive";
 import { getTokenProgramId } from "../helpers/lbPair";
 import { ILimitOrder, wrapLimitOrder } from "../helpers/limitOrder";
 import { unwrapSOLInstruction, wrapSOLInstruction } from "../helpers/token";
 import { getMultipleMintsExtraAccountMetasForTransferHook } from "../helpers/token2022";
 import { getProgramAddress, Opt } from "../helpers/utils";
+import { SYSVAR_CLOCK_ADDRESS } from "../sysvars";
 import {
   BinArray,
   Clock,
   ClockLayout,
   DlmmRpc,
-  LbPair,
   LIMIT_ORDER_BIN_DATA_SIZE,
   LIMIT_ORDER_MIN_SIZE,
   LimitOrderInfo,
@@ -75,15 +67,16 @@ import {
   RemainingAccountsInfoSlice,
   TokenReserve,
 } from "../types";
+import {
+  existingAccount,
+  getEventAccounts,
+  getTokenAccounts,
+  initializeBinArrayInstruction,
+  initializeBitmapExtensionInstruction,
+  toWritable,
+  withRemainingAccounts,
+} from "./common";
 import { resolveTokenTransferHook } from "./transferHook";
-
-const SYSVAR_CLOCK_ADDRESS = address(
-  "SysvarC1ock11111111111111111111111111111111",
-);
-function existingAccount(account: MaybeEncodedAccount): EncodedAccount {
-  assertAccountExists(account);
-  return account;
-}
 
 export interface QuoteCreateLimitOrderParams {
   bins: { id: number }[];
@@ -125,65 +118,51 @@ export async function getLimitOrdersByUserAndTokenAddress(
     [limitOrderFilter(), limitOrderOwnerFilter(userPubKey)],
   );
 
-  const limitOrderWrappers: ILimitOrder[] = limitOrderAccounts.map(
-    ({ pubkey, account }) => wrapLimitOrder(pubkey, account),
+  const limitOrders = limitOrderAccounts.map(({ pubkey, account }) =>
+    wrapLimitOrder(pubkey, account),
   );
 
-  if (limitOrderWrappers.length === 0) {
+  if (limitOrders.length === 0) {
     return new Map();
   }
 
-  const lbPairKeys = Array.from(
-    new Set(limitOrderWrappers.map((lo) => lo.lbPair())),
-  );
+  const lbPairKeys = [...new Set(limitOrders.map((lo) => lo.lbPair()))];
+  const lbPairAccounts = await chunkedGetMultipleAccountInfos(rpc, lbPairKeys);
 
-  const lbPairAccInfos = await chunkedGetMultipleAccountInfos(rpc, lbPairKeys);
-
-  const lbPairMap = new Map<string, LbPair>();
-  lbPairKeys.forEach((lbPairPubkey, i) => {
-    const accInfo = lbPairAccInfos[i];
-    if (!accInfo.exists) {
-      throw new Error(`LB Pair account ${lbPairPubkey} not found`);
-    }
-    lbPairMap.set(lbPairPubkey, decodeLbPair(accInfo).data);
-  });
-
-  const targetMint = tokenMint;
-  const matchingLbPairKeys = lbPairKeys.filter((lbPairPubkey) => {
-    const lbPairState = lbPairMap.get(lbPairPubkey);
-    return (
-      lbPairState.tokenXMint === targetMint ||
-      lbPairState.tokenYMint === targetMint
-    );
-  });
-
-  if (matchingLbPairKeys.length === 0) {
-    return new Map();
-  }
-
-  const matchingLbPairSet = new Set(matchingLbPairKeys);
-
-  const matchingLimitOrders = limitOrderWrappers.filter((lo) =>
-    matchingLbPairSet.has(lo.lbPair()),
-  );
-
-  const reserveAndMintKeys = matchingLbPairKeys
-    .map((lbPairPubkey) => {
-      const { reserveX, reserveY, tokenXMint, tokenYMint } =
-        lbPairMap.get(lbPairPubkey);
-      return [reserveX, reserveY, tokenXMint, tokenYMint];
+  const matchingLbPairs = lbPairKeys
+    .map((publicKey, i) => {
+      const account = lbPairAccounts[i];
+      if (!account.exists) {
+        throw new Error(`LB Pair account ${publicKey} not found`);
+      }
+      return { publicKey, lbPair: decodeLbPair(account).data };
     })
-    .flat();
+    .filter(
+      ({ lbPair }) =>
+        lbPair.tokenXMint === tokenMint || lbPair.tokenYMint === tokenMint,
+    );
 
-  const binArrayPubkeySet = new Set<Address>();
-  await Promise.all(
-    matchingLimitOrders.map(async (lo) => {
-      (await lo.getBinArrayKeysCoverage(programAddress)).forEach((key) => {
-        binArrayPubkeySet.add(key);
-      });
-    }),
+  if (matchingLbPairs.length === 0) {
+    return new Map();
+  }
+
+  const matchingLbPairKeys = new Set(
+    matchingLbPairs.map(({ publicKey }) => publicKey),
   );
-  const binArrayKeys = Array.from(binArrayPubkeySet);
+  const matchingLimitOrders = limitOrders.filter((lo) =>
+    matchingLbPairKeys.has(lo.lbPair()),
+  );
+
+  const reserveAndMintKeys = matchingLbPairs.flatMap(({ lbPair }) => [
+    lbPair.reserveX,
+    lbPair.reserveY,
+    lbPair.tokenXMint,
+    lbPair.tokenYMint,
+  ]);
+  const binArrayKeys = await getBinArrayKeys(
+    matchingLimitOrders,
+    programAddress,
+  );
 
   const [clockAccInfo, ...rest] = await chunkedGetMultipleAccountInfos(rpc, [
     SYSVAR_CLOCK_ADDRESS,
@@ -204,123 +183,87 @@ export async function getLimitOrdersByUserAndTokenAddress(
     }
   });
 
-  const seenMints = new Set<string>();
-  const mintsWithAccount = matchingLbPairKeys
-    .flatMap((lbPairPubkey, idx) => {
-      const { tokenXMint, tokenYMint } = lbPairMap.get(lbPairPubkey);
-      const index = idx * 4;
-      return [
-        {
-          mintAddress: tokenXMint,
-          mintAccountInfo: reserveAndMintAccInfo[index + 2],
-        },
-        {
-          mintAddress: tokenYMint,
-          mintAccountInfo: reserveAndMintAccInfo[index + 3],
-        },
-      ];
-    })
-    .filter(
-      (
-        mint,
-      ): mint is {
-        mintAddress: Address;
-        mintAccountInfo: Extract<MaybeEncodedAccount, { exists: true }>;
-      } => {
-        if (!mint.mintAccountInfo.exists || seenMints.has(mint.mintAddress)) {
-          return false;
-        }
-        seenMints.add(mint.mintAddress);
-        return true;
-      },
-    );
+  const mintAccounts = new Map<Address, EncodedAccount>();
+  matchingLbPairs.forEach(({ lbPair }, i) => {
+    [lbPair.tokenXMint, lbPair.tokenYMint].forEach((mint, side) => {
+      const account = reserveAndMintAccInfo[i * 4 + 2 + side];
+      if (account.exists) {
+        mintAccounts.set(mint, account);
+      }
+    });
+  });
 
   const mintHookAccountsMap =
     await getMultipleMintsExtraAccountMetasForTransferHook(
       rpc,
-      mintsWithAccount,
+      Array.from(mintAccounts, ([mintAddress, mintAccountInfo]) => ({
+        mintAddress,
+        mintAccountInfo,
+      })),
     );
 
-  const lbPairTokenMap = new Map<
-    string,
-    {
-      tokenX: TokenReserve;
-      tokenY: TokenReserve;
-      mintX: Account<Mint>;
-      mintY: Account<Mint>;
-    }
-  >();
-
-  matchingLbPairKeys.forEach((lbPairPubkey, idx) => {
-    const index = idx * 4;
-    const reserveXAccount = reserveAndMintAccInfo[index];
-    const reserveYAccount = reserveAndMintAccInfo[index + 1];
-    const mintXAccount = reserveAndMintAccInfo[index + 2];
-    const mintYAccount = reserveAndMintAccInfo[index + 3];
-
-    if (!reserveXAccount.exists || !reserveYAccount.exists) {
-      throw new Error(`Reserve account for LB Pair ${lbPairPubkey} not found`);
-    }
-    if (!mintXAccount.exists || !mintYAccount.exists) {
-      throw new Error(`Mint account for LB Pair ${lbPairPubkey} not found`);
-    }
-
-    const lbPairState = lbPairMap.get(lbPairPubkey);
-    const reserveAccX = decodeToken(reserveXAccount).data;
-    const reserveAccY = decodeToken(reserveYAccount).data;
-
-    const mintX = decodeMint(mintXAccount);
-    const mintY = decodeMint(mintYAccount);
-
-    const { tokenXProgram, tokenYProgram } = getTokenProgramId(lbPairState);
-
-    const tokenX: TokenReserve = {
-      publicKey: lbPairState.tokenXMint,
-      reserve: lbPairState.reserveX,
-      amount: reserveAccX.amount,
-      mint: mintX,
-      owner: tokenXProgram,
-      transferHookAccountMetas:
-        mintHookAccountsMap.get(lbPairState.tokenXMint) ?? [],
-    };
-
-    const tokenY: TokenReserve = {
-      publicKey: lbPairState.tokenYMint,
-      reserve: lbPairState.reserveY,
-      amount: reserveAccY.amount,
-      mint: mintY,
-      owner: tokenYProgram,
-      transferHookAccountMetas:
-        mintHookAccountsMap.get(lbPairState.tokenYMint) ?? [],
-    };
-
-    lbPairTokenMap.set(lbPairPubkey, {
-      tokenX,
-      tokenY,
-      mintX,
-      mintY,
-    });
+  const toTokenReserve = (
+    mint: Account<Mint>,
+    reserve: Address,
+    amount: bigint,
+    owner: Address,
+  ): TokenReserve => ({
+    publicKey: mint.address,
+    reserve,
+    amount,
+    mint,
+    owner,
+    transferHookAccountMetas: mintHookAccountsMap.get(mint.address) ?? [],
   });
+
+  const lbPairInfos = new Map(
+    matchingLbPairs.map(({ publicKey, lbPair }, i) => {
+      const [reserveXAccount, reserveYAccount, mintXAccount, mintYAccount] =
+        reserveAndMintAccInfo.slice(i * 4, i * 4 + 4);
+
+      if (!reserveXAccount.exists || !reserveYAccount.exists) {
+        throw new Error(`Reserve account for LB Pair ${publicKey} not found`);
+      }
+      if (!mintXAccount.exists || !mintYAccount.exists) {
+        throw new Error(`Mint account for LB Pair ${publicKey} not found`);
+      }
+
+      const { tokenXProgram, tokenYProgram } = getTokenProgramId(lbPair);
+      const tokenX = toTokenReserve(
+        decodeMint(mintXAccount),
+        lbPair.reserveX,
+        decodeToken(reserveXAccount).data.amount,
+        tokenXProgram,
+      );
+      const tokenY = toTokenReserve(
+        decodeMint(mintYAccount),
+        lbPair.reserveY,
+        decodeToken(reserveYAccount).data.amount,
+        tokenYProgram,
+      );
+
+      return [publicKey, { lbPair, tokenX, tokenY }] as const;
+    }),
+  );
 
   const limitOrdersMap = new Map<string, LimitOrderInfo>();
 
-  for (const lo of matchingLimitOrders) {
+  for (const lo of limitOrders) {
     const lbPairKey = lo.lbPair();
-    const lbPairState = lbPairMap.get(lbPairKey);
-    const { tokenX, tokenY, mintX, mintY } = lbPairTokenMap.get(lbPairKey);
-
-    const parsedLo = await lo.parseInfo(
-      programAddress,
-      lbPairState,
-      mintX,
-      mintY,
-      clock,
-      binArrayMap,
-    );
+    const info = lbPairInfos.get(lbPairKey);
+    if (!info) continue;
+    const { lbPair, tokenX, tokenY } = info;
 
     const entry: ParsedLimitOrderWithPubkey = {
       publicKey: lo.address(),
-      limitOrderData: parsedLo,
+      limitOrderData: await lo.parseInfo(
+        programAddress,
+        lbPair,
+        tokenX.mint,
+        tokenY.mint,
+        clock,
+        binArrayMap,
+      ),
     };
 
     const existing = limitOrdersMap.get(lbPairKey);
@@ -328,8 +271,8 @@ export async function getLimitOrdersByUserAndTokenAddress(
       existing.limitOrders.push(entry);
     } else {
       limitOrdersMap.set(lbPairKey, {
-        publicKey: lo.lbPair(),
-        lbPair: lbPairState,
+        publicKey: lbPairKey,
+        lbPair,
         tokenX,
         tokenY,
         limitOrders: [entry],
@@ -338,6 +281,57 @@ export async function getLimitOrdersByUserAndTokenAddress(
   }
 
   return limitOrdersMap;
+}
+
+async function getBinArrayKeys(
+  limitOrders: ILimitOrder[],
+  programAddress: Address,
+): Promise<Address[]> {
+  const binArrayKeys = new Set<Address>();
+  await Promise.all(
+    limitOrders.map(async (lo) => {
+      for (const key of await lo.getBinArrayKeysCoverage(programAddress)) {
+        binArrayKeys.add(key);
+      }
+    }),
+  );
+  return [...binArrayKeys];
+}
+
+async function parseLimitOrders(
+  dlmm: DLMM,
+  limitOrders: ILimitOrder[],
+): Promise<ParsedLimitOrderWithPubkey[]> {
+  const binArrayKeys = await getBinArrayKeys(limitOrders, dlmm.programAddress);
+  const [lbPairAccInfo, clockAccInfo, ...binArraysAccInfo] =
+    await chunkedGetMultipleAccountInfos(dlmm.rpc, [
+      dlmm.pubkey,
+      SYSVAR_CLOCK_ADDRESS,
+      ...binArrayKeys,
+    ]);
+
+  const clock: Clock = ClockLayout.decode(existingAccount(clockAccInfo).data);
+  const lbPairState = decodeLbPair(existingAccount(lbPairAccInfo)).data;
+  const binArrayMap = new Map<string, BinArray>(
+    binArraysAccInfo.map((account, i) => [
+      binArrayKeys[i],
+      decodeBinArray(existingAccount(account)).data,
+    ]),
+  );
+
+  return Promise.all(
+    limitOrders.map(async (lo) => ({
+      publicKey: lo.address(),
+      limitOrderData: await lo.parseInfo(
+        dlmm.programAddress,
+        lbPairState,
+        dlmm.tokenX.mint,
+        dlmm.tokenY.mint,
+        clock,
+        binArrayMap,
+      ),
+    })),
+  );
 }
 
 export async function getLimitOrderByUserAndLbPair(
@@ -354,117 +348,23 @@ export async function getLimitOrderByUserAndLbPair(
     ],
   );
 
-  const limitOrders: ILimitOrder[] = limitOrderAccounts.map(
-    ({ account, pubkey }) => {
-      return wrapLimitOrder(pubkey, account);
-    },
+  return parseLimitOrders(
+    dlmm,
+    limitOrderAccounts.map(({ pubkey, account }) =>
+      wrapLimitOrder(pubkey, account),
+    ),
   );
-
-  const binArrayPubkeysSet = new Set<Address>();
-
-  await Promise.all(
-    limitOrders.map(async (lo) => {
-      const binArrayPubkeys = await lo.getBinArrayKeysCoverage(
-        dlmm.programAddress,
-      );
-
-      binArrayPubkeys.forEach((key) => {
-        binArrayPubkeysSet.add(key);
-      });
-    }),
-  );
-
-  const binArrayPubkeyArrays = Array.from(binArrayPubkeysSet);
-
-  const lbPairAndBinArrays = await chunkedGetMultipleAccountInfos(dlmm.rpc, [
-    dlmm.pubkey,
-    SYSVAR_CLOCK_ADDRESS,
-    ...binArrayPubkeyArrays,
-  ]);
-
-  const [lbPairAccInfo, clockAccInfo, ...binArraysAccInfo] = lbPairAndBinArrays;
-
-  const clock: Clock = ClockLayout.decode(existingAccount(clockAccInfo).data);
-  const lbPairState = decodeLbPair(existingAccount(lbPairAccInfo)).data;
-
-  const binArrayMap = new Map<string, BinArray>();
-
-  for (let i = 0; i < binArraysAccInfo.length; i++) {
-    const binArrayPubkey = binArrayPubkeyArrays[i];
-    const binArrayAccInfo = binArraysAccInfo[i];
-    const binArrayState = decodeBinArray(existingAccount(binArrayAccInfo)).data;
-    binArrayMap.set(binArrayPubkey, binArrayState);
-  }
-
-  const parsedLimitOrder: ParsedLimitOrderWithPubkey[] = await Promise.all(
-    limitOrders.map(async (lo) => {
-      const parsedLo = await lo.parseInfo(
-        dlmm.programAddress,
-        lbPairState,
-        dlmm.tokenX.mint,
-        dlmm.tokenY.mint,
-        clock,
-        binArrayMap,
-      );
-
-      return {
-        publicKey: lo.address(),
-        limitOrderData: parsedLo,
-      };
-    }),
-  );
-
-  return parsedLimitOrder;
 }
 
 export async function getLimitOrder(
   dlmm: DLMM,
   limitOrder: Address,
 ): Promise<ParsedLimitOrderWithPubkey> {
-  const limitOrderAccount = await fetchEncodedAccount(dlmm.rpc, limitOrder);
-
-  const limitOrderState = wrapLimitOrder(
-    limitOrder,
-    existingAccount(limitOrderAccount),
-  );
-
-  const binArrayPubkeyArrays = await limitOrderState.getBinArrayKeysCoverage(
-    dlmm.programAddress,
-  );
-
-  const lbPairAndBinArrays = await chunkedGetMultipleAccountInfos(dlmm.rpc, [
-    dlmm.pubkey,
-    SYSVAR_CLOCK_ADDRESS,
-    ...binArrayPubkeyArrays,
+  const account = await fetchEncodedAccount(dlmm.rpc, limitOrder);
+  const [parsedLimitOrder] = await parseLimitOrders(dlmm, [
+    wrapLimitOrder(limitOrder, existingAccount(account)),
   ]);
-
-  const [lbPairAccInfo, clockAccInfo, ...binArraysAccInfo] = lbPairAndBinArrays;
-
-  const clock: Clock = ClockLayout.decode(existingAccount(clockAccInfo).data);
-  const lbPairState = decodeLbPair(existingAccount(lbPairAccInfo)).data;
-
-  const binArrayMap = new Map<string, BinArray>();
-
-  for (let i = 0; i < binArraysAccInfo.length; i++) {
-    const binArrayPubkey = binArrayPubkeyArrays[i];
-    const binArrayAccInfo = binArraysAccInfo[i];
-    const binArrayState = decodeBinArray(existingAccount(binArrayAccInfo)).data;
-    binArrayMap.set(binArrayPubkey, binArrayState);
-  }
-
-  const parsedLo = await limitOrderState.parseInfo(
-    dlmm.programAddress,
-    lbPairState,
-    dlmm.tokenX.mint,
-    dlmm.tokenY.mint,
-    clock,
-    binArrayMap,
-  );
-
-  return {
-    publicKey: limitOrder,
-    limitOrderData: parsedLo,
-  };
+  return parsedLimitOrder;
 }
 
 export async function quoteCreateLimitOrder(
@@ -494,8 +394,6 @@ export async function quoteCreateLimitOrder(
       dlmm.pubkey,
     );
 
-  const requireBitmapExtension = binArrayBitmapExtension !== null;
-
   const limitOrderAccountSize =
     8 + LIMIT_ORDER_MIN_SIZE + binCount * LIMIT_ORDER_BIN_DATA_SIZE;
   const limitOrderCost = await dlmm.rpc
@@ -504,8 +402,7 @@ export async function quoteCreateLimitOrder(
 
   const binArrayPubkeys = binArrayAccountMetas.map((acc) => acc.address);
   const accountsToFetch = [...binArrayPubkeys];
-
-  if (requireBitmapExtension) {
+  if (binArrayBitmapExtension !== null) {
     accountsToFetch.push(binArrayBitmapExtension);
   }
 
@@ -514,15 +411,15 @@ export async function quoteCreateLimitOrder(
     accountsToFetch,
   );
 
-  const binArrayAccounts = accounts.splice(0, binArrayPubkeys.length);
-  const bitmapExtensionAccount = accounts.splice(0, accounts.length).pop();
-
-  const uninitializedBinArrayCount = binArrayAccounts.filter(
-    (acc) => !acc.exists,
-  ).length;
+  const uninitializedBinArrayCount = accounts
+    .slice(0, binArrayPubkeys.length)
+    .filter((acc) => !acc.exists).length;
 
   let bitmapExtensionCost = 0;
-  if (requireBitmapExtension && !bitmapExtensionAccount.exists) {
+  if (
+    binArrayBitmapExtension !== null &&
+    !accounts[binArrayPubkeys.length].exists
+  ) {
     bitmapExtensionCost = BIN_ARRAY_BITMAP_FEE;
   }
 
@@ -590,47 +487,28 @@ export async function placeLimitOrder(
       slippageWindow.binArrayIndexes,
     )
   ).filter(({ index, exists }) => exists || requiredBinArrayIndexes.has(index));
-  const binArrayAccountMetas: AccountMeta[] = passedBinArrays.map(
-    ({ address }) => ({ address, role: AccountRole.WRITABLE }),
-  );
   const binArrayBitmapExtension = passedBinArrays.some(({ index }) =>
     isOverflowDefaultBinArrayBitmap(index),
   )
-    ? slippageWindow.binArrayBitmapExtension
-    : null;
+    ? (slippageWindow.binArrayBitmapExtension ?? undefined)
+    : undefined;
 
   const preInstructions: Instruction[] = passedBinArrays
     .filter(({ exists }) => !exists)
-    .map(({ index, address }) =>
-      getInitializeBinArrayInstruction(
-        {
-          binArray: address,
-          funder: payer,
-          lbPair: dlmm.pubkey,
-          index,
-        },
-        { programAddress: dlmm.programAddress },
-      ),
-    );
+    .map((binArray) => initializeBinArrayInstruction(dlmm, binArray, payer));
   const postInstructions: Instruction[] = [];
-
-  const [eventAuthority] = await deriveEventAuthority(dlmm.programAddress);
 
   if (
     required.binArrayBitmapExtension !== null &&
     !dlmm.binArrayBitmapExtension
   ) {
-    const initializeBitmapExtensionIx =
-      getInitializeBinArrayBitmapExtensionInstruction(
-        {
-          binArrayBitmapExtension: required.binArrayBitmapExtension,
-          funder: payer,
-          lbPair: dlmm.pubkey,
-        },
-        { programAddress: dlmm.programAddress },
-      );
-
-    preInstructions.push(initializeBitmapExtensionIx);
+    preInstructions.push(
+      initializeBitmapExtensionInstruction(
+        dlmm,
+        required.binArrayBitmapExtension,
+        payer,
+      ),
+    );
   }
 
   const depositToken = isAskSide ? dlmm.tokenX : dlmm.tokenY;
@@ -663,7 +541,6 @@ export async function placeLimitOrder(
       0n,
     );
 
-    // Create ATA if it doesnt exist
     preInstructions.push(
       getCreateAssociatedTokenIdempotentInstruction({
         payer,
@@ -674,15 +551,10 @@ export async function placeLimitOrder(
       }),
     );
 
-    const wrapSOLIxX = wrapSOLInstruction(
-      sender,
-      userTokenAddress,
-      totalAmount,
+    preInstructions.push(
+      ...wrapSOLInstruction(sender, userTokenAddress, totalAmount),
     );
-    preInstructions.push(...wrapSOLIxX);
-
-    const unwrapSOLIX = await unwrapSOLInstruction(sender);
-    postInstructions.push(unwrapSOLIX);
+    postInstructions.push(await unwrapSOLInstruction(sender));
   }
 
   const placeLimitOrderIx = getPlaceLimitOrderInstruction(
@@ -697,8 +569,7 @@ export async function placeLimitOrder(
       sender,
       payer,
       owner,
-      eventAuthority,
-      program: dlmm.programAddress,
+      ...(await getEventAccounts(dlmm)),
       params: {
         ...params,
         // The program takes the bins in ascending order
@@ -716,14 +587,10 @@ export async function placeLimitOrder(
   return {
     instructions: [
       ...preInstructions,
-      {
-        ...placeLimitOrderIx,
-        accounts: [
-          ...placeLimitOrderIx.accounts,
-          ...transferHookAccounts,
-          ...binArrayAccountMetas,
-        ],
-      },
+      withRemainingAccounts(placeLimitOrderIx, [
+        ...transferHookAccounts,
+        ...passedBinArrays.map(({ address }) => toWritable(address)),
+      ]),
       ...postInstructions,
     ],
   };
@@ -745,8 +612,6 @@ export async function cancelLimitOrder(
       dlmm.pubkey,
     );
 
-  const [eventAuthority] = await deriveEventAuthority(dlmm.programAddress);
-
   const preInstructions: Instruction[] = [];
   const postInstructions: Instruction[] = [];
 
@@ -755,97 +620,53 @@ export async function cancelLimitOrder(
     owner: owner.address,
     tokenProgram: dlmm.tokenX.owner,
   });
-
   const [userTokenY] = await findAssociatedTokenPda({
     mint: dlmm.tokenY.mint.address,
     owner: owner.address,
     tokenProgram: dlmm.tokenY.owner,
   });
 
-  // cancel_limit_order always loads owner_token_x and owner_token_y; ensure both ATAs exist
+  // The order can fill before the transaction lands, so both token accounts must exist
+  for (const [token, userToken] of [
+    [dlmm.tokenX, userTokenX],
+    [dlmm.tokenY, userTokenY],
+  ] as const) {
+    const isSol = token.mint.address === NATIVE_MINT;
+    if (isSol && dlmm.opt?.skipSolWrappingOperation) continue;
 
-  if (dlmm.tokenX.mint.address === NATIVE_MINT) {
-    if (!dlmm.opt?.skipSolWrappingOperation) {
-      preInstructions.push(
-        getCreateAssociatedTokenIdempotentInstruction({
-          payer: owner,
-          ata: userTokenX,
-          owner: owner.address,
-          mint: dlmm.tokenX.mint.address,
-          tokenProgram: dlmm.tokenX.owner,
-        }),
-      );
-
-      postInstructions.push(await unwrapSOLInstruction(owner));
-    }
-  } else {
     preInstructions.push(
       getCreateAssociatedTokenIdempotentInstruction({
         payer: owner,
-        ata: userTokenX,
+        ata: userToken,
         owner: owner.address,
-        mint: dlmm.tokenX.mint.address,
-        tokenProgram: dlmm.tokenX.owner,
+        mint: token.mint.address,
+        tokenProgram: token.owner,
       }),
     );
-  }
-
-  if (dlmm.tokenY.mint.address === NATIVE_MINT) {
-    if (!dlmm.opt?.skipSolWrappingOperation) {
-      preInstructions.push(
-        getCreateAssociatedTokenIdempotentInstruction({
-          payer: owner,
-          ata: userTokenY,
-          owner: owner.address,
-          mint: dlmm.tokenY.mint.address,
-          tokenProgram: dlmm.tokenY.owner,
-        }),
-      );
-
+    if (isSol) {
       postInstructions.push(await unwrapSOLInstruction(owner));
     }
-  } else {
-    preInstructions.push(
-      getCreateAssociatedTokenIdempotentInstruction({
-        payer: owner,
-        ata: userTokenY,
-        owner: owner.address,
-        mint: dlmm.tokenY.mint.address,
-        tokenProgram: dlmm.tokenY.owner,
-      }),
-    );
   }
 
-  const closeLimitOrderIx = getCloseLimitOrderIfEmptyInstruction(
-    {
+  postInstructions.push(
+    await getCloseInstruction(dlmm, {
       limitOrder: limitOrderPubkey,
       owner,
       rentReceiver,
-      eventAuthority,
-      program: dlmm.programAddress,
-    },
-    { programAddress: dlmm.programAddress },
+    }),
   );
-
-  postInstructions.push(closeLimitOrderIx);
 
   const cancelLimitOrderIx = getCancelLimitOrderInstruction(
     {
       lbPair: dlmm.pubkey,
-      reserveX: dlmm.lbPair.reserveX,
-      reserveY: dlmm.lbPair.reserveY,
-      binArrayBitmapExtension,
-      tokenXMint: dlmm.tokenX.mint.address,
-      tokenYMint: dlmm.tokenY.mint.address,
+      ...getTokenAccounts(dlmm),
+      binArrayBitmapExtension: binArrayBitmapExtension ?? undefined,
       limitOrder: limitOrderPubkey,
       ownerTokenX: userTokenX,
       ownerTokenY: userTokenY,
       owner,
-      tokenXProgram: dlmm.tokenX.owner,
-      tokenYProgram: dlmm.tokenY.owner,
       memoProgram: MEMO_PROGRAM_ID,
-      eventAuthority,
-      program: dlmm.programAddress,
+      ...(await getEventAccounts(dlmm)),
       bins: sortedBinIds,
       remainingAccountsInfo: {
         slices,
@@ -857,35 +678,33 @@ export async function cancelLimitOrder(
   return {
     instructions: [
       ...preInstructions,
-      {
-        ...cancelLimitOrderIx,
-        accounts: [
-          ...cancelLimitOrderIx.accounts,
-          ...transferHookAccounts,
-          ...binArrayAccountMetas,
-        ],
-      },
+      withRemainingAccounts(cancelLimitOrderIx, [
+        ...transferHookAccounts,
+        ...binArrayAccountMetas,
+      ]),
       ...postInstructions,
     ],
   };
 }
 
-export async function closeLimitOrderIfEmpty(
+async function getCloseInstruction(
   dlmm: DLMM,
   { limitOrder, owner, rentReceiver }: CloseLimitOrderIfEmptyParams,
 ) {
-  const [eventAuthority] = await deriveEventAuthority(dlmm.programAddress);
-
-  const closeLimitOrderIx = getCloseLimitOrderIfEmptyInstruction(
+  return getCloseLimitOrderIfEmptyInstruction(
     {
       limitOrder,
       owner,
       rentReceiver,
-      eventAuthority,
-      program: dlmm.programAddress,
+      ...(await getEventAccounts(dlmm)),
     },
     { programAddress: dlmm.programAddress },
   );
+}
 
-  return { instructions: [closeLimitOrderIx] };
+export async function closeLimitOrderIfEmpty(
+  dlmm: DLMM,
+  params: CloseLimitOrderIfEmptyParams,
+) {
+  return { instructions: [await getCloseInstruction(dlmm, params)] };
 }

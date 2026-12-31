@@ -5,12 +5,7 @@ import {
   getCreateAssociatedTokenIdempotentInstruction,
   getTransferCheckedInstruction,
 } from "@solana-program/token-2022";
-import {
-  AccountRole,
-  Address,
-  Instruction,
-  TransactionSigner,
-} from "@solana/kit";
+import { Address, Instruction, TransactionSigner } from "@solana/kit";
 import {
   BASIS_POINT_MAX,
   BIN_ARRAY_BITMAP_FEE_BN,
@@ -26,8 +21,6 @@ import {
   decodePositionV2,
   getAddLiquidity2Instruction,
   getAddLiquidityOneSidePrecise2Instruction,
-  getInitializeBinArrayBitmapExtensionInstruction,
-  getInitializeBinArrayInstruction,
   getInitializePositionByOperatorInstruction,
 } from "../generated";
 import { chunkedGetMultipleAccountInfos } from "../helpers/accounts";
@@ -36,11 +29,7 @@ import {
   deriveBinArrayBitmapExtension,
   isOverflowDefaultBinArrayBitmap,
 } from "../helpers/binArray";
-import {
-  deriveBinArray,
-  deriveEventAuthority,
-  derivePosition,
-} from "../helpers/derive";
+import { deriveBinArray, derivePosition } from "../helpers/derive";
 import {
   getBinArrayAccountMetasCoverage,
   getBinArrayIndexesCoverage,
@@ -63,14 +52,133 @@ import {
   getQPriceFromId,
 } from "../math/price";
 import {
-  BinLiquidityDistribution,
   CompressedBinDepositAmounts,
-  LiquidityParameter,
   RemainingAccountsInfoSlice,
+  SeedLiquidityCostBreakdown,
   SeedLiquidityResponse,
   SeedLiquiditySingleBinResponse,
 } from "../types";
+import {
+  getEventAccounts,
+  getTokenAccounts,
+  initializeBinArrayInstruction,
+  initializeBitmapExtensionInstruction,
+  prepareUserTokens,
+  withRemainingAccounts,
+} from "./common";
 import { resolveTokenTransferHook } from "./transferHook";
+
+function emptyCostBreakdown(): SeedLiquidityCostBreakdown {
+  return {
+    tokenOwnerProveAssociatedTokenAccountLamports: 0n,
+    totalBinArraysCount: 0n,
+    totalBinArraysLamports: 0n,
+    totalPositionCount: 0n,
+    totalPositionLamports: 0n,
+    binArrayBitmapLamports: 0n,
+  };
+}
+
+/** Sends the smallest amount of token X to the position owner, which proves that the operator controls it. */
+async function getProveOwnershipInstruction(
+  dlmm: DLMM,
+  operator: TransactionSigner,
+  operatorTokenX: Address,
+  positionOwner: Address,
+  positionOwnerTokenX: Address,
+): Promise<Instruction> {
+  const transferIx = getTransferCheckedInstruction(
+    {
+      source: operatorTokenX,
+      mint: dlmm.lbPair.tokenXMint,
+      destination: positionOwnerTokenX,
+      authority: operator,
+      amount: calculateTransferFeeIncludedAmount(
+        1n,
+        dlmm.tokenX.mint,
+        dlmm.clock.epoch,
+      ).amount,
+      decimals: dlmm.tokenX.mint.data.decimals,
+    },
+    { programAddress: dlmm.tokenX.owner },
+  );
+  const transferHookAccounts = await resolveTransferHook(
+    dlmm.rpc,
+    dlmm.tokenX.mint,
+    {
+      source: operatorTokenX,
+      destination: positionOwnerTokenX,
+      authority: operator.address,
+      recipient: positionOwner,
+    },
+  );
+  return withRemainingAccounts(transferIx, transferHookAccounts);
+}
+
+/** Deposits `amount` of token X, plus its transfer fee, into one bin. */
+async function getDepositTokenXInstruction(
+  dlmm: DLMM,
+  {
+    position,
+    binId,
+    amount,
+    binArrayBitmapExtension,
+    operator,
+    userTokenX,
+    userTokenY,
+  }: {
+    position: Address;
+    binId: number;
+    amount: bigint;
+    binArrayBitmapExtension: Address | undefined;
+    operator: TransactionSigner;
+    userTokenX: Address;
+    userTokenY: Address;
+  },
+): Promise<Instruction> {
+  const { slices, accounts: transferHookAccounts } =
+    await dlmm.getTransferHookAccounts(operator.address, "toPool", "toPool");
+
+  const addLiquidityIx = getAddLiquidity2Instruction(
+    {
+      position,
+      lbPair: dlmm.pubkey,
+      binArrayBitmapExtension,
+      userTokenX,
+      userTokenY,
+      ...getTokenAccounts(dlmm),
+      sender: operator,
+      ...(await getEventAccounts(dlmm)),
+      liquidityParameter: {
+        amountX: calculateTransferFeeIncludedAmount(
+          amount,
+          dlmm.tokenX.mint,
+          dlmm.clock.epoch,
+        ).amount,
+        amountY: 0n,
+        binLiquidityDist: [
+          {
+            binId,
+            distributionX: BASIS_POINT_MAX,
+            distributionY: BASIS_POINT_MAX,
+          },
+        ],
+      },
+      remainingAccountsInfo: { slices },
+    },
+    { programAddress: dlmm.programAddress },
+  );
+
+  return withRemainingAccounts(addLiquidityIx, [
+    ...transferHookAccounts,
+    ...(await getBinArrayAccountMetasCoverage(
+      binId,
+      binId,
+      dlmm.pubkey,
+      dlmm.programAddress,
+    )),
+  ]);
+}
 
 export async function seedLiquidity(
   dlmm: DLMM,
@@ -87,12 +195,7 @@ export async function seedLiquidity(
   shouldSeedPositionOwner: boolean = false,
   throwOnBinBelowMinimumLiquidity: boolean = false,
 ): Promise<SeedLiquidityResponse> {
-  let tokenOwnerProveAssociatedTokenAccountLamports = 0n;
-  let totalPositionCount = 0n;
-  let totalPositionLamports = 0n;
-  let totalBinArraysCount = 0n;
-  let totalBinArraysLamports = 0n;
-  let binArrayBitmapLamports = 0n;
+  const costBreakdown = emptyCostBreakdown();
 
   const toLamportMultiplier = new Decimal(
     10 ** (dlmm.tokenY.mint.data.decimals - dlmm.tokenX.mint.data.decimals),
@@ -121,7 +224,6 @@ export async function seedLiquidity(
     throw new Error("Price range too small");
   }
 
-  // Generate amount for each bin
   const k = 1.0 / curvature;
 
   const binDepositAmount = generateAmountForBinRange(
@@ -139,19 +241,19 @@ export async function seedLiquidity(
     dlmm.tokenX.mint.data.decimals,
   );
 
-  let { compressedBinAmount, compressionLoss } = compressBinAmount(
+  const { compressedBinAmount, compressionLoss } = compressBinAmount(
     binDepositAmount,
     decompressMultiplier,
   );
 
-  // Distribute loss after compression back to bins based on bin ratio with total deposited amount
-  let { newCompressedBinAmount: compressedBinDepositAmount, loss: finalLoss } =
+  const { newCompressedBinAmount: compressedBinDepositAmount, loss } =
     distributeAmountToCompressedBinsByRatio(
       compressedBinAmount,
       compressionLoss,
       decompressMultiplier,
-      BigInt(2 ** 32 - 1), // u32
+      BigInt(2 ** 32 - 1),
     );
+  let finalLoss = loss;
 
   // The program rejects a bin deposit below the minimum liquidity. Unless told to throw, it joins the leftover in the last bin
   for (const [binId, compressed] of compressedBinDepositAmount) {
@@ -172,7 +274,7 @@ export async function seedLiquidity(
 
   const lastBinId = maxBinId - 1;
   const lastBinAmount =
-    compressedBinDepositAmount.get(lastBinId) * decompressMultiplier +
+    compressedBinDepositAmount.get(lastBinId)! * decompressMultiplier +
     finalLoss;
 
   if (
@@ -185,7 +287,6 @@ export async function seedLiquidity(
     );
   }
 
-  // This amount will be deposited to the last bin without compression
   const positionCount = getPositionCount(minBinId, maxBinId - 1);
 
   const [seederTokenX] = await findAssociatedTokenPda({
@@ -211,7 +312,7 @@ export async function seedLiquidity(
     dlmm.programAddress,
   );
 
-  const [eventAuthority] = await deriveEventAuthority(dlmm.programAddress);
+  const eventAccounts = await getEventAccounts(dlmm);
 
   const sendPositionOwnerTokenProveIxs: Instruction[] = [];
   const initializeBinArraysAndPositionIxs: Instruction[][] = [];
@@ -225,64 +326,32 @@ export async function seedLiquidity(
       [ownerTokenX],
     );
 
-    let requireTokenProve = false;
-
-    if (positionOwnerTokenX.exists) {
-      const ownerTokenXState = decodeToken(positionOwnerTokenX).data;
-
-      requireTokenProve = ownerTokenXState.amount == 0n;
-    } else {
-      requireTokenProve = true;
-    }
+    const requireTokenProve =
+      !positionOwnerTokenX.exists ||
+      decodeToken(positionOwnerTokenX).data.amount === 0n;
 
     if (requireTokenProve) {
       if (!positionOwnerTokenX.exists) {
-        tokenOwnerProveAssociatedTokenAccountLamports =
-          tokenOwnerProveAssociatedTokenAccountLamports + TOKEN_ACCOUNT_FEE_BN;
+        costBreakdown.tokenOwnerProveAssociatedTokenAccountLamports +=
+          TOKEN_ACCOUNT_FEE_BN;
       }
 
-      const initPositionOwnerTokenX =
+      sendPositionOwnerTokenProveIxs.push(
         getCreateAssociatedTokenIdempotentInstruction({
           payer,
           ata: ownerTokenX,
           owner,
           mint: dlmm.lbPair.tokenXMint,
           tokenProgram: dlmm.tokenX.owner,
-        });
-
-      const proveAmount = calculateTransferFeeIncludedAmount(
-        1n,
-        dlmm.tokenX.mint,
-        dlmm.clock.epoch,
-      ).amount;
-
-      sendPositionOwnerTokenProveIxs.push(initPositionOwnerTokenX);
-
-      const transferIx = getTransferCheckedInstruction(
-        {
-          source: seederTokenX,
-          mint: dlmm.lbPair.tokenXMint,
-          destination: ownerTokenX,
-          authority: operator,
-          amount: proveAmount,
-          decimals: dlmm.tokenX.mint.data.decimals,
-        },
-        { programAddress: dlmm.tokenX.owner },
+        }),
+        await getProveOwnershipInstruction(
+          dlmm,
+          operator,
+          seederTokenX,
+          owner,
+          ownerTokenX,
+        ),
       );
-      const proveTransferHookAccounts = await resolveTransferHook(
-        dlmm.rpc,
-        dlmm.tokenX.mint,
-        {
-          source: seederTokenX,
-          destination: ownerTokenX,
-          authority: operator.address,
-          recipient: owner,
-        },
-      );
-      sendPositionOwnerTokenProveIxs.push({
-        ...transferIx,
-        accounts: [...transferIx.accounts, ...proveTransferHookAccounts],
-      });
     }
   }
 
@@ -314,7 +383,7 @@ export async function seedLiquidity(
 
     const binArrayIndexes = getBinArrayIndexesCoverage(lowerBinId, upperBinId);
 
-    const [positionPda, _bump] = await derivePosition(
+    const [positionPda] = await derivePosition(
       dlmm.pubkey,
       base.address,
       lowerBinId,
@@ -329,36 +398,29 @@ export async function seedLiquidity(
 
     let instructions: Instruction[] = [];
 
-    const binArrayAccounts = accounts.splice(0, binArrayAccountMetas.length);
+    for (let j = 0; j < binArrayAccountMetas.length; j++) {
+      const pubkey = binArrayAccountMetas[j].address;
+      const index = binArrayIndexes[j];
 
-    for (let i = 0; i < binArrayAccountMetas.length; i++) {
-      const account = binArrayAccounts[i];
-      const pubkey = binArrayAccountMetas[i].address;
-      const index = binArrayIndexes[i];
-
-      if (!account.exists && !appendedInitBinArrayIx.has(pubkey)) {
-        totalBinArraysCount = totalBinArraysCount + 1n;
-        totalBinArraysLamports = totalBinArraysLamports + BIN_ARRAY_FEE_BN;
+      if (!accounts[j].exists && !appendedInitBinArrayIx.has(pubkey)) {
+        costBreakdown.totalBinArraysCount += 1n;
+        costBreakdown.totalBinArraysLamports += BIN_ARRAY_FEE_BN;
 
         instructions.push(
-          getInitializeBinArrayInstruction(
-            {
-              lbPair: dlmm.pubkey,
-              binArray: pubkey,
-              funder: payer,
-              index,
-            },
-            { programAddress: dlmm.programAddress },
+          initializeBinArrayInstruction(
+            dlmm,
+            { address: pubkey, index },
+            payer,
           ),
         );
         appendedInitBinArrayIx.add(pubkey);
       }
     }
 
-    const positionAccount = accounts.pop();
+    const positionAccount = accounts[binArrayAccountMetas.length];
     if (!positionAccount.exists) {
-      totalPositionCount = totalPositionCount + 1n;
-      totalPositionLamports = totalPositionLamports + POSITION_FEE_BN;
+      costBreakdown.totalPositionCount += 1n;
+      costBreakdown.totalPositionLamports += POSITION_FEE_BN;
 
       instructions.push(
         getInitializePositionByOperatorInstruction(
@@ -371,8 +433,7 @@ export async function seedLiquidity(
             operatorTokenX: seederTokenX,
             ownerTokenX,
             payer,
-            eventAuthority,
-            program: dlmm.programAddress,
+            ...eventAccounts,
             lowerBinId,
             width: Number(DEFAULT_BIN_PER_POSITION),
             feeOwner,
@@ -383,7 +444,6 @@ export async function seedLiquidity(
       );
     }
 
-    // Initialize bin arrays and initialize position account in 1 tx
     if (instructions.length > 0) {
       initializeBinArraysAndPositionIxs.push(instructions);
       instructions = [];
@@ -397,39 +457,38 @@ export async function seedLiquidity(
       ) > 0n;
 
     if (!positionDeposited) {
-      let overflowDefaultBinArrayBitmap = false;
-      for (const binArrayIndex of binArrayIndexes) {
-        if (isOverflowDefaultBinArrayBitmap(binArrayIndex)) {
-          if (!dlmm.binArrayBitmapExtension && !appendedInitBinArrayBitmap) {
-            initializeBinArraysAndPositionIxs.push([
-              getInitializeBinArrayBitmapExtensionInstruction(
-                {
-                  binArrayBitmapExtension,
-                  funder: payer,
-                  lbPair: dlmm.pubkey,
-                },
-                { programAddress: dlmm.programAddress },
-              ),
-            ]);
+      const overflowDefaultBinArrayBitmap = binArrayIndexes.some(
+        isOverflowDefaultBinArrayBitmap,
+      );
+      if (
+        overflowDefaultBinArrayBitmap &&
+        !dlmm.binArrayBitmapExtension &&
+        !appendedInitBinArrayBitmap
+      ) {
+        initializeBinArraysAndPositionIxs.push([
+          initializeBitmapExtensionInstruction(
+            dlmm,
+            binArrayBitmapExtension,
+            payer,
+          ),
+        ]);
 
-            appendedInitBinArrayBitmap = true;
-            binArrayBitmapLamports =
-              binArrayBitmapLamports + BIN_ARRAY_BITMAP_FEE_BN;
-          }
-
-          overflowDefaultBinArrayBitmap = true;
-        }
+        appendedInitBinArrayBitmap = true;
+        costBreakdown.binArrayBitmapLamports += BIN_ARRAY_BITMAP_FEE_BN;
       }
+      const positionBitmapExtension = overflowDefaultBinArrayBitmap
+        ? binArrayBitmapExtension
+        : undefined;
 
       const cappedUpperBinId = Math.min(upperBinId, maxBinId - 1);
 
       const bins: CompressedBinDepositAmounts = [];
 
-      for (let i = lowerBinId; i <= cappedUpperBinId; i++) {
-        const amount = compressedBinDepositAmount.get(i);
+      for (let binId = lowerBinId; binId <= cappedUpperBinId; binId++) {
+        const amount = compressedBinDepositAmount.get(binId);
         if (amount !== 0n) {
           bins.push({
-            binId: i,
+            binId,
             amount: Number(amount),
           });
         }
@@ -441,32 +500,25 @@ export async function seedLiquidity(
             {
               position: positionPda,
               lbPair: dlmm.pubkey,
-              binArrayBitmapExtension: overflowDefaultBinArrayBitmap
-                ? binArrayBitmapExtension
-                : null,
+              binArrayBitmapExtension: positionBitmapExtension,
               userToken: seederTokenX,
               reserve: dlmm.lbPair.reserveX,
               tokenMint: dlmm.lbPair.tokenXMint,
               sender: operator,
               tokenProgram: dlmm.tokenX.owner,
-              eventAuthority,
-              program: dlmm.programAddress,
+              ...eventAccounts,
               liquidityParameter: {
                 bins,
                 decompressMultiplier,
                 maxAmount: U64_MAX,
               },
-              remainingAccountsInfo: {
-                slices,
-              },
+              remainingAccountsInfo: { slices },
             },
             { programAddress: dlmm.programAddress },
           );
 
-        instructions.push({
-          ...addLiquidityOneSidePreciseIx,
-          accounts: [
-            ...addLiquidityOneSidePreciseIx.accounts,
+        instructions.push(
+          withRemainingAccounts(addLiquidityOneSidePreciseIx, [
             ...transferHookAccountMetas,
             ...(await getBinArrayAccountMetasCoverage(
               bins[0].binId,
@@ -474,11 +526,10 @@ export async function seedLiquidity(
               dlmm.pubkey,
               dlmm.programAddress,
             )),
-          ],
-        });
+          ]),
+        );
       }
 
-      // Last position
       if (i + 1 >= positionCount && finalLoss !== 0n) {
         const { ix: createSeederTokenYIx } = await getOrCreateATAInstruction(
           dlmm.rpc,
@@ -491,67 +542,17 @@ export async function seedLiquidity(
           initializeBinArraysAndPositionIxs.push([createSeederTokenYIx]);
         }
 
-        const finalLossIncludesTransferFee = calculateTransferFeeIncludedAmount(
-          finalLoss,
-          dlmm.tokenX.mint,
-          dlmm.clock.epoch,
-        ).amount;
-
-        const { slices, accounts: transferHookAccounts } =
-          await dlmm.getTransferHookAccounts(
-            operator.address,
-            "toPool",
-            "toPool",
-          );
-        const addLiquidityIx = getAddLiquidity2Instruction(
-          {
+        instructions.push(
+          await getDepositTokenXInstruction(dlmm, {
             position: positionPda,
-            lbPair: dlmm.pubkey,
-            binArrayBitmapExtension: overflowDefaultBinArrayBitmap
-              ? binArrayBitmapExtension
-              : null,
+            binId: cappedUpperBinId,
+            amount: finalLoss,
+            binArrayBitmapExtension: positionBitmapExtension,
+            operator,
             userTokenX: seederTokenX,
             userTokenY: seederTokenY,
-            reserveX: dlmm.lbPair.reserveX,
-            reserveY: dlmm.lbPair.reserveY,
-            tokenXMint: dlmm.lbPair.tokenXMint,
-            tokenYMint: dlmm.lbPair.tokenYMint,
-            tokenXProgram: dlmm.tokenX.owner,
-            tokenYProgram: dlmm.tokenY.owner,
-            sender: operator,
-            eventAuthority,
-            program: dlmm.programAddress,
-            liquidityParameter: {
-              amountX: finalLossIncludesTransferFee,
-              amountY: 0n,
-              binLiquidityDist: [
-                {
-                  binId: cappedUpperBinId,
-                  distributionX: BASIS_POINT_MAX,
-                  distributionY: BASIS_POINT_MAX,
-                },
-              ],
-            },
-            remainingAccountsInfo: {
-              slices,
-            },
-          },
-          { programAddress: dlmm.programAddress },
+          }),
         );
-
-        instructions.push({
-          ...addLiquidityIx,
-          accounts: [
-            ...addLiquidityIx.accounts,
-            ...transferHookAccounts,
-            ...(await getBinArrayAccountMetasCoverage(
-              cappedUpperBinId,
-              cappedUpperBinId,
-              dlmm.pubkey,
-              dlmm.programAddress,
-            )),
-          ],
-        });
       }
 
       if (instructions.length > 0) {
@@ -564,14 +565,7 @@ export async function seedLiquidity(
     sendPositionOwnerTokenProveIxs,
     initializeBinArraysAndPositionIxs,
     addLiquidityIxs,
-    costBreakdown: {
-      tokenOwnerProveAssociatedTokenAccountLamports,
-      totalBinArraysCount,
-      totalBinArraysLamports,
-      totalPositionCount,
-      totalPositionLamports,
-      binArrayBitmapLamports,
-    },
+    costBreakdown,
   };
 }
 
@@ -588,12 +582,7 @@ export async function seedLiquiditySingleBin(
   lockReleasePoint: bigint,
   shouldSeedPositionOwner: boolean = false,
 ): Promise<SeedLiquiditySingleBinResponse> {
-  let tokenOwnerProveAssociatedTokenAccountLamports = 0n;
-  let totalPositionCount = 0n;
-  let totalPositionLamports = 0n;
-  let totalBinArraysCount = 0n;
-  let totalBinArraysLamports = 0n;
-  let binArrayBitmapLamports = 0n;
+  const costBreakdown = emptyCostBreakdown();
 
   const pricePerLamport = getPricePerLamport(
     dlmm.tokenX.mint.data.decimals,
@@ -621,35 +610,17 @@ export async function seedLiquiditySingleBin(
     dlmm.programAddress,
   );
 
-  const [eventAuthority] = await deriveEventAuthority(dlmm.programAddress);
+  const {
+    userTokens: [userTokenX, userTokenY],
+    preInstructions,
+  } = await prepareUserTokens(
+    dlmm,
+    operator,
+    [{ token: dlmm.tokenX }, { token: dlmm.tokenY }],
+    payer,
+  );
 
-  const preInstructions: Instruction[] = [];
-
-  const [
-    { ataPubKey: userTokenX, ix: createPayerTokenXIx },
-    { ataPubKey: userTokenY, ix: createPayerTokenYIx },
-  ] = await Promise.all([
-    getOrCreateATAInstruction(
-      dlmm.rpc,
-      dlmm.tokenX.publicKey,
-      operator.address,
-      dlmm.tokenX.owner,
-      payer,
-    ),
-    getOrCreateATAInstruction(
-      dlmm.rpc,
-      dlmm.tokenY.publicKey,
-      operator.address,
-      dlmm.tokenY.owner,
-      payer,
-    ),
-  ]);
-
-  // create userTokenX and userTokenY accounts
-  createPayerTokenXIx && preInstructions.push(createPayerTokenXIx);
-  createPayerTokenYIx && preInstructions.push(createPayerTokenYIx);
-
-  let [binArrayBitmapExtension] = await deriveBinArrayBitmapExtension(
+  const [bitmapExtensionPda] = await deriveBinArrayBitmapExtension(
     dlmm.pubkey,
     dlmm.programAddress,
   );
@@ -658,33 +629,24 @@ export async function seedLiquiditySingleBin(
     await chunkedGetMultipleAccountInfos(dlmm.rpc, [
       binArrayKey,
       positionPda,
-      binArrayBitmapExtension,
+      bitmapExtensionPda,
     ]);
 
-  if (isOverflowDefaultBinArrayBitmap(binArrayIndex)) {
-    if (!bitmapExtensionAccount.exists) {
-      preInstructions.push(
-        getInitializeBinArrayBitmapExtensionInstruction(
-          {
-            binArrayBitmapExtension,
-            funder: payer,
-            lbPair: dlmm.pubkey,
-          },
-          { programAddress: dlmm.programAddress },
-        ),
-      );
+  const binArrayBitmapExtension = isOverflowDefaultBinArrayBitmap(binArrayIndex)
+    ? bitmapExtensionPda
+    : undefined;
+  if (binArrayBitmapExtension && !bitmapExtensionAccount.exists) {
+    preInstructions.push(
+      initializeBitmapExtensionInstruction(
+        dlmm,
+        binArrayBitmapExtension,
+        payer,
+      ),
+    );
 
-      binArrayBitmapLamports = binArrayBitmapLamports + BIN_ARRAY_BITMAP_FEE_BN;
-    }
-  } else {
-    binArrayBitmapExtension = null;
+    costBreakdown.binArrayBitmapLamports += BIN_ARRAY_BITMAP_FEE_BN;
   }
 
-  const [operatorTokenX] = await findAssociatedTokenPda({
-    mint: dlmm.lbPair.tokenXMint,
-    owner: operator.address,
-    tokenProgram: dlmm.tokenX.owner,
-  });
   const [positionOwnerTokenX] = await findAssociatedTokenPda({
     mint: dlmm.lbPair.tokenXMint,
     owner: positionOwner,
@@ -692,96 +654,52 @@ export async function seedLiquiditySingleBin(
   });
 
   if (shouldSeedPositionOwner) {
-    const proveTransferHookAccounts = await resolveTransferHook(
-      dlmm.rpc,
-      dlmm.tokenX.mint,
-      {
-        source: operatorTokenX,
-        destination: positionOwnerTokenX,
-        authority: operator.address,
-        recipient: positionOwner,
-      },
-    );
     const [positionOwnerTokenXAccount] = await chunkedGetMultipleAccountInfos(
       dlmm.rpc,
       [positionOwnerTokenX],
     );
 
-    const proveAmount = calculateTransferFeeIncludedAmount(
-      1n,
-      dlmm.tokenX.mint,
-      dlmm.clock.epoch,
-    ).amount;
-
-    if (positionOwnerTokenXAccount.exists) {
-      const account = decodeToken(positionOwnerTokenXAccount).data;
-
-      if (account.amount == BigInt(0)) {
-        // send 1 lamport to position owner token X to prove ownership
-        const transferIx = getTransferCheckedInstruction(
-          {
-            source: operatorTokenX,
-            mint: dlmm.lbPair.tokenXMint,
-            destination: positionOwnerTokenX,
-            authority: operator,
-            amount: proveAmount,
-            decimals: dlmm.tokenX.mint.data.decimals,
-          },
-          { programAddress: dlmm.tokenX.owner },
-        );
-        preInstructions.push({
-          ...transferIx,
-          accounts: [...transferIx.accounts, ...proveTransferHookAccounts],
-        });
-      }
-    } else {
-      const createPositionOwnerTokenXIx =
+    if (!positionOwnerTokenXAccount.exists) {
+      preInstructions.push(
         getCreateAssociatedTokenIdempotentInstruction({
           payer,
           ata: positionOwnerTokenX,
           owner: positionOwner,
           mint: dlmm.lbPair.tokenXMint,
           tokenProgram: dlmm.tokenX.owner,
-        });
-      preInstructions.push(createPositionOwnerTokenXIx);
-
-      // send 1 lamport to position owner token X to prove ownership
-      const transferIx = getTransferCheckedInstruction(
-        {
-          source: operatorTokenX,
-          mint: dlmm.lbPair.tokenXMint,
-          destination: positionOwnerTokenX,
-          authority: operator,
-          amount: proveAmount,
-          decimals: dlmm.tokenX.mint.data.decimals,
-        },
-        { programAddress: dlmm.tokenX.owner },
+        }),
       );
-      preInstructions.push({
-        ...transferIx,
-        accounts: [...transferIx.accounts, ...proveTransferHookAccounts],
-      });
+      costBreakdown.tokenOwnerProveAssociatedTokenAccountLamports +=
+        TOKEN_ACCOUNT_FEE_BN;
+    }
 
-      tokenOwnerProveAssociatedTokenAccountLamports =
-        tokenOwnerProveAssociatedTokenAccountLamports + TOKEN_ACCOUNT_FEE_BN;
+    if (
+      !positionOwnerTokenXAccount.exists ||
+      decodeToken(positionOwnerTokenXAccount).data.amount === 0n
+    ) {
+      preInstructions.push(
+        await getProveOwnershipInstruction(
+          dlmm,
+          operator,
+          userTokenX,
+          positionOwner,
+          positionOwnerTokenX,
+        ),
+      );
     }
   }
 
   if (!binArrayAccount.exists) {
     preInstructions.push(
-      getInitializeBinArrayInstruction(
-        {
-          binArray: binArrayKey,
-          funder: payer,
-          lbPair: dlmm.pubkey,
-          index: binArrayIndex,
-        },
-        { programAddress: dlmm.programAddress },
+      initializeBinArrayInstruction(
+        dlmm,
+        { address: binArrayKey, index: binArrayIndex },
+        payer,
       ),
     );
 
-    totalBinArraysCount = totalBinArraysCount + 1n;
-    totalBinArraysLamports = totalBinArraysLamports + BIN_ARRAY_FEE_BN;
+    costBreakdown.totalBinArraysCount += 1n;
+    costBreakdown.totalBinArraysLamports += BIN_ARRAY_FEE_BN;
   }
 
   if (!positionAccount.exists) {
@@ -794,10 +712,9 @@ export async function seedLiquiditySingleBin(
           lbPair: dlmm.pubkey,
           owner: positionOwner,
           operator,
-          operatorTokenX,
+          operatorTokenX: userTokenX,
           ownerTokenX: positionOwnerTokenX,
-          eventAuthority,
-          program: dlmm.programAddress,
+          ...(await getEventAccounts(dlmm)),
           lowerBinId: binId,
           width: 1,
           feeOwner,
@@ -807,77 +724,22 @@ export async function seedLiquiditySingleBin(
       ),
     );
 
-    totalPositionCount = totalPositionCount + 1n;
-    totalPositionLamports = totalPositionLamports + POSITION_FEE_BN;
+    costBreakdown.totalPositionCount += 1n;
+    costBreakdown.totalPositionLamports += POSITION_FEE_BN;
   }
 
-  const { slices, accounts: transferHookAccounts } =
-    await dlmm.getTransferHookAccounts(operator.address, "toPool", "toPool");
-
-  const binLiquidityDist: BinLiquidityDistribution = {
+  const depositLiquidityIx = await getDepositTokenXInstruction(dlmm, {
+    position: positionPda,
     binId,
-    distributionX: BASIS_POINT_MAX,
-    distributionY: BASIS_POINT_MAX,
-  };
+    amount: seedAmount,
+    binArrayBitmapExtension,
+    operator,
+    userTokenX,
+    userTokenY,
+  });
 
-  const seedAmountIncludeTransferFee = calculateTransferFeeIncludedAmount(
-    seedAmount,
-    dlmm.tokenX.mint,
-    dlmm.clock.epoch,
-  ).amount;
-
-  const addLiquidityParams: LiquidityParameter = {
-    amountX: seedAmountIncludeTransferFee,
-    amountY: 0n,
-    binLiquidityDist: [binLiquidityDist],
-  };
-
-  const addLiquidityIx = getAddLiquidity2Instruction(
-    {
-      position: positionPda,
-      lbPair: dlmm.pubkey,
-      binArrayBitmapExtension,
-      userTokenX,
-      userTokenY,
-      reserveX: dlmm.lbPair.reserveX,
-      reserveY: dlmm.lbPair.reserveY,
-      tokenXMint: dlmm.lbPair.tokenXMint,
-      tokenYMint: dlmm.lbPair.tokenYMint,
-      sender: operator,
-      tokenXProgram: dlmm.tokenX.owner,
-      tokenYProgram: dlmm.tokenY.owner,
-      eventAuthority,
-      program: dlmm.programAddress,
-      liquidityParameter: addLiquidityParams,
-      remainingAccountsInfo: {
-        slices,
-      },
-    },
-    { programAddress: dlmm.programAddress },
-  );
-
-  const depositLiquidityIx = {
-    ...addLiquidityIx,
-    accounts: [
-      ...addLiquidityIx.accounts,
-      ...transferHookAccounts,
-      {
-        address: binArrayKey,
-        role: AccountRole.WRITABLE,
-      },
-    ],
-  };
-
-  const instructions = [...preInstructions, depositLiquidityIx];
   return {
-    instructions,
-    costBreakdown: {
-      tokenOwnerProveAssociatedTokenAccountLamports,
-      totalBinArraysCount,
-      totalBinArraysLamports,
-      totalPositionCount,
-      totalPositionLamports,
-      binArrayBitmapLamports,
-    },
+    instructions: [...preInstructions, depositLiquidityIx],
+    costBreakdown,
   };
 }

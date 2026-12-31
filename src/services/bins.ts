@@ -1,24 +1,7 @@
-import {
-  Address,
-  assertAccountExists,
-  type Base58EncodedBytes,
-  type EncodedAccount,
-  getBase58Decoder,
-  getBase64Encoder,
-  Instruction,
-  type MaybeEncodedAccount,
-  TransactionSigner,
-} from "@solana/kit";
+import { Address, Instruction, TransactionSigner } from "@solana/kit";
 import { BIN_ARRAY_DEFAULT_VERSION, MAX_BIN_ARRAY_SIZE } from "../constants";
 import type { DLMM } from "../dlmm";
-import {
-  BIN_ARRAY_DISCRIMINATOR,
-  decodeBinArray,
-  fetchLbPair,
-  getBinArrayDecoder,
-  getInitializeBinArrayBitmapExtensionInstruction,
-  getInitializeBinArrayInstruction,
-} from "../generated";
+import { decodeBinArray, fetchLbPair, getBinArrayDecoder } from "../generated";
 import { binArrayLbPairFilter } from "../helpers/accountFilters";
 import { chunkedGetMultipleAccountInfos } from "../helpers/accounts";
 import {
@@ -35,20 +18,13 @@ import { TokenScale } from "../helpers/token2022";
 import { range } from "../helpers/utils";
 import { getBinMaxAmountOut } from "../math/bin";
 import { getPriceOfBinByBinId } from "../math/price";
+import { Bin, BinArray, BinArrayAccount, BinLiquidity, LbPair } from "../types";
 import {
-  Bin,
-  BinArray,
-  BinArrayAccount,
-  BinLiquidity,
-  DlmmRpc,
-  LbPair,
-} from "../types";
+  existingAccount,
+  initializeBinArrayInstruction,
+  initializeBitmapExtensionInstruction,
+} from "./common";
 import { fetchProgramAccounts } from "./pool";
-
-function existingAccount(account: MaybeEncodedAccount): EncodedAccount {
-  assertAccountExists(account);
-  return account;
-}
 
 export async function getBinArrays(dlmm: DLMM): Promise<BinArrayAccount[]> {
   return fetchProgramAccounts(
@@ -68,55 +44,57 @@ export async function getBinArrayForSwap(
   await dlmm.refetchStates();
 
   const binArraysPubkey = new Set<Address>();
-
-  let shouldStop = false;
   let activeIdToLoop = dlmm.lbPair.activeId;
 
-  while (!shouldStop) {
+  do {
     const binArrayIndex = findNextBinArrayIndexWithLiquidity(
       swapForY,
       activeIdToLoop,
       dlmm.lbPair,
       dlmm.binArrayBitmapExtension?.account ?? null,
     );
-    if (binArrayIndex === null) shouldStop = true;
-    else {
-      const [binArrayPubKey] = await deriveBinArray(
-        dlmm.pubkey,
-        binArrayIndex,
-        dlmm.programAddress,
-      );
-      binArraysPubkey.add(binArrayPubKey);
+    if (binArrayIndex === null) break;
 
-      const [lowerBinId, upperBinId] =
-        getBinArrayLowerUpperBinId(binArrayIndex);
-      activeIdToLoop = swapForY
-        ? Number(lowerBinId) - 1
-        : Number(upperBinId) + 1;
-    }
+    const [binArrayPubKey] = await deriveBinArray(
+      dlmm.pubkey,
+      binArrayIndex,
+      dlmm.programAddress,
+    );
+    binArraysPubkey.add(binArrayPubKey);
 
-    if (binArraysPubkey.size === count) shouldStop = true;
-  }
+    const [lowerBinId, upperBinId] = getBinArrayLowerUpperBinId(binArrayIndex);
+    activeIdToLoop = swapForY ? lowerBinId - 1 : upperBinId + 1;
+  } while (binArraysPubkey.size !== count);
 
   const accountsToFetch = Array.from(binArraysPubkey);
-
-  const binArraysAccInfoBuffer = await chunkedGetMultipleAccountInfos(
+  const accounts = await chunkedGetMultipleAccountInfos(
     dlmm.rpc,
     accountsToFetch,
   );
 
-  const binArrays: BinArrayAccount[] = await Promise.all(
-    binArraysAccInfoBuffer.map(async (accInfo, idx) => {
-      const account = decodeBinArray(existingAccount(accInfo)).data;
-      const publicKey = accountsToFetch[idx];
-      return {
-        account,
-        publicKey,
-      };
-    }),
-  );
+  return accounts.map((account, i) => ({
+    account: decodeBinArray(existingAccount(account)).data,
+    publicKey: accountsToFetch[i],
+  }));
+}
 
-  return binArrays;
+async function getPairBins(
+  dlmm: DLMM,
+  lowerBinId: number,
+  upperBinId: number,
+  lowerBinArray?: BinArray,
+  upperBinArray?: BinArray,
+) {
+  return getBins(
+    dlmm,
+    dlmm.pubkey,
+    lowerBinId,
+    upperBinId,
+    dlmm.tokenX.mint.data.decimals,
+    dlmm.tokenY.mint.data.decimals,
+    lowerBinArray,
+    upperBinArray,
+  );
 }
 
 export async function getBinsAroundActiveBin(
@@ -127,14 +105,7 @@ export async function getBinsAroundActiveBin(
   const lowerBinId = dlmm.lbPair.activeId - numberOfBinsToTheLeft - 1;
   const upperBinId = dlmm.lbPair.activeId + numberOfBinsToTheRight + 1;
 
-  const bins = await getBins(
-    dlmm,
-    dlmm.pubkey,
-    lowerBinId,
-    upperBinId,
-    dlmm.tokenX.mint.data.decimals,
-    dlmm.tokenY.mint.data.decimals,
-  );
+  const bins = await getPairBins(dlmm, lowerBinId, upperBinId);
 
   return { activeBin: dlmm.lbPair.activeId, bins };
 }
@@ -147,14 +118,7 @@ export async function getBinsBetweenMinAndMaxPrice(
   const lowerBinId = dlmm.getBinIdFromPrice(minPrice, true) - 1;
   const upperBinId = dlmm.getBinIdFromPrice(maxPrice, false) + 1;
 
-  const bins = await getBins(
-    dlmm,
-    dlmm.pubkey,
-    lowerBinId,
-    upperBinId,
-    dlmm.tokenX.mint.data.decimals,
-    dlmm.tokenY.mint.data.decimals,
-  );
+  const bins = await getPairBins(dlmm, lowerBinId, upperBinId);
 
   return { activeBin: dlmm.lbPair.activeId, bins };
 }
@@ -166,13 +130,10 @@ export async function getBinsBetweenLowerAndUpperBound(
   lowerBinArray?: BinArray,
   upperBinArray?: BinArray,
 ): Promise<{ activeBin: number; bins: BinLiquidity[] }> {
-  const bins = await getBins(
+  const bins = await getPairBins(
     dlmm,
-    dlmm.pubkey,
     lowerBinId,
     upperBinId,
-    dlmm.tokenX.mint.data.decimals,
-    dlmm.tokenY.mint.data.decimals,
     lowerBinArray,
     upperBinArray,
   );
@@ -182,14 +143,7 @@ export async function getBinsBetweenLowerAndUpperBound(
 
 export async function getActiveBin(dlmm: DLMM): Promise<BinLiquidity> {
   const { activeId } = (await fetchLbPair(dlmm.rpc, dlmm.pubkey)).data;
-  const [activeBinState] = await getBins(
-    dlmm,
-    dlmm.pubkey,
-    activeId,
-    activeId,
-    dlmm.tokenX.mint.data.decimals,
-    dlmm.tokenY.mint.data.decimals,
-  );
+  const [activeBinState] = await getPairBins(dlmm, activeId, activeId);
   return activeBinState;
 }
 
@@ -212,16 +166,13 @@ export async function initializeBinArrays(
     ]);
 
     if (!binArrayAccount.exists) {
-      const initBinArrayIx = getInitializeBinArrayInstruction(
-        {
-          binArray,
+      ixs.push(
+        initializeBinArrayInstruction(
+          dlmm,
+          { address: binArray, index: idx },
           funder,
-          lbPair: dlmm.pubkey,
-          index: idx,
-        },
-        { programAddress: dlmm.programAddress },
+        ),
       );
-      ixs.push(initBinArrayIx);
     }
   }
 
@@ -254,38 +205,6 @@ export async function getMaxPriceInBinArrays(
   );
 }
 
-/** Private static method */
-export async function fetchBinArrays(
-  rpc: DlmmRpc,
-  programAddress: Address,
-  lbPairPubkey: Address,
-): Promise<Array<BinArrayAccount>> {
-  const accounts = await rpc
-    .getProgramAccounts(programAddress, {
-      encoding: "base64",
-      filters: [
-        {
-          memcmp: {
-            offset: 0n,
-            bytes: getBase58Decoder().decode(
-              BIN_ARRAY_DISCRIMINATOR,
-            ) as Base58EncodedBytes,
-            encoding: "base58",
-          },
-        },
-        binArrayLbPairFilter(lbPairPubkey),
-      ],
-    })
-    .send();
-
-  return accounts.map(({ pubkey, account }) => ({
-    publicKey: pubkey,
-    account: getBinArrayDecoder().decode(
-      getBase64Encoder().encode(account.data[0]),
-    ),
-  }));
-}
-
 export async function getBinsInRange(
   lbPairKey: Address,
   lbPair: LbPair,
@@ -300,19 +219,19 @@ export async function getBinsInRange(
   const lowerBinArrayIndex = binIdToBinArrayIndex(lowerBinId);
   const upperBinArrayIndex = binIdToBinArrayIndex(upperBinId);
 
-  let bins: BinLiquidity[] = [];
+  const bins: BinLiquidity[] = [];
 
   for (
-    let binArrayIndex = Number(lowerBinArrayIndex);
-    binArrayIndex <= Number(upperBinArrayIndex);
+    let binArrayIndex = lowerBinArrayIndex;
+    binArrayIndex <= upperBinArrayIndex;
     binArrayIndex++
   ) {
-    const binArrayIndexBN = BigInt(binArrayIndex);
-    const binArrayKey = (
-      await deriveBinArray(lbPairKey, binArrayIndexBN, programAddress)
-    )[0];
-
-    const [lowerBinIdForBinArray] = getBinArrayLowerUpperBinId(binArrayIndexBN);
+    const [binArrayKey] = await deriveBinArray(
+      lbPairKey,
+      binArrayIndex,
+      programAddress,
+    );
+    const [lowerBinIdForBinArray] = getBinArrayLowerUpperBinId(binArrayIndex);
 
     const binArray = binArrayMap.get(binArrayKey);
 
@@ -426,10 +345,10 @@ export async function binArraysToBeCreate(
   lowerBinArrayIndex: bigint,
   upperBinArrayIndex: bigint,
 ) {
-  const binArrayIndexes: bigint[] = Array.from(
+  const binArrayIndexes = Array.from(
     { length: Number(upperBinArrayIndex - lowerBinArrayIndex) + 1 },
-    (_, index) => index + Number(lowerBinArrayIndex),
-  ).map((idx) => BigInt(idx));
+    (_, i) => lowerBinArrayIndex + BigInt(i),
+  );
 
   const binArrays: Address[] = [];
   for (const idx of binArrayIndexes) {
@@ -467,38 +386,16 @@ export async function createBinArraysIfNeeded(
 
     if (!bitmapAccount.exists) {
       ixs.push(
-        getInitializeBinArrayBitmapExtensionInstruction(
-          { binArrayBitmapExtension, funder, lbPair: dlmm.pubkey },
-          { programAddress: dlmm.programAddress },
+        initializeBitmapExtensionInstruction(
+          dlmm,
+          binArrayBitmapExtension,
+          funder,
         ),
       );
     }
   }
 
-  for (const idx of binArrayIndexes) {
-    const [binArrayKey] = await deriveBinArray(
-      dlmm.pubkey,
-      idx,
-      dlmm.programAddress,
-    );
-    const [binArrayAccount] = await chunkedGetMultipleAccountInfos(dlmm.rpc, [
-      binArrayKey,
-    ]);
-
-    if (!binArrayAccount.exists) {
-      ixs.push(
-        getInitializeBinArrayInstruction(
-          {
-            binArray: binArrayKey,
-            funder,
-            lbPair: dlmm.pubkey,
-            index: idx,
-          },
-          { programAddress: dlmm.programAddress },
-        ),
-      );
-    }
-  }
+  ixs.push(...(await initializeBinArrays(dlmm, binArrayIndexes, funder)));
   return ixs;
 }
 

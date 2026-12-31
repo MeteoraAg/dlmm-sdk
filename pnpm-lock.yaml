@@ -30,18 +30,12 @@ importers:
       '@solana/kit':
         specifier: ^8.6.0
         version: 8.6.0(bufferutil@4.1.0)(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.9.3)(utf-8-validate@6.0.6)
-      '@types/babar':
-        specifier: ^0.2.1
-        version: 0.2.4
       '@types/gaussian':
         specifier: ^1.2.0
         version: 1.2.2
       '@types/node':
         specifier: ^22.20.8
         version: 22.20.8
-      babar:
-        specifier: ^0.2.3
-        version: 0.2.3
       codama:
         specifier: ^1.11.0
         version: 1.11.0
@@ -951,9 +945,6 @@ packages:
   '@standard-schema/spec@1.1.0':
     resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
 
-  '@types/babar@0.2.4':
-    resolution: {integrity: sha512-CWeZW8TovD8dq3jB6/WA8zWsCkyV1cuV1EBGeUBcl45kyCSheF2IOzo+bF8mjVJvMKWwO8tYjAH0/y/HuHcOSw==}
-
   '@types/chai@5.2.3':
     resolution: {integrity: sha512-Mw558oeA9fFbv65/y4mHtXDs9bPnFMZAL/jxdPFUpOHHIXX91mcgEHbS5Lahr+pwZFR8A7GQleRWeI6cGFC2UA==}
 
@@ -1010,9 +1001,6 @@ packages:
     resolution: {integrity: sha512-Izi8RQcffqCeNVgFigKli1ssklIbpHnCYc6AknXGYoB6grJqyeby7jv12JUQgmTAnIDnbck1uxksT4dzN3PWBA==}
     engines: {node: '>=12'}
 
-  babar@0.2.3:
-    resolution: {integrity: sha512-1hmYKLj+7m5qHsJ3hosOlO7Z5BYe3E8u9u/W2BEqB4kytysuHYuGe5OIrEr7q4Zyg3y3EytFb4YrPZokYSix8g==}
-
   bufferutil@4.1.0:
     resolution: {integrity: sha512-ZMANVnAixE6AWWnPzlW2KpUrxhm9woycYvPOo67jWHyFowASTEd9s+QN1EIMsSDtwhIxN4sWE1jotpuDUIgyIw==}
     engines: {node: '>=6.14.2'}
@@ -1054,10 +1042,6 @@ packages:
   codama@1.11.0:
     resolution: {integrity: sha512-h8IjY8s1yNAA87aeA7D63SbZd9Be1lwfjp7r4pO3b8qwlYL+OKrZxEcErUyeMaXkpH8vKJUotRNlRKFsV1YVTg==}
     hasBin: true
-
-  colors@1.4.0:
-    resolution: {integrity: sha512-a+UqTh4kgZg/SlGvfbzDHpgRu7AAQOmmqRHJnxhRZICKFUT91brVhNNt58CMWU9PsBbv3PDCZUHbVxuDiH2mtA==}
-    engines: {node: '>=0.1.90'}
 
   commander@15.0.0:
     resolution: {integrity: sha512-z67u4ZhzCL/Tydu1lJARtEZYWbWaN7oYLHbsuzocr6y4N6WZAagG3RQ4FW61V1/0+jImpj293XfrcYnd1qxtPg==}
@@ -2468,8 +2452,6 @@ snapshots:
 
   '@standard-schema/spec@1.1.0': {}
 
-  '@types/babar@0.2.4': {}
-
   '@types/chai@5.2.3':
     dependencies:
       '@types/deep-eql': 4.0.2
@@ -2532,10 +2514,6 @@ snapshots:
 
   assertion-error@2.0.1: {}
 
-  babar@0.2.3:
-    dependencies:
-      colors: 1.4.0
-
   bufferutil@4.1.0:
     dependencies:
       node-gyp-build: 4.8.4
@@ -2580,8 +2558,6 @@ snapshots:
       '@codama/nodes': 1.11.0
       '@codama/validators': 1.11.0
       '@codama/visitors': 1.11.0
-
-  colors@1.4.0: {}
 
   commander@15.0.0: {}
 

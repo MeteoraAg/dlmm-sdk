@@ -1,24 +1,17 @@
 import { SYSTEM_PROGRAM_ADDRESS } from "@solana-program/system";
-import {
-  findAssociatedTokenPda,
-  getCreateAssociatedTokenIdempotentInstruction,
-  TOKEN_PROGRAM_ADDRESS,
-} from "@solana-program/token-2022";
+import { TOKEN_PROGRAM_ADDRESS } from "@solana-program/token-2022";
 import {
   Address,
-  address,
   assertAccountExists,
   type Base58EncodedBytes,
   containsBytes,
   type Decoder,
-  type EncodedAccount,
   fetchEncodedAccount,
   fetchEncodedAccounts,
   getBase58Decoder,
   getBase64Encoder,
   type GetProgramAccountsMemcmpFilter,
   Instruction,
-  type MaybeEncodedAccount,
   none,
   some,
   TransactionSigner,
@@ -30,7 +23,6 @@ import {
 } from "../constants";
 import type { DLMM } from "../dlmm";
 import {
-  decodeBinArray,
   decodeLbPair,
   decodePresetParameter2,
   fetchMaybeLbPair,
@@ -79,6 +71,7 @@ import { wrapPosition } from "../helpers/positionWrapper";
 import { unwrapSOLInstruction, wrapSOLInstruction } from "../helpers/token";
 import { getProgramAddress, Opt } from "../helpers/utils";
 import { computeBaseFactorFromFeeBps } from "../math/utils";
+import { SYSVAR_CLOCK_ADDRESS, SYSVAR_RENT_ADDRESS } from "../sysvars";
 import {
   AccountName,
   ActivationType,
@@ -93,20 +86,11 @@ import {
   PairStatus,
   ProgramAccount,
 } from "../types";
-import { processPosition } from "./position";
+import { createAtaIdempotent, existingAccount } from "./common";
+import { fetchPositionAccounts, toLbPosition } from "./position";
 
-const SYSVAR_CLOCK_ADDRESS = address(
-  "SysvarC1ock11111111111111111111111111111111",
-);
-const SYSVAR_RENT_ADDRESS = address(
-  "SysvarRent111111111111111111111111111111111",
-);
 const base58Decoder = getBase58Decoder();
 const base64Encoder = getBase64Encoder();
-function existingAccount(account: MaybeEncodedAccount): EncodedAccount {
-  assertAccountExists(account);
-  return account;
-}
 
 export async function fetchProgramAccounts<T>(
   rpc: DlmmRpc,
@@ -171,6 +155,11 @@ export async function getPairPubkeyIfExists(
     (collectFeeMode === undefined ||
       lbPair.parameters.collectFeeMode === collectFeeMode);
 
+  const fetchLbPair = async (key: Address) => {
+    const [account] = await chunkedGetMultipleAccountInfos(rpc, [key]);
+    return decodeLbPair(account);
+  };
+
   const [lbPair2Key] = await deriveLbPair2(
     tokenX,
     tokenY,
@@ -178,10 +167,7 @@ export async function getPairPubkeyIfExists(
     baseFactor,
     programAddress,
   );
-  const [lbPair2Account] = await chunkedGetMultipleAccountInfos(rpc, [
-    lbPair2Key,
-  ]);
-  const account2 = decodeLbPair(lbPair2Account);
+  const account2 = await fetchLbPair(lbPair2Key);
   if (account2.exists && matchesRequest(account2.data)) {
     return lbPair2Key;
   }
@@ -192,11 +178,7 @@ export async function getPairPubkeyIfExists(
     binStep,
     programAddress,
   );
-
-  const [lbPairAccount] = await chunkedGetMultipleAccountInfos(rpc, [
-    lbPairKey,
-  ]);
-  const account = decodeLbPair(lbPairAccount);
+  const account = await fetchLbPair(lbPairKey);
   if (
     account.exists &&
     account.data.parameters.baseFactor === baseFactor &&
@@ -205,7 +187,7 @@ export async function getPairPubkeyIfExists(
     return lbPairKey;
   }
 
-  let presetParametersWithIndex = await fetchProgramAccounts(
+  const presetParameters = await fetchProgramAccounts(
     rpc,
     programAddress,
     "presetParameter2",
@@ -216,45 +198,32 @@ export async function getPairPubkeyIfExists(
       presetParameter2BaseFeePowerFactor(baseFeePowerFactor),
     ],
   );
-
-  presetParametersWithIndex = presetParametersWithIndex.filter((p) => {
-    return (
-      p.account.concreteFunctionType ==
+  const matchingPresetParameters = presetParameters.filter(
+    ({ account }) =>
+      account.concreteFunctionType ===
         (concreteFunctionType ?? ConcreteFunctionType.LimitOrder) &&
-      p.account.collectFeeMode == (collectFeeMode ?? CollectFeeMode.InputOnly)
-    );
-  });
+      account.collectFeeMode === (collectFeeMode ?? CollectFeeMode.InputOnly),
+  );
 
-  if (presetParametersWithIndex.length > 0) {
-    const possibleLbPairKeys = await Promise.all(
-      presetParametersWithIndex.map(async (account) => {
-        return (
+  const possibleLbPairKeys = await Promise.all(
+    matchingPresetParameters.map(
+      async ({ publicKey }) =>
+        (
           await deriveLbPairWithPresetParamWithIndexKey(
-            account.publicKey,
+            publicKey,
             tokenX,
             tokenY,
             programAddress,
           )
-        )[0];
-      }),
-    );
+        )[0],
+    ),
+  );
+  const accounts = await chunkedGetMultipleAccountInfos(
+    rpc,
+    possibleLbPairKeys,
+  );
 
-    const accounts = await chunkedGetMultipleAccountInfos(
-      rpc,
-      possibleLbPairKeys,
-    );
-
-    for (let i = 0; i < possibleLbPairKeys.length; i++) {
-      const pairKey = possibleLbPairKeys[i];
-      const account = accounts[i];
-
-      if (account.exists) {
-        return pairKey;
-      }
-    }
-  }
-
-  return null;
+  return possibleLbPairKeys.find((_, i) => accounts[i].exists) ?? null;
 }
 
 export async function getCustomizablePermissionlessLbPairIfExists(
@@ -272,10 +241,8 @@ export async function getCustomizablePermissionlessLbPairIfExists(
       programAddress,
     );
     const account = await fetchMaybeLbPair(rpc, lpPair);
-    if (account.exists) return lpPair;
-
-    return null;
-  } catch (error) {
+    return account.exists ? lpPair : null;
+  } catch {
     return null;
   }
 }
@@ -309,7 +276,7 @@ export async function getLbPairLockInfo(
   lockDurationOpt?: number,
   getPositionsOpt?: GetPositionsOpt,
 ): Promise<PairLockInfo> {
-  const lockDuration = lockDurationOpt | 0;
+  const lockDuration = (lockDurationOpt ?? 0) | 0;
 
   const positionAccounts = await chunkedGetProgramAccounts(
     dlmm.rpc,
@@ -319,92 +286,210 @@ export async function getLbPairLockInfo(
     getPositionsOpt?.onChunkFetched,
     getPositionsOpt?.isParallelExecution,
   );
+  const lbPairPositions = positionAccounts.map((acc) =>
+    wrapPosition(acc.pubkey, acc.account),
+  );
 
-  const lbPairPositions = positionAccounts.map((acc) => {
-    return wrapPosition(acc.pubkey, acc.account);
-  });
-
-  // filter positions has lock_release_point > currentTimestamp + lockDurationSecs
-  const clockAccInfo = await fetchEncodedAccount(
+  const clockAccount = await fetchEncodedAccount(
     dlmm.rpc,
     SYSVAR_CLOCK_ADDRESS,
   );
-  const clock = ClockLayout.decode(existingAccount(clockAccInfo).data) as Clock;
+  const clock: Clock = ClockLayout.decode(existingAccount(clockAccount).data);
 
   const currentPoint =
-    dlmm.lbPair.activationType == ActivationType.Slot
+    dlmm.lbPair.activationType === ActivationType.Slot
       ? clock.slot
       : clock.unixTimestamp;
-
   const minLockReleasePoint = currentPoint + BigInt(lockDuration);
-
   const positionsWithLock = lbPairPositions.filter(
     (p) => p.lockReleasePoint() > minLockReleasePoint,
   );
 
-  if (positionsWithLock.length == 0) {
-    return {
-      positions: [],
-    };
+  if (positionsWithLock.length === 0) {
+    return { positions: [] };
   }
 
-  const binArrayPubkeySetV2 = new Set<Address>();
-  await Promise.all(
-    positionsWithLock.map(async (position) => {
-      const binArrayKeys = await position.getBinArrayKeysCoverage(
-        dlmm.programAddress,
-      );
-
-      binArrayKeys.forEach((key) => {
-        binArrayPubkeySetV2.add(key);
-      });
-    }),
-  );
-
-  const binArrayPubkeyArrayV2 = Array.from(binArrayPubkeySetV2);
-
-  const binArraysAccInfo = await chunkedGetMultipleAccountInfos(
+  const { binArrayMap } = await fetchPositionAccounts(
     dlmm.rpc,
-    binArrayPubkeyArrayV2,
+    dlmm.programAddress,
+    positionsWithLock,
+    [],
   );
 
-  const positionBinArraysMapV2 = new Map();
-
-  for (let i = 0; i < binArraysAccInfo.length; i++) {
-    const binArrayPubkey = binArrayPubkeyArrayV2[i];
-    const binArrayAccBufferV2 = binArraysAccInfo[i];
-    if (binArrayAccBufferV2.exists) {
-      const binArrayAccInfo = decodeBinArray(binArrayAccBufferV2).data;
-      positionBinArraysMapV2.set(binArrayPubkey, binArrayAccInfo);
-    }
-  }
-
-  const positionsLockInfo = await Promise.all(
+  const positions = await Promise.all(
     positionsWithLock.map(async (position) => {
-      const positionData = await processPosition(
-        dlmm.programAddress,
+      const { positionData } = await toLbPosition(
+        dlmm,
         dlmm.lbPair,
         clock,
         position,
-        dlmm.tokenX.mint,
-        dlmm.tokenY.mint,
-        dlmm.rewards[0]?.mint,
-        dlmm.rewards[1]?.mint,
-        positionBinArraysMapV2,
+        binArrayMap,
       );
 
       return {
         positionAddress: position.address(),
         owner: position.owner(),
         lockReleasePoint: Number(position.lockReleasePoint()),
-        tokenXAmount: positionData?.totalXAmount ?? "0",
-        tokenYAmount: positionData?.totalYAmount ?? "0",
+        tokenXAmount: positionData.totalXAmount,
+        tokenYAmount: positionData.totalYAmount,
       };
     }),
   );
 
+  return { positions };
+}
+
+/** The token programs of the mints, and their token badges if they have one. */
+async function fetchTokenProgramsAndBadges(
+  rpc: DlmmRpc,
+  tokenX: Address,
+  tokenY: Address,
+  programAddress: Address,
+) {
+  const [tokenBadgeX] = await deriveTokenBadge(tokenX, programAddress);
+  const [tokenBadgeY] = await deriveTokenBadge(tokenY, programAddress);
+
+  const [tokenXAccount, tokenYAccount, tokenBadgeXAccount, tokenBadgeYAccount] =
+    await chunkedGetMultipleAccountInfos(rpc, [
+      tokenX,
+      tokenY,
+      tokenBadgeX,
+      tokenBadgeY,
+    ]);
+  assertAccountExists(tokenXAccount);
+  assertAccountExists(tokenYAccount);
+
   return {
-    positions: positionsLockInfo,
+    tokenProgramX: tokenXAccount.programAddress,
+    tokenProgramY: tokenYAccount.programAddress,
+    tokenBadgeX: tokenBadgeXAccount.exists ? tokenBadgeX : undefined,
+    tokenBadgeY: tokenBadgeYAccount.exists ? tokenBadgeY : undefined,
+  };
+}
+
+/** The accounts that every instruction creating a pair takes. */
+async function getNewPairAccounts(
+  lbPair: Address,
+  tokenX: Address,
+  tokenY: Address,
+  activeId: number,
+  programAddress: Address,
+) {
+  const [reserveX] = await deriveReserve(tokenX, lbPair, programAddress);
+  const [reserveY] = await deriveReserve(tokenY, lbPair, programAddress);
+  const [oracle] = await deriveOracle(lbPair, programAddress);
+  const [eventAuthority] = await deriveEventAuthority(programAddress);
+  const binArrayBitmapExtension = isOverflowDefaultBinArrayBitmap(
+    binIdToBinArrayIndex(activeId),
+  )
+    ? (await deriveBinArrayBitmapExtension(lbPair, programAddress))[0]
+    : undefined;
+
+  return {
+    lbPair,
+    reserveX,
+    reserveY,
+    binArrayBitmapExtension,
+    tokenMintX: tokenX,
+    tokenMintY: tokenY,
+    oracle,
+    eventAuthority,
+    program: programAddress,
+  };
+}
+
+interface CustomizablePairArgs {
+  binStep: number;
+  activeId: number;
+  feeBps: number;
+  activationType: ActivationType;
+  hasAlphaVault: boolean;
+  activationPoint?: bigint;
+  creatorPoolOnOffControl?: boolean;
+  concreteFunctionType?: ConcreteFunctionType;
+  collectFeeMode?: CollectFeeMode;
+}
+
+function getCustomizablePairParams({
+  binStep,
+  activeId,
+  feeBps,
+  activationType,
+  hasAlphaVault,
+  activationPoint,
+  creatorPoolOnOffControl,
+  concreteFunctionType,
+  collectFeeMode,
+}: CustomizablePairArgs): InitCustomizablePermissionlessPairIx {
+  const [baseFactor, baseFeePowerFactor] = computeBaseFactorFromFeeBps(
+    binStep,
+    feeBps,
+  );
+
+  return {
+    activeId,
+    binStep,
+    baseFactor,
+    concreteFunctionType:
+      concreteFunctionType || ConcreteFunctionType.LimitOrder,
+    collectFeeMode: collectFeeMode || CollectFeeMode.InputOnly,
+    activationType,
+    activationPoint: activationPoint != null ? some(activationPoint) : none(),
+    hasAlphaVault,
+    creatorPoolOnOffControl: creatorPoolOnOffControl || false,
+    baseFeePowerFactor,
+    padding: new Uint8Array(60),
+  };
+}
+
+/**
+ * Creates the token accounts of the pool creator. For a SOL side, 1 lamport is
+ * wrapped to initialize the account and unwrapped after the pool creation.
+ */
+async function prepareCreatorTokens(
+  creator: TransactionSigner,
+  tokenX: Address,
+  tokenY: Address,
+  tokenProgramX: Address,
+  tokenProgramY: Address,
+  opt?: Opt,
+) {
+  const userTokenX = await createAtaIdempotent(
+    creator,
+    creator.address,
+    tokenX,
+    tokenProgramX,
+  );
+  const userTokenY = await createAtaIdempotent(
+    creator,
+    creator.address,
+    tokenY,
+    tokenProgramY,
+  );
+  const preInstructions: Instruction[] = [
+    userTokenX.instruction,
+    userTokenY.instruction,
+  ];
+  const postInstructions: Instruction[] = [];
+
+  if (
+    (tokenX === NATIVE_MINT || tokenY === NATIVE_MINT) &&
+    !opt?.skipSolWrappingOperation
+  ) {
+    if (tokenX === NATIVE_MINT) {
+      preInstructions.push(...wrapSOLInstruction(creator, userTokenX.ata, 1n));
+    }
+    if (tokenY === NATIVE_MINT) {
+      preInstructions.push(...wrapSOLInstruction(creator, userTokenY.ata, 1n));
+    }
+    postInstructions.push(await unwrapSOLInstruction(creator));
+  }
+
+  return {
+    userTokenX: userTokenX.ata,
+    userTokenY: userTokenY.ata,
+    preInstructions,
+    postInstructions,
   };
 }
 
@@ -426,138 +511,54 @@ export async function createCustomizablePermissionlessLbPair2(
 ): Promise<{ instructions: Instruction[] }> {
   const programAddress = getProgramAddress(opt);
 
-  const [tokenBadgeX] = await deriveTokenBadge(tokenX, programAddress);
-  const [tokenBadgeY] = await deriveTokenBadge(tokenY, programAddress);
-
-  const [tokenXAccount, tokenYAccount, tokenBadgeXAccount, tokenBadgeYAccount] =
-    await chunkedGetMultipleAccountInfos(rpc, [
-      tokenX,
-      tokenY,
-      tokenBadgeX,
-      tokenBadgeY,
-    ]);
-  assertAccountExists(tokenXAccount);
-  assertAccountExists(tokenYAccount);
-
+  const tokenAccounts = await fetchTokenProgramsAndBadges(
+    rpc,
+    tokenX,
+    tokenY,
+    programAddress,
+  );
   const [lbPair] = await deriveCustomizablePermissionlessLbPair(
     tokenX,
     tokenY,
     programAddress,
   );
-
-  const [reserveX] = await deriveReserve(tokenX, lbPair, programAddress);
-  const [reserveY] = await deriveReserve(tokenY, lbPair, programAddress);
-  const [oracle] = await deriveOracle(lbPair, programAddress);
-  const [eventAuthority] = await deriveEventAuthority(programAddress);
-
-  const activeBinArrayIndex = binIdToBinArrayIndex(activeId);
-  const binArrayBitmapExtension = isOverflowDefaultBinArrayBitmap(
-    activeBinArrayIndex,
-  )
-    ? (await deriveBinArrayBitmapExtension(lbPair, programAddress))[0]
-    : undefined;
-
-  const [baseFactor, baseFeePowerFactor] = computeBaseFactorFromFeeBps(
-    binStep,
-    feeBps,
-  );
-
-  const ixData: InitCustomizablePermissionlessPairIx = {
+  const pairAccounts = await getNewPairAccounts(
+    lbPair,
+    tokenX,
+    tokenY,
     activeId,
+    programAddress,
+  );
+  const params = getCustomizablePairParams({
     binStep,
-    baseFactor,
-    concreteFunctionType: concreteFunctionType
-      ? concreteFunctionType
-      : ConcreteFunctionType.LimitOrder,
-    collectFeeMode: collectFeeMode ? collectFeeMode : CollectFeeMode.InputOnly,
+    activeId,
+    feeBps,
     activationType,
-    activationPoint: activationPoint != null ? some(activationPoint) : none(),
     hasAlphaVault,
-    creatorPoolOnOffControl: creatorPoolOnOffControl
-      ? creatorPoolOnOffControl
-      : false,
-    baseFeePowerFactor,
-    padding: new Uint8Array(60),
-  };
-
-  const preInstructions: Instruction[] = [];
-
-  const [userTokenX] = await findAssociatedTokenPda({
-    mint: tokenX,
-    owner: creatorKey.address,
-    tokenProgram: tokenXAccount.programAddress,
+    activationPoint,
+    creatorPoolOnOffControl,
+    concreteFunctionType,
+    collectFeeMode,
   });
-
-  const createUserTokenXIx = getCreateAssociatedTokenIdempotentInstruction({
-    payer: creatorKey,
-    ata: userTokenX,
-    owner: creatorKey.address,
-    mint: tokenX,
-    tokenProgram: tokenXAccount.programAddress,
-  });
-
-  preInstructions.push(createUserTokenXIx);
-
-  const [userTokenY] = await findAssociatedTokenPda({
-    mint: tokenY,
-    owner: creatorKey.address,
-    tokenProgram: tokenYAccount.programAddress,
-  });
-
-  const createUserTokenYIx = getCreateAssociatedTokenIdempotentInstruction({
-    payer: creatorKey,
-    ata: userTokenY,
-    owner: creatorKey.address,
-    mint: tokenY,
-    tokenProgram: tokenYAccount.programAddress,
-  });
-
-  preInstructions.push(createUserTokenYIx);
-
-  const postInstructions: Instruction[] = [];
-
-  // if either mint (tokenX or tokenY) is SOL, wrap a small amount to initialize the wrapped SOL account(s) then unwrap after the pool creation
-  if (
-    (tokenX === NATIVE_MINT || tokenY === NATIVE_MINT) &&
-    !opt?.skipSolWrappingOperation
-  ) {
-    const wrapAmount = BigInt(1); // 1 lamport
-
-    if (tokenX === NATIVE_MINT) {
-      const wrapSOLIxX = wrapSOLInstruction(creatorKey, userTokenX, wrapAmount);
-      preInstructions.push(...wrapSOLIxX);
-    }
-    if (tokenY === NATIVE_MINT) {
-      const wrapSOLIxY = wrapSOLInstruction(creatorKey, userTokenY, wrapAmount);
-      preInstructions.push(...wrapSOLIxY);
-    }
-
-    const unwrapSOLIx = await unwrapSOLInstruction(creatorKey);
-    if (unwrapSOLIx) {
-      postInstructions.push(unwrapSOLIx);
-    }
-  }
+  const { userTokenX, userTokenY, preInstructions, postInstructions } =
+    await prepareCreatorTokens(
+      creatorKey,
+      tokenX,
+      tokenY,
+      tokenAccounts.tokenProgramX,
+      tokenAccounts.tokenProgramY,
+      opt,
+    );
 
   const ix = getInitializeCustomizablePermissionlessLbPair2Instruction(
     {
-      tokenBadgeX: tokenBadgeXAccount.exists ? tokenBadgeX : null,
-      tokenBadgeY: tokenBadgeYAccount.exists ? tokenBadgeY : null,
-      lbPair,
-      reserveX,
-      reserveY,
-      binArrayBitmapExtension,
-      tokenMintX: tokenX,
-      tokenMintY: tokenY,
-      oracle,
+      ...tokenAccounts,
+      ...pairAccounts,
       systemProgram: SYSTEM_PROGRAM_ADDRESS,
       userTokenX,
       userTokenY,
       funder: creatorKey,
-      tokenProgramX: tokenXAccount.programAddress,
-      tokenProgramY: tokenYAccount.programAddress,
-      eventAuthority,
-      program: programAddress,
-      params: ixData,
+      params,
     },
     { programAddress },
   );
@@ -588,7 +589,6 @@ export async function createCustomizablePermissionlessLbPair(
     tokenY,
     programAddress,
   );
-
   const [tokenXAccount, tokenYAccount] = await fetchEncodedAccounts(rpc, [
     tokenX,
     tokenY,
@@ -596,119 +596,46 @@ export async function createCustomizablePermissionlessLbPair(
   assertAccountExists(tokenXAccount);
   assertAccountExists(tokenYAccount);
 
-  const [reserveX] = await deriveReserve(tokenX, lbPair, programAddress);
-  const [reserveY] = await deriveReserve(tokenY, lbPair, programAddress);
-  const [oracle] = await deriveOracle(lbPair, programAddress);
-  const [eventAuthority] = await deriveEventAuthority(programAddress);
-
-  const activeBinArrayIndex = binIdToBinArrayIndex(activeId);
-  const binArrayBitmapExtension = isOverflowDefaultBinArrayBitmap(
-    activeBinArrayIndex,
-  )
-    ? (await deriveBinArrayBitmapExtension(lbPair, programAddress))[0]
-    : undefined;
-
-  const [baseFactor, baseFeePowerFactor] = computeBaseFactorFromFeeBps(
-    binStep,
-    feeBps,
+  const pairAccounts = await getNewPairAccounts(
+    lbPair,
+    tokenX,
+    tokenY,
+    activeId,
+    programAddress,
   );
-
-  if (baseFeePowerFactor !== 0) {
+  const params = getCustomizablePairParams({
+    binStep,
+    activeId,
+    feeBps,
+    activationType,
+    hasAlphaVault,
+    activationPoint,
+    creatorPoolOnOffControl,
+    concreteFunctionType,
+    collectFeeMode,
+  });
+  if (params.baseFeePowerFactor !== 0) {
     throw "base factor for the give fee bps overflow u16";
   }
 
-  const ixData: InitCustomizablePermissionlessPairIx = {
-    activeId,
-    binStep,
-    baseFactor,
-    concreteFunctionType: concreteFunctionType
-      ? concreteFunctionType
-      : ConcreteFunctionType.LimitOrder,
-    collectFeeMode: collectFeeMode ? collectFeeMode : CollectFeeMode.InputOnly,
-    activationType,
-    activationPoint: activationPoint != null ? some(activationPoint) : none(),
-    hasAlphaVault,
-    baseFeePowerFactor: 0,
-    creatorPoolOnOffControl: creatorPoolOnOffControl
-      ? creatorPoolOnOffControl
-      : false,
-    padding: new Uint8Array(60),
-  };
-
-  const preInstructions: Instruction[] = [];
-
-  const [userTokenX] = await findAssociatedTokenPda({
-    mint: tokenX,
-    owner: creatorKey.address,
-    tokenProgram: tokenXAccount.programAddress,
-  });
-
-  const createUserTokenXIx = getCreateAssociatedTokenIdempotentInstruction({
-    payer: creatorKey,
-    ata: userTokenX,
-    owner: creatorKey.address,
-    mint: tokenX,
-    tokenProgram: tokenXAccount.programAddress,
-  });
-
-  preInstructions.push(createUserTokenXIx);
-
-  const [userTokenY] = await findAssociatedTokenPda({
-    mint: tokenY,
-    owner: creatorKey.address,
-    tokenProgram: tokenYAccount.programAddress,
-  });
-
-  const createUserTokenYIx = getCreateAssociatedTokenIdempotentInstruction({
-    payer: creatorKey,
-    ata: userTokenY,
-    owner: creatorKey.address,
-    mint: tokenY,
-    tokenProgram: tokenYAccount.programAddress,
-  });
-
-  preInstructions.push(createUserTokenYIx);
-
-  const postInstructions: Instruction[] = [];
-
-  // if either mint (tokenX or tokenY) is SOL, wrap a small amount to initialize the wrapped SOL account(s) then unwrap after the pool creation
-  if (
-    (tokenX === NATIVE_MINT || tokenY === NATIVE_MINT) &&
-    !opt?.skipSolWrappingOperation
-  ) {
-    const wrapAmount = BigInt(1); // 1 lamport
-
-    if (tokenX === NATIVE_MINT) {
-      const wrapSOLIxX = wrapSOLInstruction(creatorKey, userTokenX, wrapAmount);
-      preInstructions.push(...wrapSOLIxX);
-    }
-    if (tokenY === NATIVE_MINT) {
-      const wrapSOLIxY = wrapSOLInstruction(creatorKey, userTokenY, wrapAmount);
-      preInstructions.push(...wrapSOLIxY);
-    }
-
-    const unwrapSOLIx = await unwrapSOLInstruction(creatorKey);
-    if (unwrapSOLIx) {
-      postInstructions.push(unwrapSOLIx);
-    }
-  }
+  const { userTokenX, userTokenY, preInstructions, postInstructions } =
+    await prepareCreatorTokens(
+      creatorKey,
+      tokenX,
+      tokenY,
+      tokenXAccount.programAddress,
+      tokenYAccount.programAddress,
+      opt,
+    );
 
   const ix = getInitializeCustomizablePermissionlessLbPairInstruction(
     {
-      lbPair,
-      reserveX,
-      reserveY,
-      binArrayBitmapExtension,
-      tokenMintX: tokenX,
-      tokenMintY: tokenY,
-      oracle,
+      ...pairAccounts,
       systemProgram: SYSTEM_PROGRAM_ADDRESS,
       userTokenX,
       userTokenY,
       funder: creatorKey,
-      eventAuthority,
-      program: programAddress,
-      params: ixData,
+      params,
     },
     { programAddress },
   );
@@ -753,34 +680,22 @@ export async function createLbPair(
     programAddress,
   );
 
-  const [reserveX] = await deriveReserve(tokenX, lbPair, programAddress);
-  const [reserveY] = await deriveReserve(tokenY, lbPair, programAddress);
-  const [oracle] = await deriveOracle(lbPair, programAddress);
-  const [eventAuthority] = await deriveEventAuthority(programAddress);
-
-  const activeBinArrayIndex = binIdToBinArrayIndex(activeId);
-  const binArrayBitmapExtension = isOverflowDefaultBinArrayBitmap(
-    activeBinArrayIndex,
-  )
-    ? (await deriveBinArrayBitmapExtension(lbPair, programAddress))[0]
-    : undefined;
+  const pairAccounts = await getNewPairAccounts(
+    lbPair,
+    tokenX,
+    tokenY,
+    activeId,
+    programAddress,
+  );
 
   const ix = getInitializeLbPairInstruction(
     {
+      ...pairAccounts,
       funder,
-      lbPair,
       rent: SYSVAR_RENT_ADDRESS,
-      reserveX,
-      reserveY,
-      binArrayBitmapExtension,
-      tokenMintX: tokenX,
-      tokenMintY: tokenY,
       tokenProgram: TOKEN_PROGRAM_ADDRESS,
-      oracle,
       presetParameter,
       systemProgram: SYSTEM_PROGRAM_ADDRESS,
-      eventAuthority,
-      program: programAddress,
       activeId,
       binStep,
     },
@@ -801,18 +716,12 @@ export async function createLbPair2(
 ): Promise<{ instructions: Instruction[] }> {
   const programAddress = getProgramAddress(opt);
 
-  const [tokenBadgeX] = await deriveTokenBadge(tokenX, programAddress);
-  const [tokenBadgeY] = await deriveTokenBadge(tokenY, programAddress);
-
-  const [tokenXAccount, tokenYAccount, tokenBadgeXAccount, tokenBadgeYAccount] =
-    await chunkedGetMultipleAccountInfos(rpc, [
-      tokenX,
-      tokenY,
-      tokenBadgeX,
-      tokenBadgeY,
-    ]);
-  assertAccountExists(tokenXAccount);
-  assertAccountExists(tokenYAccount);
+  const tokenAccounts = await fetchTokenProgramsAndBadges(
+    rpc,
+    tokenX,
+    tokenY,
+    programAddress,
+  );
 
   const presetParameterAccount = await fetchEncodedAccount(
     rpc,
@@ -825,8 +734,9 @@ export async function createLbPair2(
       PRESET_PARAMETER2_DISCRIMINATOR,
       0,
     )
-  )
+  ) {
     throw new Error(`Preset parameter account ${presetParameter} not found`);
+  }
   const presetParameterState = decodePresetParameter2(
     presetParameterAccount,
   ).data;
@@ -840,10 +750,7 @@ export async function createLbPair2(
     presetParameterState.baseFeePowerFactor,
     presetParameterState.concreteFunctionType,
     presetParameterState.collectFeeMode,
-    {
-      cluster: opt?.cluster,
-      programAddress: opt?.programAddress,
-    },
+    opt,
   );
 
   if (existsPool) {
@@ -857,36 +764,21 @@ export async function createLbPair2(
     programAddress,
   );
 
-  const [reserveX] = await deriveReserve(tokenX, lbPair, programAddress);
-  const [reserveY] = await deriveReserve(tokenY, lbPair, programAddress);
-  const [oracle] = await deriveOracle(lbPair, programAddress);
-  const [eventAuthority] = await deriveEventAuthority(programAddress);
-
-  const activeBinArrayIndex = binIdToBinArrayIndex(activeId);
-  const binArrayBitmapExtension = isOverflowDefaultBinArrayBitmap(
-    activeBinArrayIndex,
-  )
-    ? (await deriveBinArrayBitmapExtension(lbPair, programAddress))[0]
-    : undefined;
+  const pairAccounts = await getNewPairAccounts(
+    lbPair,
+    tokenX,
+    tokenY,
+    activeId,
+    programAddress,
+  );
 
   const ix = getInitializeLbPair2Instruction(
     {
+      ...tokenAccounts,
+      ...pairAccounts,
       funder,
-      lbPair,
-      reserveX,
-      reserveY,
-      binArrayBitmapExtension,
-      tokenMintX: tokenX,
-      tokenMintY: tokenY,
-      tokenBadgeX: tokenBadgeXAccount.exists ? tokenBadgeX : null,
-      tokenBadgeY: tokenBadgeYAccount.exists ? tokenBadgeY : null,
-      tokenProgramX: tokenXAccount.programAddress,
-      tokenProgramY: tokenYAccount.programAddress,
-      oracle,
       presetParameter,
       systemProgram: SYSTEM_PROGRAM_ADDRESS,
-      eventAuthority,
-      program: programAddress,
       params: {
         activeId,
         padding: new Uint8Array(96),
@@ -903,7 +795,7 @@ export async function setPairStatusPermissionless(
   enable: boolean,
   creator: TransactionSigner,
 ) {
-  const status: PairStatus = enable ? 0 : 1; // 0 = enable, 1 = disable
+  const status = enable ? PairStatus.Enabled : PairStatus.Disabled;
 
   const ix = getSetPairStatusPermissionlessInstruction(
     {
@@ -939,13 +831,13 @@ export async function setPairStatus(
   enabled: boolean,
   signer: TransactionSigner,
 ): Promise<{ instructions: Instruction[] }> {
-  const pairStatus = enabled ? 0 : 1;
+  const status = enabled ? PairStatus.Enabled : PairStatus.Disabled;
   const setPairStatusIx = getSetPairStatusInstruction(
     {
       lbPair: dlmm.pubkey,
       operator: await deriveOperator(signer.address, dlmm.programAddress),
       signer,
-      status: pairStatus,
+      status,
     },
     { programAddress: dlmm.programAddress },
   );

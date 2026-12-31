@@ -1,6 +1,5 @@
 export * from "./accounts";
 export * from "./binArray";
-export * from "./chunkDeposit";
 export * from "./derive";
 export * from "./lbPair";
 export * from "./oracle";

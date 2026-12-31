@@ -12,7 +12,7 @@ export function pow(base: bigint, exp: number): bigint {
     return ONE;
   }
 
-  exp = invert ? Math.abs(exp) : exp;
+  exp = Math.abs(exp);
 
   if (exp >= MAX_EXPONENTIAL) {
     return 0n;
@@ -26,116 +26,11 @@ export function pow(base: bigint, exp: number): bigint {
     invert = !invert;
   }
 
-  if ((exp & 0x1) !== 0) {
-    result = (result * squaredBase) >> BigInt(SCALE_OFFSET);
-  }
-
-  squaredBase = (squaredBase * squaredBase) >> BigInt(SCALE_OFFSET);
-
-  if ((exp & 0x2) !== 0) {
-    result = (result * squaredBase) >> BigInt(SCALE_OFFSET);
-  }
-
-  squaredBase = (squaredBase * squaredBase) >> BigInt(SCALE_OFFSET);
-
-  if ((exp & 0x4) !== 0) {
-    result = (result * squaredBase) >> BigInt(SCALE_OFFSET);
-  }
-
-  squaredBase = (squaredBase * squaredBase) >> BigInt(SCALE_OFFSET);
-
-  if ((exp & 0x8) !== 0) {
-    result = (result * squaredBase) >> BigInt(SCALE_OFFSET);
-  }
-
-  squaredBase = (squaredBase * squaredBase) >> BigInt(SCALE_OFFSET);
-
-  if ((exp & 0x10) !== 0) {
-    result = (result * squaredBase) >> BigInt(SCALE_OFFSET);
-  }
-
-  squaredBase = (squaredBase * squaredBase) >> BigInt(SCALE_OFFSET);
-
-  if ((exp & 0x20) !== 0) {
-    result = (result * squaredBase) >> BigInt(SCALE_OFFSET);
-  }
-
-  squaredBase = (squaredBase * squaredBase) >> BigInt(SCALE_OFFSET);
-
-  if ((exp & 0x40) !== 0) {
-    result = (result * squaredBase) >> BigInt(SCALE_OFFSET);
-  }
-
-  squaredBase = (squaredBase * squaredBase) >> BigInt(SCALE_OFFSET);
-
-  if ((exp & 0x80) !== 0) {
-    result = (result * squaredBase) >> BigInt(SCALE_OFFSET);
-  }
-
-  squaredBase = (squaredBase * squaredBase) >> BigInt(SCALE_OFFSET);
-
-  if ((exp & 0x100) !== 0) {
-    result = (result * squaredBase) >> BigInt(SCALE_OFFSET);
-  }
-
-  squaredBase = (squaredBase * squaredBase) >> BigInt(SCALE_OFFSET);
-
-  if ((exp & 0x200) !== 0) {
-    result = (result * squaredBase) >> BigInt(SCALE_OFFSET);
-  }
-
-  squaredBase = (squaredBase * squaredBase) >> BigInt(SCALE_OFFSET);
-
-  if ((exp & 0x400) !== 0) {
-    result = (result * squaredBase) >> BigInt(SCALE_OFFSET);
-  }
-
-  squaredBase = (squaredBase * squaredBase) >> BigInt(SCALE_OFFSET);
-
-  if ((exp & 0x800) !== 0) {
-    result = (result * squaredBase) >> BigInt(SCALE_OFFSET);
-  }
-
-  squaredBase = (squaredBase * squaredBase) >> BigInt(SCALE_OFFSET);
-
-  if ((exp & 0x1000) !== 0) {
-    result = (result * squaredBase) >> BigInt(SCALE_OFFSET);
-  }
-
-  squaredBase = (squaredBase * squaredBase) >> BigInt(SCALE_OFFSET);
-
-  if ((exp & 0x2000) !== 0) {
-    result = (result * squaredBase) >> BigInt(SCALE_OFFSET);
-  }
-
-  squaredBase = (squaredBase * squaredBase) >> BigInt(SCALE_OFFSET);
-
-  if ((exp & 0x4000) !== 0) {
-    result = (result * squaredBase) >> BigInt(SCALE_OFFSET);
-  }
-
-  squaredBase = (squaredBase * squaredBase) >> BigInt(SCALE_OFFSET);
-
-  if ((exp & 0x8000) !== 0) {
-    result = (result * squaredBase) >> BigInt(SCALE_OFFSET);
-  }
-
-  squaredBase = (squaredBase * squaredBase) >> BigInt(SCALE_OFFSET);
-
-  if ((exp & 0x10000) !== 0) {
-    result = (result * squaredBase) >> BigInt(SCALE_OFFSET);
-  }
-
-  squaredBase = (squaredBase * squaredBase) >> BigInt(SCALE_OFFSET);
-
-  if ((exp & 0x20000) !== 0) {
-    result = (result * squaredBase) >> BigInt(SCALE_OFFSET);
-  }
-
-  squaredBase = (squaredBase * squaredBase) >> BigInt(SCALE_OFFSET);
-
-  if ((exp & 0x40000) !== 0) {
-    result = (result * squaredBase) >> BigInt(SCALE_OFFSET);
+  for (let bit = 1; bit < MAX_EXPONENTIAL; bit <<= 1) {
+    if ((exp & bit) !== 0) {
+      result = (result * squaredBase) >> BigInt(SCALE_OFFSET);
+    }
+    squaredBase = (squaredBase * squaredBase) >> BigInt(SCALE_OFFSET);
   }
 
   if (result === 0n) {

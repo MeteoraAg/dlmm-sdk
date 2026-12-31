@@ -40,7 +40,7 @@ export class BalancedStrategyBuilder implements RebalanceStrategyBuilder {
     public favorXInActiveBin: boolean = false,
   ) {}
 
-  // Rebalance to active bin by withdrawing all liquidities and redeposit portion of withdrawn liquidity, together with topup amount
+  // Withdraws everything, then deposits part of it around the active bin with the top-up amounts
   buildRebalanceStrategyParameters(): RebalanceDepositWithdrawParameters {
     const xWithdrawBps = capBps(this.xWithdrawBps);
     const yWithdrawBps = capBps(this.yWithdrawBps);

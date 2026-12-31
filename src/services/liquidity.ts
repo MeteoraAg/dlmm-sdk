@@ -1,9 +1,4 @@
 import {
-  findAssociatedTokenPda,
-  getCreateAssociatedTokenIdempotentInstruction,
-  TOKEN_PROGRAM_ADDRESS,
-} from "@solana-program/token-2022";
-import {
   Address,
   address,
   assertAccountExists,
@@ -12,6 +7,7 @@ import {
   Instruction,
   TransactionSigner,
 } from "@solana/kit";
+import { TOKEN_PROGRAM_ADDRESS } from "@solana-program/token-2022";
 import {
   ALT_ADDRESS,
   BASIS_POINT_MAX,
@@ -42,13 +38,8 @@ import {
   POSITION_V2_DISCRIMINATOR,
 } from "../generated";
 import { chunkedGetMultipleAccountInfos } from "../helpers/accounts";
-import {
-  binIdToBinArrayIndex,
-  deriveBinArrayBitmapExtension,
-  isOverflowDefaultBinArrayBitmap,
-} from "../helpers/binArray";
-import { chunkDepositWithRebalanceEndpoint } from "../helpers/chunkDeposit";
-import { deriveBinArray, deriveEventAuthority } from "../helpers/derive";
+import { binIdToBinArrayIndex } from "../helpers/binArray";
+import { deriveBinArray } from "../helpers/derive";
 import {
   chunkBinIds,
   chunkBinRange,
@@ -57,11 +48,7 @@ import {
 } from "../helpers/position";
 import { type IPosition, wrapPosition } from "../helpers/positionWrapper";
 import { getAndCapMaxActiveBinSlippage } from "../helpers/slippage";
-import {
-  getOrCreateATAInstruction,
-  unwrapSOLInstruction,
-  wrapSOLInstruction,
-} from "../helpers/token";
+import { unwrapSOLInstruction, wrapSOLInstruction } from "../helpers/token";
 import { getBinCount, getPositionCountByBinCount } from "../helpers/utils";
 import {
   buildLiquidityStrategyParameters,
@@ -70,15 +57,12 @@ import {
 import { getQPriceFromId } from "../math/price";
 import { toStrategyParameters } from "../math/strategy";
 import { toWeightDistribution } from "../math/weight";
+import { SYSVAR_RENT_ADDRESS } from "../sysvars";
 import {
   BinAndAmount,
   InitializeMultiplePositionAndAddLiquidityByStrategyResponse,
   InitializeMultiplePositionAndAddLiquidityByStrategyResponse2,
-  LiquidityOneSideParameter,
-  LiquidityParameterByStrategy,
-  LiquidityParameterByWeight,
   MEMO_PROGRAM_ID,
-  ProgramStrategyParameter,
   ResizeSide,
   ShrinkMode,
   StrategyParameters,
@@ -88,12 +72,18 @@ import {
   TInitializePositionAndAddLiquidityParamsByStrategy,
 } from "../types";
 import { createBinArraysIfNeeded, getBins } from "./bins";
+import { chunkDepositWithRebalanceEndpoint } from "./chunkDeposit";
+import {
+  createAtaIdempotent,
+  getBitmapExtension,
+  getEventAccounts,
+  getIdempotentUserTokens,
+  getTokenAccounts,
+  prepareUserTokens,
+  withRemainingAccounts,
+} from "./common";
 import { decreasePositionLength, increasePositionLengthIxs } from "./position";
 import { getRewardTransferHookAccounts } from "./transferHook";
-
-const SYSVAR_RENT_ADDRESS = address(
-  "SysvarRent111111111111111111111111111111111",
-);
 
 export interface RemoveLiquidityParams {
   user: TransactionSigner;
@@ -103,6 +93,76 @@ export interface RemoveLiquidityParams {
   bps: number;
   shouldClaimAndClose?: boolean;
   skipUnwrapSOL?: boolean;
+}
+
+function getMaxActiveBinSlippage(dlmm: DLMM, slippage?: number) {
+  return getAndCapMaxActiveBinSlippage(
+    slippage,
+    dlmm.lbPair.binStep,
+    MAX_ACTIVE_BIN_SLIPPAGE,
+  );
+}
+
+function getStrategyDepositParameters(
+  dlmm: DLMM,
+  totalXAmount: bigint,
+  totalYAmount: bigint,
+  { minBinId, maxBinId, singleSidedX, strategyType }: StrategyParameters,
+) {
+  const { activeId, binStep } = dlmm.lbPair;
+  return buildLiquidityStrategyParameters(
+    totalXAmount,
+    totalYAmount,
+    minBinId - activeId,
+    maxBinId - activeId,
+    binStep,
+    singleSidedX ?? false,
+    activeId,
+    getLiquidityStrategyParameterBuilder(strategyType),
+  );
+}
+
+async function initializePosition(
+  dlmm: DLMM,
+  {
+    position,
+    owner,
+    payer,
+    lowerBinId,
+    width,
+  }: {
+    position: TransactionSigner;
+    owner: TransactionSigner;
+    payer: TransactionSigner;
+    lowerBinId: number;
+    width: number;
+  },
+): Promise<Instruction> {
+  return getInitializePositionInstruction(
+    {
+      position,
+      lbPair: dlmm.pubkey,
+      owner,
+      payer,
+      rent: SYSVAR_RENT_ADDRESS,
+      ...(await getEventAccounts(dlmm)),
+      lowerBinId,
+      width,
+    },
+    { programAddress: dlmm.programAddress },
+  );
+}
+
+/** Closes the wrapped SOL account, if the pair has a SOL side. */
+async function getUnwrapSolInstructions(
+  dlmm: DLMM,
+  user: TransactionSigner,
+): Promise<Instruction[]> {
+  const hasSol = [dlmm.tokenX.publicKey, dlmm.tokenY.publicKey].includes(
+    NATIVE_MINT,
+  );
+  if (!hasSol || dlmm.opt?.skipSolWrappingOperation) return [];
+  return [await unwrapSOLInstruction(user)];
 }
 
 export async function initializeMultiplePositionAndAddLiquidityByStrategy2(
@@ -116,23 +176,22 @@ export async function initializeMultiplePositionAndAddLiquidityByStrategy2(
   slippagePercentage: number,
   altAddress?: Address,
 ): Promise<InitializeMultiplePositionAndAddLiquidityByStrategyResponse2> {
-  const maxActiveBinSlippage = getAndCapMaxActiveBinSlippage(
+  const maxActiveBinSlippage = getMaxActiveBinSlippage(
+    dlmm,
     slippagePercentage,
-    dlmm.lbPair.binStep,
-    MAX_ACTIVE_BIN_SLIPPAGE,
   );
 
   const { minBinId, maxBinId } = strategy;
 
   const binCount = getBinCount(minBinId, maxBinId);
 
-  const defaultAltAddressString = altAddress ?? ALT_ADDRESS[dlmm.opt?.cluster];
-
-  if (defaultAltAddressString) {
-    altAddress = address(defaultAltAddressString);
+  const cluster = dlmm.opt?.cluster;
+  if (!altAddress && cluster && cluster !== "localhost") {
+    altAddress = address(ALT_ADDRESS[cluster]);
   }
 
-  const maxResizeIxAllowed = altAddress ? 5 : 3; // 525:343 bins will not exceed transaction limit. This is based on worst case where tokens are SOL + token 2022 with hook (1 account)
+  // 525 or 343 bins fit the transaction limit, in the worst case of SOL and a Token 2022 mint with a one-account hook
+  const maxResizeIxAllowed = altAddress ? 5 : 3;
 
   const maxBinPerParallelizedPosition =
     Number(DEFAULT_BIN_PER_POSITION) +
@@ -142,18 +201,14 @@ export async function initializeMultiplePositionAndAddLiquidityByStrategy2(
 
   const positionKeypairs = await positionKeypairGenerator(positionCount);
 
-  const liquidityStrategyParameters = buildLiquidityStrategyParameters(
+  const liquidityStrategyParameters = getStrategyDepositParameters(
+    dlmm,
     totalXAmount,
     totalYAmount,
-    minBinId - dlmm.lbPair.activeId,
-    maxBinId - dlmm.lbPair.activeId,
-    dlmm.lbPair.binStep,
-    strategy.singleSidedX,
-    dlmm.lbPair.activeId,
-    getLiquidityStrategyParameterBuilder(strategy.strategyType),
+    strategy,
   );
 
-  const [eventAuthority] = await deriveEventAuthority(dlmm.programAddress);
+  const eventAccounts = await getEventAccounts(dlmm);
 
   let startBinId = minBinId;
 
@@ -161,8 +216,6 @@ export async function initializeMultiplePositionAndAddLiquidityByStrategy2(
     { instructionsByPositions: [], lookupTableAddress: altAddress };
 
   for (const position of positionKeypairs) {
-    const txsIxs: Instruction[][] = [];
-
     const endBinId = Math.min(
       startBinId + maxBinPerParallelizedPosition - 1,
       maxBinId,
@@ -170,10 +223,10 @@ export async function initializeMultiplePositionAndAddLiquidityByStrategy2(
 
     const finalPositionWidth = endBinId - startBinId + 1;
 
-    const initialPositionWidth =
-      finalPositionWidth > Number(DEFAULT_BIN_PER_POSITION)
-        ? Number(DEFAULT_BIN_PER_POSITION)
-        : finalPositionWidth;
+    const initialPositionWidth = Math.min(
+      finalPositionWidth,
+      Number(DEFAULT_BIN_PER_POSITION),
+    );
 
     const initPositionIx = getInitializePosition2Instruction(
       {
@@ -181,8 +234,7 @@ export async function initializeMultiplePositionAndAddLiquidityByStrategy2(
         lbPair: dlmm.pubkey,
         owner,
         payer,
-        eventAuthority,
-        program: dlmm.programAddress,
+        ...eventAccounts,
         lowerBinId: startBinId,
         width: initialPositionWidth,
       },
@@ -192,28 +244,25 @@ export async function initializeMultiplePositionAndAddLiquidityByStrategy2(
     const extendPositionIxs: Instruction[] = [];
 
     let currentEndBinId = startBinId + initialPositionWidth - 1;
-    while (true) {
-      if (currentEndBinId == endBinId) break;
-
+    while (currentEndBinId < endBinId) {
       currentEndBinId = Math.min(
         currentEndBinId + Number(MAX_RESIZE_LENGTH),
         endBinId,
       );
 
-      const increaseLengthIx = getIncreasePositionLength2Instruction(
-        {
-          lbPair: dlmm.pubkey,
-          position: position.address,
-          funder: payer,
-          owner,
-          eventAuthority,
-          program: dlmm.programAddress,
-          minimumUpperBinId: currentEndBinId,
-        },
-        { programAddress: dlmm.programAddress },
+      extendPositionIxs.push(
+        getIncreasePositionLength2Instruction(
+          {
+            lbPair: dlmm.pubkey,
+            position: position.address,
+            funder: payer,
+            owner,
+            ...eventAccounts,
+            minimumUpperBinId: currentEndBinId,
+          },
+          { programAddress: dlmm.programAddress },
+        ),
       );
-
-      extendPositionIxs.push(increaseLengthIx);
     }
 
     const addLiquidityIxs = await chunkDepositWithRebalanceEndpoint(
@@ -231,18 +280,13 @@ export async function initializeMultiplePositionAndAddLiquidityByStrategy2(
       dlmm.opt?.skipSolWrappingOperation,
     );
 
-    for (const instructions of addLiquidityIxs) {
-      const txIxs: Instruction[] = [];
-      txIxs.push(initPositionIx);
-      txIxs.push(...extendPositionIxs);
-      txIxs.push(...instructions);
-
-      txsIxs.push(txIxs);
-    }
-
     response.instructionsByPositions.push({
       positionKeypair: position,
-      transactionInstructions: txsIxs,
+      transactionInstructions: addLiquidityIxs.map((instructions) => [
+        initPositionIx,
+        ...extendPositionIxs,
+        ...instructions,
+      ]),
     });
 
     startBinId = endBinId + 1;
@@ -261,10 +305,9 @@ export async function initializeMultiplePositionAndAddLiquidityByStrategy(
   payer: TransactionSigner,
   slippagePercentage: number,
 ): Promise<InitializeMultiplePositionAndAddLiquidityByStrategyResponse> {
-  const maxActiveBinSlippage = getAndCapMaxActiveBinSlippage(
+  const maxActiveBinSlippage = getMaxActiveBinSlippage(
+    dlmm,
     slippagePercentage,
-    dlmm.lbPair.binStep,
-    MAX_ACTIVE_BIN_SLIPPAGE,
   );
 
   const { minBinId, maxBinId } = strategy;
@@ -273,55 +316,25 @@ export async function initializeMultiplePositionAndAddLiquidityByStrategy(
 
   const positionKeypairs = await positionKeypairGenerator(positionCount);
 
-  const liquidityStrategyParameters = buildLiquidityStrategyParameters(
+  const liquidityStrategyParameters = getStrategyDepositParameters(
+    dlmm,
     totalXAmount,
     totalYAmount,
-    minBinId - dlmm.lbPair.activeId,
-    maxBinId - dlmm.lbPair.activeId,
-    dlmm.lbPair.binStep,
-    strategy.singleSidedX,
-    dlmm.lbPair.activeId,
-    getLiquidityStrategyParameterBuilder(strategy.strategyType),
+    strategy,
   );
 
-  const instructionsByPositions = [];
-  const [eventAuthority] = await deriveEventAuthority(dlmm.programAddress);
+  const instructionsByPositions: InitializeMultiplePositionAndAddLiquidityByStrategyResponse["instructionsByPositions"] =
+    [];
   let startBinId = minBinId;
 
+  const { createUserTokenXIx, createUserTokenYIx } =
+    await getIdempotentUserTokens(dlmm, owner.address, payer);
   const initializeAtaIxs: Instruction[] = [];
-
   if (dlmm.tokenX.publicKey !== NATIVE_MINT) {
-    const [ownerAtaX] = await findAssociatedTokenPda({
-      mint: dlmm.tokenX.publicKey,
-      owner: owner.address,
-      tokenProgram: dlmm.tokenX.owner,
-    });
-    initializeAtaIxs.push(
-      getCreateAssociatedTokenIdempotentInstruction({
-        payer,
-        ata: ownerAtaX,
-        owner: owner.address,
-        mint: dlmm.tokenX.publicKey,
-        tokenProgram: dlmm.tokenX.owner,
-      }),
-    );
+    initializeAtaIxs.push(createUserTokenXIx);
   }
-
   if (dlmm.tokenY.publicKey !== NATIVE_MINT) {
-    const [ownerAtaY] = await findAssociatedTokenPda({
-      mint: dlmm.tokenY.publicKey,
-      owner: owner.address,
-      tokenProgram: dlmm.tokenY.owner,
-    });
-    initializeAtaIxs.push(
-      getCreateAssociatedTokenIdempotentInstruction({
-        payer,
-        ata: ownerAtaY,
-        owner: owner.address,
-        mint: dlmm.tokenY.publicKey,
-        tokenProgram: dlmm.tokenY.owner,
-      }),
-    );
+    initializeAtaIxs.push(createUserTokenYIx);
   }
 
   for (const position of positionKeypairs) {
@@ -333,20 +346,13 @@ export async function initializeMultiplePositionAndAddLiquidityByStrategy(
     const binCount = getBinCount(startBinId, endBinId);
     const positionWidth = Math.min(binCount, Number(DEFAULT_BIN_PER_POSITION));
 
-    const initPositionIx = getInitializePositionInstruction(
-      {
-        position,
-        lbPair: dlmm.pubkey,
-        owner,
-        payer,
-        rent: SYSVAR_RENT_ADDRESS,
-        eventAuthority,
-        program: dlmm.programAddress,
-        lowerBinId: startBinId,
-        width: positionWidth,
-      },
-      { programAddress: dlmm.programAddress },
-    );
+    const initPositionIx = await initializePosition(dlmm, {
+      position,
+      owner,
+      payer,
+      lowerBinId: startBinId,
+      width: positionWidth,
+    });
 
     const chunkedAddLiquidityIx = await chunkDepositWithRebalanceEndpoint(
       dlmm,
@@ -373,9 +379,7 @@ export async function initializeMultiplePositionAndAddLiquidityByStrategy(
     startBinId = endBinId + 1;
   }
 
-  return {
-    instructionsByPositions,
-  };
+  return { instructionsByPositions };
 }
 
 /** The bins that hold liquidity or unclaimed fees or rewards of the position. */
@@ -403,23 +407,15 @@ export async function addLiquidityByStrategyChunkable(
     slippage,
   }: TAddLiquidityParamsByStrategy,
 ): Promise<{ instructions: Instruction[] }[]> {
-  const maxActiveBinSlippage = getAndCapMaxActiveBinSlippage(
-    slippage,
-    dlmm.lbPair.binStep,
-    MAX_ACTIVE_BIN_SLIPPAGE,
-  );
+  const maxActiveBinSlippage = getMaxActiveBinSlippage(dlmm, slippage);
 
   const { minBinId, maxBinId } = strategy;
 
-  const liquidityStrategyParameters = buildLiquidityStrategyParameters(
+  const liquidityStrategyParameters = getStrategyDepositParameters(
+    dlmm,
     totalXAmount,
     totalYAmount,
-    minBinId - dlmm.lbPair.activeId,
-    maxBinId - dlmm.lbPair.activeId,
-    dlmm.lbPair.binStep,
-    strategy.singleSidedX,
-    dlmm.lbPair.activeId,
-    getLiquidityStrategyParameterBuilder(strategy.strategyType),
+    strategy,
   );
 
   const [positionAccount] = await chunkedGetMultipleAccountInfos(dlmm.rpc, [
@@ -502,12 +498,10 @@ export async function addLiquidityByStrategyChunkable(
     }
   }
 
-  return chunkedAddLiquidityIx.map((ixs) => {
-    return { instructions: ixs };
-  });
+  return chunkedAddLiquidityIx.map((instructions) => ({ instructions }));
 }
 
-export async function initializePositionAndAddLiquidityByStrategy(
+async function getAddLiquidityByStrategyInstructions(
   dlmm: DLMM,
   {
     positionPubKey,
@@ -516,36 +510,11 @@ export async function initializePositionAndAddLiquidityByStrategy(
     strategy,
     user,
     slippage,
-  }: TInitializePositionAndAddLiquidityParamsByStrategy,
-) {
-  const { maxBinId, minBinId } = strategy;
-
-  const maxActiveBinSlippage = getAndCapMaxActiveBinSlippage(
-    slippage,
-    dlmm.lbPair.binStep,
-    MAX_ACTIVE_BIN_SLIPPAGE,
-  );
-
-  const [eventAuthority] = await deriveEventAuthority(dlmm.programAddress);
-
-  const preInstructions: Instruction[] = [];
-  const initializePositionIx = getInitializePositionInstruction(
-    {
-      payer: user,
-      position: positionPubKey,
-      lbPair: dlmm.pubkey,
-      owner: user,
-      rent: SYSVAR_RENT_ADDRESS,
-      eventAuthority,
-      program: dlmm.programAddress,
-      lowerBinId: minBinId,
-      width: maxBinId - minBinId + 1,
-    },
-    { programAddress: dlmm.programAddress },
-  );
-  preInstructions.push(initializePositionIx);
-
-  const binArrayIndexes = getBinArrayIndexesCoverage(minBinId, maxBinId);
+  }: TAddLiquidityParamsByStrategy,
+): Promise<Instruction[]> {
+  const { minBinId, maxBinId } = strategy;
+  const maxActiveBinSlippage = getMaxActiveBinSlippage(dlmm, slippage);
+  const strategyParameters = toStrategyParameters(strategy);
 
   const binArrayAccountMetas = await getBinArrayAccountMetasCoverage(
     minBinId,
@@ -553,135 +522,98 @@ export async function initializePositionAndAddLiquidityByStrategy(
     dlmm.pubkey,
     dlmm.programAddress,
   );
-
   const createBinArrayIxs = await createBinArraysIfNeeded(
     dlmm,
-    binArrayIndexes,
+    getBinArrayIndexesCoverage(minBinId, maxBinId),
     user,
   );
-  preInstructions.push(...createBinArrayIxs);
-
-  const [
-    { ataPubKey: userTokenX, ix: createPayerTokenXIx },
-    { ataPubKey: userTokenY, ix: createPayerTokenYIx },
-  ] = await Promise.all([
-    getOrCreateATAInstruction(
-      dlmm.rpc,
-      dlmm.tokenX.publicKey,
-      user.address,
-      dlmm.tokenX.owner,
-      user,
-    ),
-    getOrCreateATAInstruction(
-      dlmm.rpc,
-      dlmm.tokenY.publicKey,
-      user.address,
-      dlmm.tokenY.owner,
-      user,
-    ),
+  const {
+    userTokens: [userTokenX, userTokenY],
+    preInstructions,
+    postInstructions,
+  } = await prepareUserTokens(dlmm, user, [
+    { token: dlmm.tokenX, wrapAmount: totalXAmount },
+    { token: dlmm.tokenY, wrapAmount: totalYAmount },
   ]);
-  createPayerTokenXIx && preInstructions.push(createPayerTokenXIx);
-  createPayerTokenYIx && preInstructions.push(createPayerTokenYIx);
-
-  if (
-    dlmm.tokenX.publicKey === NATIVE_MINT &&
-    totalXAmount !== 0n &&
-    !dlmm.opt?.skipSolWrappingOperation
-  ) {
-    const wrapSOLIx = wrapSOLInstruction(user, userTokenX, totalXAmount);
-
-    preInstructions.push(...wrapSOLIx);
-  }
-
-  if (
-    dlmm.tokenY.publicKey === NATIVE_MINT &&
-    totalYAmount !== 0n &&
-    !dlmm.opt?.skipSolWrappingOperation
-  ) {
-    const wrapSOLIx = wrapSOLInstruction(user, userTokenY, totalYAmount);
-
-    preInstructions.push(...wrapSOLIx);
-  }
-
-  const postInstructions: Array<Instruction> = [];
-  if (
-    [dlmm.tokenX.publicKey, dlmm.tokenY.publicKey].includes(NATIVE_MINT) &&
-    !dlmm.opt?.skipSolWrappingOperation
-  ) {
-    const closeWrappedSOLIx = await unwrapSOLInstruction(user);
-    closeWrappedSOLIx && postInstructions.push(closeWrappedSOLIx);
-  }
-
-  const minBinArrayIndex = binIdToBinArrayIndex(minBinId);
-  const maxBinArrayIndex = binIdToBinArrayIndex(maxBinId);
-
-  const useExtension =
-    isOverflowDefaultBinArrayBitmap(minBinArrayIndex) ||
-    isOverflowDefaultBinArrayBitmap(maxBinArrayIndex);
-
-  const binArrayBitmapExtension = useExtension
-    ? (await deriveBinArrayBitmapExtension(dlmm.pubkey, dlmm.programAddress))[0]
-    : null;
-
-  const activeId = dlmm.lbPair.activeId;
-
-  const strategyParameters: LiquidityParameterByStrategy["strategyParameters"] =
-    toStrategyParameters(strategy) as ProgramStrategyParameter;
-
-  const liquidityParams: LiquidityParameterByStrategy = {
-    amountX: totalXAmount,
-    amountY: totalYAmount,
-    activeId,
-    maxActiveBinSlippage,
-    strategyParameters,
-  };
-
-  const addLiquidityAccounts = {
-    position: positionPubKey.address,
-    lbPair: dlmm.pubkey,
-    userTokenX,
-    userTokenY,
-    reserveX: dlmm.lbPair.reserveX,
-    reserveY: dlmm.lbPair.reserveY,
-    tokenXMint: dlmm.lbPair.tokenXMint,
-    tokenYMint: dlmm.lbPair.tokenYMint,
-    binArrayBitmapExtension,
-    sender: user,
-    tokenXProgram: dlmm.tokenX.owner,
-    tokenYProgram: dlmm.tokenY.owner,
-    eventAuthority,
-    program: dlmm.programAddress,
-  };
-
+  const binArrayBitmapExtension = await getBitmapExtension(
+    dlmm,
+    minBinId,
+    maxBinId,
+  );
   const { slices, accounts: transferHookAccounts } =
     await dlmm.getTransferHookAccounts(user.address, "toPool", "toPool");
 
   const addLiquidityIx = getAddLiquidityByStrategy2Instruction(
     {
-      ...addLiquidityAccounts,
-      liquidityParameter: liquidityParams,
+      position: positionPubKey,
+      lbPair: dlmm.pubkey,
+      userTokenX,
+      userTokenY,
+      ...getTokenAccounts(dlmm),
+      binArrayBitmapExtension,
+      sender: user,
+      ...(await getEventAccounts(dlmm)),
+      liquidityParameter: {
+        amountX: totalXAmount,
+        amountY: totalYAmount,
+        activeId: dlmm.lbPair.activeId,
+        maxActiveBinSlippage,
+        strategyParameters,
+      },
       remainingAccountsInfo: { slices },
     },
     { programAddress: dlmm.programAddress },
   );
 
-  const instructions = [
+  return [
+    ...createBinArrayIxs,
     ...preInstructions,
-    {
-      ...addLiquidityIx,
-      accounts: [
-        ...addLiquidityIx.accounts,
-        ...transferHookAccounts,
-        ...binArrayAccountMetas,
-      ],
-    },
+    withRemainingAccounts(addLiquidityIx, [
+      ...transferHookAccounts,
+      ...binArrayAccountMetas,
+    ]),
     ...postInstructions,
   ];
-
-  return { instructions };
 }
 
-export async function initializePositionAndAddLiquidityByWeight(
+export async function initializePositionAndAddLiquidityByStrategy(
+  dlmm: DLMM,
+  {
+    positionPubKey,
+    ...params
+  }: TInitializePositionAndAddLiquidityParamsByStrategy,
+): Promise<{ instructions: Instruction[] }> {
+  const { minBinId, maxBinId } = params.strategy;
+  const initializePositionIx = await initializePosition(dlmm, {
+    position: positionPubKey,
+    owner: params.user,
+    payer: params.user,
+    lowerBinId: minBinId,
+    width: maxBinId - minBinId + 1,
+  });
+  const addLiquidityInstructions = await getAddLiquidityByStrategyInstructions(
+    dlmm,
+    { ...params, positionPubKey: positionPubKey.address },
+  );
+
+  return {
+    instructions: [initializePositionIx, ...addLiquidityInstructions],
+  };
+}
+
+export async function addLiquidityByStrategy(
+  dlmm: DLMM,
+  params: TAddLiquidityParamsByStrategy,
+): Promise<{
+  instructions: Instruction[];
+}> {
+  return {
+    instructions: await getAddLiquidityByStrategyInstructions(dlmm, params),
+  };
+}
+
+/** `positionRange` picks the two bin arrays that the deposit passes. */
+async function getAddLiquidityByWeightTransactions(
   dlmm: DLMM,
   {
     positionPubKey,
@@ -690,54 +622,39 @@ export async function initializePositionAndAddLiquidityByWeight(
     xYAmountDistribution,
     user,
     slippage,
-  }: TInitializePositionAndAddLiquidityParams,
+  }: TAddLiquidityParams,
+  positionRange: { lowerBinId: number; upperBinId: number },
+  initializePositionIxs: Instruction[] = [],
 ): Promise<
   { instructions: Instruction[] } | { instructions: Instruction[] }[]
 > {
-  const { lowerBinId, upperBinId, binIds } =
-    processXYAmountDistribution(xYAmountDistribution);
-
-  const maxActiveBinSlippage = getAndCapMaxActiveBinSlippage(
-    slippage,
+  const maxActiveBinSlippage = getMaxActiveBinSlippage(dlmm, slippage);
+  const binLiquidityDist = toWeightDistribution(
+    totalXAmount,
+    totalYAmount,
+    xYAmountDistribution,
     dlmm.lbPair.binStep,
-    MAX_ACTIVE_BIN_SLIPPAGE,
   );
-
-  if (upperBinId >= lowerBinId + Number(DEFAULT_BIN_PER_POSITION)) {
-    throw new Error(
-      `Position must be within a range of 1 to ${Number(DEFAULT_BIN_PER_POSITION)} bins.`,
-    );
+  if (binLiquidityDist.length === 0) {
+    throw new Error("No liquidity to add");
   }
 
-  const [eventAuthority] = await deriveEventAuthority(dlmm.programAddress);
-
-  const preInstructions: Array<Instruction> = [];
-  const initializePositionIx = getInitializePositionInstruction(
-    {
-      payer: user,
-      position: positionPubKey,
-      lbPair: dlmm.pubkey,
-      owner: user,
-      rent: SYSVAR_RENT_ADDRESS,
-      eventAuthority,
-      program: dlmm.programAddress,
-      lowerBinId,
-      width: upperBinId - lowerBinId + 1,
-    },
-    { programAddress: dlmm.programAddress },
+  const binIds = xYAmountDistribution.map(({ binId }) => binId);
+  const binArrayBitmapExtension = await getBitmapExtension(
+    dlmm,
+    Math.min(...binIds),
+    Math.max(...binIds),
   );
-  preInstructions.push(initializePositionIx);
 
-  const lowerBinArrayIndex = binIdToBinArrayIndex(lowerBinId);
+  const lowerBinArrayIndex = binIdToBinArrayIndex(positionRange.lowerBinId);
   const [binArrayLower] = await deriveBinArray(
     dlmm.pubkey,
     lowerBinArrayIndex,
     dlmm.programAddress,
   );
-
   const upperBinArrayIndex = [
     lowerBinArrayIndex + 1n,
-    binIdToBinArrayIndex(upperBinId),
+    binIdToBinArrayIndex(positionRange.upperBinId),
   ].reduce((a, b) => (a > b ? a : b));
   const [binArrayUpper] = await deriveBinArray(
     dlmm.pubkey,
@@ -750,356 +667,130 @@ export async function initializePositionAndAddLiquidityByWeight(
     [lowerBinArrayIndex, upperBinArrayIndex],
     user,
   );
-  preInstructions.push(...createBinArrayIxs);
-
-  const [
-    { ataPubKey: userTokenX, ix: createPayerTokenXIx },
-    { ataPubKey: userTokenY, ix: createPayerTokenYIx },
-  ] = await Promise.all([
-    getOrCreateATAInstruction(
-      dlmm.rpc,
-      dlmm.tokenX.publicKey,
-      user.address,
-      dlmm.tokenX.owner,
-      user,
-    ),
-    getOrCreateATAInstruction(
-      dlmm.rpc,
-      dlmm.tokenY.publicKey,
-      user.address,
-      dlmm.tokenY.owner,
-      user,
-    ),
+  const {
+    userTokens: [userTokenX, userTokenY],
+    preInstructions: userTokenIxs,
+    postInstructions,
+  } = await prepareUserTokens(dlmm, user, [
+    { token: dlmm.tokenX, wrapAmount: totalXAmount },
+    { token: dlmm.tokenY, wrapAmount: totalYAmount },
   ]);
-  createPayerTokenXIx && preInstructions.push(createPayerTokenXIx);
-  createPayerTokenYIx && preInstructions.push(createPayerTokenYIx);
-
-  if (
-    dlmm.tokenX.publicKey === NATIVE_MINT &&
-    totalXAmount !== 0n &&
-    !dlmm.opt?.skipSolWrappingOperation
-  ) {
-    const wrapSOLIx = wrapSOLInstruction(user, userTokenX, totalXAmount);
-
-    preInstructions.push(...wrapSOLIx);
-  }
-
-  if (
-    dlmm.tokenY.publicKey === NATIVE_MINT &&
-    totalYAmount !== 0n &&
-    !dlmm.opt?.skipSolWrappingOperation
-  ) {
-    const wrapSOLIx = wrapSOLInstruction(user, userTokenY, totalYAmount);
-
-    preInstructions.push(...wrapSOLIx);
-  }
-
-  const postInstructions: Array<Instruction> = [];
-  if (
-    [dlmm.tokenX.publicKey, dlmm.tokenY.publicKey].includes(NATIVE_MINT) &&
-    !dlmm.opt?.skipSolWrappingOperation
-  ) {
-    const closeWrappedSOLIx = await unwrapSOLInstruction(user);
-    closeWrappedSOLIx && postInstructions.push(closeWrappedSOLIx);
-  }
-
-  const minBinId = Math.min(...binIds);
-  const maxBinId = Math.max(...binIds);
-
-  const minBinArrayIndex = binIdToBinArrayIndex(minBinId);
-  const maxBinArrayIndex = binIdToBinArrayIndex(maxBinId);
-
-  const useExtension =
-    isOverflowDefaultBinArrayBitmap(minBinArrayIndex) ||
-    isOverflowDefaultBinArrayBitmap(maxBinArrayIndex);
-
-  const binArrayBitmapExtension = useExtension
-    ? (await deriveBinArrayBitmapExtension(dlmm.pubkey, dlmm.programAddress))[0]
-    : null;
-
-  const activeId = dlmm.lbPair.activeId;
-
-  const binLiquidityDist: LiquidityParameterByWeight["binLiquidityDist"] =
-    toWeightDistribution(
-      totalXAmount,
-      totalYAmount,
-      xYAmountDistribution.map((item) => ({
-        binId: item.binId,
-        xAmountBpsOfTotal: item.xAmountBpsOfTotal,
-        yAmountBpsOfTotal: item.yAmountBpsOfTotal,
-      })),
-      dlmm.lbPair.binStep,
-    );
-
-  if (binLiquidityDist.length === 0) {
-    throw new Error("No liquidity to add");
-  }
-
-  const liquidityParams: LiquidityParameterByWeight = {
-    amountX: totalXAmount,
-    amountY: totalYAmount,
-    binLiquidityDist,
-    activeId,
-    maxActiveBinSlippage,
-  };
-
-  const addLiquidityAccounts = {
-    position: positionPubKey.address,
-    lbPair: dlmm.pubkey,
-    userTokenX,
-    userTokenY,
-    reserveX: dlmm.lbPair.reserveX,
-    reserveY: dlmm.lbPair.reserveY,
-    tokenXMint: dlmm.lbPair.tokenXMint,
-    tokenYMint: dlmm.lbPair.tokenYMint,
-    binArrayLower,
-    binArrayUpper,
-    binArrayBitmapExtension,
-    sender: user,
-    tokenXProgram: TOKEN_PROGRAM_ADDRESS,
-    tokenYProgram: TOKEN_PROGRAM_ADDRESS,
-    eventAuthority,
-    program: dlmm.programAddress,
-  };
-
-  const oneSideLiquidityParams: LiquidityOneSideParameter = {
-    amount: totalXAmount === 0n ? totalYAmount : totalXAmount,
-    activeId,
-    maxActiveBinSlippage,
-    binLiquidityDist,
-  };
-
-  const oneSideAddLiquidityAccounts = {
-    binArrayLower,
-    binArrayUpper,
-    lbPair: dlmm.pubkey,
-    binArrayBitmapExtension,
-    sender: user,
-    position: positionPubKey.address,
-    reserve: totalXAmount === 0n ? dlmm.lbPair.reserveY : dlmm.lbPair.reserveX,
-    tokenMint:
-      totalXAmount === 0n ? dlmm.lbPair.tokenYMint : dlmm.lbPair.tokenXMint,
-    tokenProgram: TOKEN_PROGRAM_ADDRESS,
-    userToken: totalXAmount === 0n ? userTokenY : userTokenX,
-    eventAuthority,
-    program: dlmm.programAddress,
-  };
-
-  const isOneSideDeposit = totalXAmount === 0n || totalYAmount === 0n;
-  const addLiqIx = isOneSideDeposit
-    ? getAddLiquidityOneSideInstruction(
-        {
-          ...oneSideAddLiquidityAccounts,
-          liquidityParameter: oneSideLiquidityParams,
-        },
-        { programAddress: dlmm.programAddress },
-      )
-    : getAddLiquidityByWeightInstruction(
-        { ...addLiquidityAccounts, liquidityParameter: liquidityParams },
-        { programAddress: dlmm.programAddress },
-      );
-
-  if (xYAmountDistribution.length < MAX_BIN_LENGTH_ALLOWED_IN_ONE_TX) {
-    const instructions = [...preInstructions, addLiqIx, ...postInstructions];
-
-    return { instructions };
-  }
-
-  const mainInstructions = [addLiqIx];
-
-  const transactions: { instructions: Instruction[] }[] = [];
-
-  if (preInstructions.length) {
-    transactions.push({ instructions: preInstructions });
-  }
-
-  transactions.push({ instructions: mainInstructions });
-
-  if (postInstructions.length) {
-    transactions.push({ instructions: postInstructions });
-  }
-
-  return transactions;
-}
-
-export async function addLiquidityByStrategy(
-  dlmm: DLMM,
-  {
-    positionPubKey,
-    totalXAmount,
-    totalYAmount,
-    strategy,
-    user,
-    slippage,
-  }: TAddLiquidityParamsByStrategy,
-): Promise<{
-  instructions: Instruction[];
-}> {
-  const { maxBinId, minBinId } = strategy;
-
-  const maxActiveBinSlippage = getAndCapMaxActiveBinSlippage(
-    slippage,
-    dlmm.lbPair.binStep,
-    MAX_ACTIVE_BIN_SLIPPAGE,
-  );
-
-  const [eventAuthority] = await deriveEventAuthority(dlmm.programAddress);
-
-  const preInstructions: Instruction[] = [];
-
-  const minBinArrayIndex = binIdToBinArrayIndex(minBinId);
-  const maxBinArrayIndex = binIdToBinArrayIndex(maxBinId);
-
-  const useExtension =
-    isOverflowDefaultBinArrayBitmap(minBinArrayIndex) ||
-    isOverflowDefaultBinArrayBitmap(maxBinArrayIndex);
-
-  const binArrayBitmapExtension = useExtension
-    ? (await deriveBinArrayBitmapExtension(dlmm.pubkey, dlmm.programAddress))[0]
-    : null;
-
-  const strategyParameters: LiquidityParameterByStrategy["strategyParameters"] =
-    toStrategyParameters(strategy) as ProgramStrategyParameter;
-
-  const binArrayIndexes = getBinArrayIndexesCoverage(minBinId, maxBinId);
-
-  const binArrayAccountsMeta = await getBinArrayAccountMetasCoverage(
-    minBinId,
-    maxBinId,
-    dlmm.pubkey,
-    dlmm.programAddress,
-  );
-
-  const createBinArrayIxs = await createBinArraysIfNeeded(
-    dlmm,
-    binArrayIndexes,
-    user,
-  );
-  preInstructions.push(...createBinArrayIxs);
-
-  const [
-    { ataPubKey: userTokenX, ix: createPayerTokenXIx },
-    { ataPubKey: userTokenY, ix: createPayerTokenYIx },
-  ] = await Promise.all([
-    getOrCreateATAInstruction(
-      dlmm.rpc,
-      dlmm.tokenX.publicKey,
-      user.address,
-      dlmm.tokenX.owner,
-      user,
-    ),
-    getOrCreateATAInstruction(
-      dlmm.rpc,
-      dlmm.tokenY.publicKey,
-      user.address,
-      dlmm.tokenY.owner,
-      user,
-    ),
-  ]);
-
-  createPayerTokenXIx && preInstructions.push(createPayerTokenXIx);
-  createPayerTokenYIx && preInstructions.push(createPayerTokenYIx);
-
-  if (
-    dlmm.tokenX.publicKey === NATIVE_MINT &&
-    totalXAmount !== 0n &&
-    !dlmm.opt?.skipSolWrappingOperation
-  ) {
-    const wrapSOLIx = wrapSOLInstruction(user, userTokenX, totalXAmount);
-
-    preInstructions.push(...wrapSOLIx);
-  }
-
-  if (
-    dlmm.tokenY.publicKey === NATIVE_MINT &&
-    totalYAmount !== 0n &&
-    !dlmm.opt?.skipSolWrappingOperation
-  ) {
-    const wrapSOLIx = wrapSOLInstruction(user, userTokenY, totalYAmount);
-
-    preInstructions.push(...wrapSOLIx);
-  }
-
-  const postInstructions: Array<Instruction> = [];
-  if (
-    [dlmm.tokenX.publicKey, dlmm.tokenY.publicKey].includes(NATIVE_MINT) &&
-    !dlmm.opt?.skipSolWrappingOperation
-  ) {
-    const closeWrappedSOLIx = await unwrapSOLInstruction(user);
-    closeWrappedSOLIx && postInstructions.push(closeWrappedSOLIx);
-  }
-
-  const liquidityParams: LiquidityParameterByStrategy = {
-    amountX: totalXAmount,
-    amountY: totalYAmount,
-    activeId: dlmm.lbPair.activeId,
-    maxActiveBinSlippage,
-    strategyParameters,
-  };
-
-  const addLiquidityAccounts = {
-    position: positionPubKey,
-    lbPair: dlmm.pubkey,
-    userTokenX,
-    userTokenY,
-    reserveX: dlmm.lbPair.reserveX,
-    reserveY: dlmm.lbPair.reserveY,
-    tokenXMint: dlmm.lbPair.tokenXMint,
-    tokenYMint: dlmm.lbPair.tokenYMint,
-    binArrayBitmapExtension,
-    sender: user,
-    tokenXProgram: dlmm.tokenX.owner,
-    tokenYProgram: dlmm.tokenY.owner,
-    eventAuthority,
-    program: dlmm.programAddress,
-  };
-
-  const { slices, accounts: transferHookAccounts } =
-    await dlmm.getTransferHookAccounts(user.address, "toPool", "toPool");
-
-  const addLiquidityIx = getAddLiquidityByStrategy2Instruction(
-    {
-      ...addLiquidityAccounts,
-      liquidityParameter: liquidityParams,
-      remainingAccountsInfo: { slices },
-    },
-    { programAddress: dlmm.programAddress },
-  );
-
-  const instructions = [
-    ...preInstructions,
-    {
-      ...addLiquidityIx,
-      accounts: [
-        ...addLiquidityIx.accounts,
-        ...transferHookAccounts,
-        ...binArrayAccountsMeta,
-      ],
-    },
-    ...postInstructions,
+  const preInstructions = [
+    ...initializePositionIxs,
+    ...createBinArrayIxs,
+    ...userTokenIxs,
   ];
 
-  return { instructions };
+  const accounts = {
+    position: positionPubKey,
+    lbPair: dlmm.pubkey,
+    binArrayLower,
+    binArrayUpper,
+    binArrayBitmapExtension,
+    sender: user,
+    ...(await getEventAccounts(dlmm)),
+  };
+  const liquidityParameter = {
+    activeId: dlmm.lbPair.activeId,
+    maxActiveBinSlippage,
+    binLiquidityDist,
+  };
+
+  let addLiquidityIx: Instruction;
+  if (totalXAmount === 0n || totalYAmount === 0n) {
+    const [amount, reserve, tokenMint, userToken] =
+      totalXAmount === 0n
+        ? [
+            totalYAmount,
+            dlmm.lbPair.reserveY,
+            dlmm.lbPair.tokenYMint,
+            userTokenY,
+          ]
+        : [
+            totalXAmount,
+            dlmm.lbPair.reserveX,
+            dlmm.lbPair.tokenXMint,
+            userTokenX,
+          ];
+    addLiquidityIx = getAddLiquidityOneSideInstruction(
+      {
+        ...accounts,
+        reserve,
+        tokenMint,
+        tokenProgram: TOKEN_PROGRAM_ADDRESS,
+        userToken,
+        liquidityParameter: { ...liquidityParameter, amount },
+      },
+      { programAddress: dlmm.programAddress },
+    );
+  } else {
+    addLiquidityIx = getAddLiquidityByWeightInstruction(
+      {
+        ...accounts,
+        userTokenX,
+        userTokenY,
+        ...getTokenAccounts(dlmm),
+        tokenXProgram: TOKEN_PROGRAM_ADDRESS,
+        tokenYProgram: TOKEN_PROGRAM_ADDRESS,
+        liquidityParameter: {
+          ...liquidityParameter,
+          amountX: totalXAmount,
+          amountY: totalYAmount,
+        },
+      },
+      { programAddress: dlmm.programAddress },
+    );
+  }
+
+  if (xYAmountDistribution.length < MAX_BIN_LENGTH_ALLOWED_IN_ONE_TX) {
+    return {
+      instructions: [...preInstructions, addLiquidityIx, ...postInstructions],
+    };
+  }
+
+  return [preInstructions, [addLiquidityIx], postInstructions]
+    .filter((instructions) => instructions.length > 0)
+    .map((instructions) => ({ instructions }));
 }
 
-export async function addLiquidityByWeight2(
+export async function initializePositionAndAddLiquidityByWeight(
   dlmm: DLMM,
-  {
-    positionPubKey,
-    totalXAmount,
-    totalYAmount,
-    xYAmountDistribution,
-    user,
-    slippage,
-  }: TAddLiquidityParams,
-  binPerChunk?: number,
-): Promise<{ instructions: Instruction[] }[]> {
-  const maxActiveBinSlippage = getAndCapMaxActiveBinSlippage(
-    slippage,
-    dlmm.lbPair.binStep,
-    MAX_ACTIVE_BIN_SLIPPAGE,
-  );
+  params: TInitializePositionAndAddLiquidityParams,
+): Promise<
+  { instructions: Instruction[] } | { instructions: Instruction[] }[]
+> {
+  const { positionPubKey, xYAmountDistribution, user } = params;
+  const { lowerBinId, upperBinId } =
+    processXYAmountDistribution(xYAmountDistribution);
 
+  if (upperBinId >= lowerBinId + Number(DEFAULT_BIN_PER_POSITION)) {
+    throw new Error(
+      `Position must be within a range of 1 to ${Number(DEFAULT_BIN_PER_POSITION)} bins.`,
+    );
+  }
+
+  const initializePositionIx = await initializePosition(dlmm, {
+    position: positionPubKey,
+    owner: user,
+    payer: user,
+    lowerBinId,
+    width: upperBinId - lowerBinId + 1,
+  });
+
+  return getAddLiquidityByWeightTransactions(
+    dlmm,
+    { ...params, positionPubKey: positionPubKey.address },
+    { lowerBinId, upperBinId },
+    [initializePositionIx],
+  );
+}
+
+/** The position, after checking that it holds every bin of the distribution. */
+async function fetchPositionForDistribution(
+  dlmm: DLMM,
+  positionPubKey: Address,
+  xYAmountDistribution: BinAndAmount[],
+) {
   const positionAccountInfo = await fetchEncodedAccount(
     dlmm.rpc,
     positionPubKey,
@@ -1121,66 +812,54 @@ export async function addLiquidityByWeight2(
       `Upper Bin ID (${upperBinId}) higher than Position Upper Bin Id (${positionAccount.upperBinId})`,
     );
 
-  const [userTokenX] = await findAssociatedTokenPda({
-    mint: dlmm.tokenX.mint.address,
-    owner: user.address,
-    tokenProgram: dlmm.tokenX.owner,
-  });
+  return { positionAccount, binIds };
+}
 
-  const [userTokenY] = await findAssociatedTokenPda({
-    mint: dlmm.tokenY.mint.address,
-    owner: user.address,
-    tokenProgram: dlmm.tokenY.owner,
-  });
-
-  const createUserTokenXIx = getCreateAssociatedTokenIdempotentInstruction({
-    payer: user,
-    ata: userTokenX,
-    owner: user.address,
-    mint: dlmm.lbPair.tokenXMint,
-    tokenProgram: dlmm.tokenX.owner,
-  });
-
-  const createUserTokenYIx = getCreateAssociatedTokenIdempotentInstruction({
-    payer: user,
-    ata: userTokenY,
-    owner: user.address,
-    mint: dlmm.lbPair.tokenYMint,
-    tokenProgram: dlmm.tokenY.owner,
-  });
-
-  const [eventAuthority] = await deriveEventAuthority(dlmm.programAddress);
-
-  const fromBinId = Math.min(...binIds);
-  const toBinId = Math.max(...binIds);
-
+export async function addLiquidityByWeight2(
+  dlmm: DLMM,
+  {
+    positionPubKey,
+    totalXAmount,
+    totalYAmount,
+    xYAmountDistribution,
+    user,
+    slippage,
+  }: TAddLiquidityParams,
+  binPerChunk?: number,
+): Promise<{ instructions: Instruction[] }[]> {
+  const maxActiveBinSlippage = getMaxActiveBinSlippage(dlmm, slippage);
+  const { binIds } = await fetchPositionForDistribution(
+    dlmm,
+    positionPubKey,
+    xYAmountDistribution,
+  );
+  const { userTokenX, userTokenY, createUserTokenXIx, createUserTokenYIx } =
+    await getIdempotentUserTokens(dlmm, user.address, user);
+  const eventAccounts = await getEventAccounts(dlmm);
   const { slices, accounts: transferHookAccounts } =
     await dlmm.getTransferHookAccounts(user.address, "toPool", "toPool");
+  const wrapsSol = !dlmm.opt?.skipSolWrappingOperation;
 
-  const chunkedBinRange = chunkBinRange(fromBinId, toBinId, binPerChunk);
-  const groupedInstructions: Instruction[][] = [];
+  const chunkedBinRange = chunkBinRange(
+    Math.min(...binIds),
+    Math.max(...binIds),
+    binPerChunk,
+  );
+  const transactions: { instructions: Instruction[] }[] = [];
   const remainingXYAmountDistribution = [...xYAmountDistribution];
 
   for (const { lowerBinId, upperBinId } of chunkedBinRange) {
-    const binArrayAccountsMeta = await getBinArrayAccountMetasCoverage(
+    const binArrayAccountMetas = await getBinArrayAccountMetasCoverage(
       lowerBinId,
       upperBinId,
       dlmm.pubkey,
       dlmm.programAddress,
     );
-
-    const lowerBinArrayIndex = binIdToBinArrayIndex(lowerBinId);
-    const upperBinArrayIndex = binIdToBinArrayIndex(upperBinId);
-
-    const useExtension =
-      isOverflowDefaultBinArrayBitmap(lowerBinArrayIndex) ||
-      isOverflowDefaultBinArrayBitmap(upperBinArrayIndex);
-
-    const binArrayBitmapExtension = useExtension
-      ? (
-          await deriveBinArrayBitmapExtension(dlmm.pubkey, dlmm.programAddress)
-        )[0]
-      : null;
+    const binArrayBitmapExtension = await getBitmapExtension(
+      dlmm,
+      lowerBinId,
+      upperBinId,
+    );
 
     const binCount = upperBinId - lowerBinId + 1;
     const chunkedXYAmountDistribution = remainingXYAmountDistribution.splice(
@@ -1194,9 +873,7 @@ export async function addLiquidityByWeight2(
     let totalChunkedYAmount = 0n;
     let totalYValue = 0n;
 
-    for (let i = 0; i < chunkedXYAmountDistribution.length; i++) {
-      const distribution = chunkedXYAmountDistribution[i];
-
+    for (const distribution of chunkedXYAmountDistribution) {
       const yAmount =
         (totalYAmount * BigInt(distribution.yAmountBpsOfTotal)) /
         BigInt(BASIS_POINT_MAX);
@@ -1248,7 +925,6 @@ export async function addLiquidityByWeight2(
           yValue > 0n && !(skipActiveBin && binId === activeId),
       )
       .map(({ binId, yValue }) => {
-        // Max weight = 65535
         const weight = (yValue * 65_535n) / totalYValue;
         return {
           binId,
@@ -1259,343 +935,88 @@ export async function addLiquidityByWeight2(
 
     if (chunkedBinLiquidityDistribution.length === 0) continue;
 
-    const preInstructions: Array<Instruction> = [
-      createUserTokenXIx,
-      createUserTokenYIx,
-    ];
-    const postInstructions: Array<Instruction> = [];
-
     const createBinArrayIxs = await createBinArraysIfNeeded(
       dlmm,
-      [lowerBinArrayIndex, upperBinArrayIndex],
+      [binIdToBinArrayIndex(lowerBinId), binIdToBinArrayIndex(upperBinId)],
       user,
     );
-    preInstructions.push(...createBinArrayIxs);
-
+    const preInstructions = [
+      createUserTokenXIx,
+      createUserTokenYIx,
+      ...createBinArrayIxs,
+    ];
     if (
+      wrapsSol &&
       dlmm.tokenX.publicKey === NATIVE_MINT &&
-      totalChunkedXAmount !== 0n &&
-      !dlmm.opt?.skipSolWrappingOperation
+      totalChunkedXAmount !== 0n
     ) {
-      const wrapSOLIx = wrapSOLInstruction(
-        user,
-        userTokenX,
-        totalChunkedXAmount,
+      preInstructions.push(
+        ...wrapSOLInstruction(user, userTokenX, totalChunkedXAmount),
       );
-
-      preInstructions.push(...wrapSOLIx);
     }
-
     if (
+      wrapsSol &&
       dlmm.tokenY.publicKey === NATIVE_MINT &&
-      totalChunkedYAmount !== 0n &&
-      !dlmm.opt?.skipSolWrappingOperation
+      totalChunkedYAmount !== 0n
     ) {
-      const wrapSOLIx = wrapSOLInstruction(
-        user,
-        userTokenY,
-        totalChunkedYAmount,
+      preInstructions.push(
+        ...wrapSOLInstruction(user, userTokenY, totalChunkedYAmount),
       );
-
-      preInstructions.push(...wrapSOLIx);
     }
 
-    if (
-      [dlmm.tokenX.publicKey, dlmm.tokenY.publicKey].includes(NATIVE_MINT) &&
-      !dlmm.opt?.skipSolWrappingOperation
-    ) {
-      const closeWrappedSOLIx = await unwrapSOLInstruction(user);
-      closeWrappedSOLIx && postInstructions.push(closeWrappedSOLIx);
-    }
-
-    const addLiqIx = getAddLiquidityByWeight2Instruction(
+    const addLiquidityIx = getAddLiquidityByWeight2Instruction(
       {
         position: positionPubKey,
         lbPair: dlmm.pubkey,
         userTokenX,
         userTokenY,
-        reserveX: dlmm.lbPair.reserveX,
-        reserveY: dlmm.lbPair.reserveY,
-        tokenXMint: dlmm.lbPair.tokenXMint,
-        tokenYMint: dlmm.lbPair.tokenYMint,
+        ...getTokenAccounts(dlmm),
         sender: user,
-        tokenXProgram: dlmm.tokenX.owner,
-        tokenYProgram: dlmm.tokenY.owner,
         binArrayBitmapExtension,
-        eventAuthority,
-        program: dlmm.programAddress,
+        ...eventAccounts,
         liquidityParameter: {
           amountX: totalChunkedXAmount,
           amountY: totalChunkedYAmount,
-          activeId: dlmm.lbPair.activeId,
+          activeId,
           maxActiveBinSlippage,
           binLiquidityDist: chunkedBinLiquidityDistribution,
         },
-        remainingAccountsInfo: {
-          slices,
-        },
+        remainingAccountsInfo: { slices },
       },
       { programAddress: dlmm.programAddress },
     );
 
-    const instruction = [
-      ...preInstructions,
-      {
-        ...addLiqIx,
-        accounts: [
-          ...addLiqIx.accounts,
+    transactions.push({
+      instructions: [
+        ...preInstructions,
+        withRemainingAccounts(addLiquidityIx, [
           ...transferHookAccounts,
-          ...binArrayAccountsMeta,
-        ],
-      },
-      ...postInstructions,
-    ];
-    groupedInstructions.push(instruction);
+          ...binArrayAccountMetas,
+        ]),
+        ...(await getUnwrapSolInstructions(dlmm, user)),
+      ],
+    });
   }
 
-  if (groupedInstructions.length === 0) {
+  if (transactions.length === 0) {
     throw new Error("No liquidity to add");
   }
 
-  return groupedInstructions.map((ixs) => {
-    return { instructions: ixs };
-  });
+  return transactions;
 }
 
 export async function addLiquidityByWeight(
   dlmm: DLMM,
-  {
-    positionPubKey,
-    totalXAmount,
-    totalYAmount,
-    xYAmountDistribution,
-    user,
-    slippage,
-  }: TAddLiquidityParams,
+  params: TAddLiquidityParams,
 ): Promise<
   { instructions: Instruction[] } | { instructions: Instruction[] }[]
 > {
-  const maxActiveBinSlippage = getAndCapMaxActiveBinSlippage(
-    slippage,
-    dlmm.lbPair.binStep,
-    MAX_ACTIVE_BIN_SLIPPAGE,
-  );
-
-  const positionAccountInfo = await fetchEncodedAccount(
-    dlmm.rpc,
-    positionPubKey,
-  );
-  assertAccountExists(positionAccountInfo);
-  if (!containsBytes(positionAccountInfo.data, POSITION_V2_DISCRIMINATOR, 0))
-    throw new Error("Invalid account discriminator");
-  const positionAccount = decodePositionV2(positionAccountInfo).data;
-  const { lowerBinId, upperBinId, binIds } =
-    processXYAmountDistribution(xYAmountDistribution);
-
-  if (lowerBinId < positionAccount.lowerBinId)
-    throw new Error(
-      `Lower Bin ID (${lowerBinId}) lower than Position Lower Bin Id (${positionAccount.lowerBinId})`,
-    );
-  if (upperBinId > positionAccount.upperBinId)
-    throw new Error(
-      `Upper Bin ID (${upperBinId}) higher than Position Upper Bin Id (${positionAccount.upperBinId})`,
-    );
-
-  const minBinId = Math.min(...binIds);
-  const maxBinId = Math.max(...binIds);
-
-  const minBinArrayIndex = binIdToBinArrayIndex(minBinId);
-  const maxBinArrayIndex = binIdToBinArrayIndex(maxBinId);
-
-  const useExtension =
-    isOverflowDefaultBinArrayBitmap(minBinArrayIndex) ||
-    isOverflowDefaultBinArrayBitmap(maxBinArrayIndex);
-
-  const binArrayBitmapExtension = useExtension
-    ? (await deriveBinArrayBitmapExtension(dlmm.pubkey, dlmm.programAddress))[0]
-    : null;
-
-  const activeId = dlmm.lbPair.activeId;
-
-  const binLiquidityDist: LiquidityParameterByWeight["binLiquidityDist"] =
-    toWeightDistribution(
-      totalXAmount,
-      totalYAmount,
-      xYAmountDistribution.map((item) => ({
-        binId: item.binId,
-        xAmountBpsOfTotal: item.xAmountBpsOfTotal,
-        yAmountBpsOfTotal: item.yAmountBpsOfTotal,
-      })),
-      dlmm.lbPair.binStep,
-    );
-
-  if (binLiquidityDist.length === 0) {
-    throw new Error("No liquidity to add");
-  }
-
-  const lowerBinArrayIndex = binIdToBinArrayIndex(positionAccount.lowerBinId);
-  const [binArrayLower] = await deriveBinArray(
-    dlmm.pubkey,
-    lowerBinArrayIndex,
-    dlmm.programAddress,
-  );
-
-  const upperBinArrayIndex = [
-    lowerBinArrayIndex + 1n,
-    binIdToBinArrayIndex(positionAccount.upperBinId),
-  ].reduce((a, b) => (a > b ? a : b));
-  const [binArrayUpper] = await deriveBinArray(
-    dlmm.pubkey,
-    upperBinArrayIndex,
-    dlmm.programAddress,
-  );
-
-  const [eventAuthority] = await deriveEventAuthority(dlmm.programAddress);
-
-  const preInstructions: Instruction[] = [];
-  const createBinArrayIxs = await createBinArraysIfNeeded(
+  const { positionAccount } = await fetchPositionForDistribution(
     dlmm,
-    [lowerBinArrayIndex, upperBinArrayIndex],
-    user,
+    params.positionPubKey,
+    params.xYAmountDistribution,
   );
-  preInstructions.push(...createBinArrayIxs);
-
-  const [
-    { ataPubKey: userTokenX, ix: createPayerTokenXIx },
-    { ataPubKey: userTokenY, ix: createPayerTokenYIx },
-  ] = await Promise.all([
-    getOrCreateATAInstruction(
-      dlmm.rpc,
-      dlmm.tokenX.publicKey,
-      user.address,
-      dlmm.tokenX.owner,
-      user,
-    ),
-    getOrCreateATAInstruction(
-      dlmm.rpc,
-      dlmm.tokenY.publicKey,
-      user.address,
-      dlmm.tokenY.owner,
-      user,
-    ),
-  ]);
-  createPayerTokenXIx && preInstructions.push(createPayerTokenXIx);
-  createPayerTokenYIx && preInstructions.push(createPayerTokenYIx);
-
-  if (
-    dlmm.tokenX.publicKey === NATIVE_MINT &&
-    totalXAmount !== 0n &&
-    !dlmm.opt?.skipSolWrappingOperation
-  ) {
-    const wrapSOLIx = wrapSOLInstruction(user, userTokenX, totalXAmount);
-
-    preInstructions.push(...wrapSOLIx);
-  }
-
-  if (
-    dlmm.tokenY.publicKey === NATIVE_MINT &&
-    totalYAmount !== 0n &&
-    !dlmm.opt?.skipSolWrappingOperation
-  ) {
-    const wrapSOLIx = wrapSOLInstruction(user, userTokenY, totalYAmount);
-
-    preInstructions.push(...wrapSOLIx);
-  }
-
-  const postInstructions: Array<Instruction> = [];
-  if (
-    [dlmm.tokenX.publicKey, dlmm.tokenY.publicKey].includes(NATIVE_MINT) &&
-    !dlmm.opt?.skipSolWrappingOperation
-  ) {
-    const closeWrappedSOLIx = await unwrapSOLInstruction(user);
-    closeWrappedSOLIx && postInstructions.push(closeWrappedSOLIx);
-  }
-
-  const liquidityParams: LiquidityParameterByWeight = {
-    amountX: totalXAmount,
-    amountY: totalYAmount,
-    binLiquidityDist,
-    activeId,
-    maxActiveBinSlippage,
-  };
-
-  const addLiquidityAccounts = {
-    position: positionPubKey,
-    lbPair: dlmm.pubkey,
-    userTokenX,
-    userTokenY,
-    reserveX: dlmm.lbPair.reserveX,
-    reserveY: dlmm.lbPair.reserveY,
-    tokenXMint: dlmm.lbPair.tokenXMint,
-    tokenYMint: dlmm.lbPair.tokenYMint,
-    binArrayLower,
-    binArrayUpper,
-    binArrayBitmapExtension,
-    sender: user,
-    tokenXProgram: TOKEN_PROGRAM_ADDRESS,
-    tokenYProgram: TOKEN_PROGRAM_ADDRESS,
-    eventAuthority,
-    program: dlmm.programAddress,
-  };
-
-  const oneSideLiquidityParams: LiquidityOneSideParameter = {
-    amount: totalXAmount === 0n ? totalYAmount : totalXAmount,
-    activeId,
-    maxActiveBinSlippage,
-    binLiquidityDist,
-  };
-
-  const oneSideAddLiquidityAccounts = {
-    binArrayLower,
-    binArrayUpper,
-    lbPair: dlmm.pubkey,
-    binArrayBitmapExtension,
-    sender: user,
-    position: positionPubKey,
-    reserve: totalXAmount === 0n ? dlmm.lbPair.reserveY : dlmm.lbPair.reserveX,
-    tokenMint:
-      totalXAmount === 0n ? dlmm.lbPair.tokenYMint : dlmm.lbPair.tokenXMint,
-    tokenProgram: TOKEN_PROGRAM_ADDRESS,
-    userToken: totalXAmount === 0n ? userTokenY : userTokenX,
-    eventAuthority,
-    program: dlmm.programAddress,
-  };
-
-  const isOneSideDeposit = totalXAmount === 0n || totalYAmount === 0n;
-  const addLiqIx = isOneSideDeposit
-    ? getAddLiquidityOneSideInstruction(
-        {
-          ...oneSideAddLiquidityAccounts,
-          liquidityParameter: oneSideLiquidityParams,
-        },
-        { programAddress: dlmm.programAddress },
-      )
-    : getAddLiquidityByWeightInstruction(
-        { ...addLiquidityAccounts, liquidityParameter: liquidityParams },
-        { programAddress: dlmm.programAddress },
-      );
-
-  if (xYAmountDistribution.length < MAX_BIN_LENGTH_ALLOWED_IN_ONE_TX) {
-    const instructions = [...preInstructions, addLiqIx, ...postInstructions];
-
-    return { instructions };
-  }
-
-  const mainInstructions = [addLiqIx];
-
-  const transactions: { instructions: Instruction[] }[] = [];
-
-  if (preInstructions.length) {
-    transactions.push({ instructions: preInstructions });
-  }
-
-  transactions.push({ instructions: mainInstructions });
-
-  if (postInstructions.length) {
-    transactions.push({ instructions: postInstructions });
-  }
-
-  return transactions;
+  return getAddLiquidityByWeightTransactions(dlmm, params, positionAccount);
 }
 
 export async function removeLiquidity(
@@ -1636,13 +1057,13 @@ export async function removeLiquidity(
     };
   });
 
-  const binIdsWithLiquidity = binDataWithBinId.filter((bin) => {
-    return bin.share !== 0n;
-  });
+  const binIdsWithLiquidity = binDataWithBinId.filter(
+    (bin) => bin.share !== 0n,
+  );
 
-  const binIdsWithLiquidityOrFees = binDataWithBinId.filter((bin) => {
-    return bin.share !== 0n || bin.hasFeesOrRewards;
-  });
+  const binIdsWithLiquidityOrFees = binDataWithBinId.filter(
+    (bin) => bin.share !== 0n || bin.hasFeesOrRewards,
+  );
 
   const hasLiquidity = binIdsWithLiquidity.length > 0;
   if (!hasLiquidity && !shouldClaimAndClose) {
@@ -1653,15 +1074,14 @@ export async function removeLiquidity(
     ? binIdsWithLiquidityOrFees
     : binIdsWithLiquidity;
 
-  const [eventAuthority] = await deriveEventAuthority(dlmm.programAddress);
+  const eventAccounts = await getEventAccounts(dlmm);
 
   const closePositionIx = getClosePositionIfEmptyInstruction(
     {
-      rentReceiver: owner, // Must be position owner
+      rentReceiver: owner,
       position,
       sender: user,
-      eventAuthority,
-      program: dlmm.programAddress,
+      ...eventAccounts,
     },
     { programAddress: dlmm.programAddress },
   );
@@ -1673,61 +1093,10 @@ export async function removeLiquidity(
 
   const walletToReceiveFee = feeOwner === DEFAULT_ADDRESS ? owner : feeOwner;
 
-  const [[userTokenX], [userTokenY], [feeOwnerTokenX], [feeOwnerTokenY]] =
-    await Promise.all([
-      findAssociatedTokenPda({
-        mint: dlmm.lbPair.tokenXMint,
-        owner,
-        tokenProgram: dlmm.tokenX.owner,
-      }),
-      findAssociatedTokenPda({
-        mint: dlmm.lbPair.tokenYMint,
-        owner,
-        tokenProgram: dlmm.tokenY.owner,
-      }),
-      findAssociatedTokenPda({
-        mint: dlmm.lbPair.tokenXMint,
-        owner: walletToReceiveFee,
-        tokenProgram: dlmm.tokenX.owner,
-      }),
-      findAssociatedTokenPda({
-        mint: dlmm.lbPair.tokenYMint,
-        owner: walletToReceiveFee,
-        tokenProgram: dlmm.tokenY.owner,
-      }),
-    ]);
-
-  const createUserTokenXIx = getCreateAssociatedTokenIdempotentInstruction({
-    payer: user,
-    ata: userTokenX,
-    owner,
-    mint: dlmm.lbPair.tokenXMint,
-    tokenProgram: dlmm.tokenX.owner,
-  });
-
-  const createUserTokenYIx = getCreateAssociatedTokenIdempotentInstruction({
-    payer: user,
-    ata: userTokenY,
-    owner,
-    mint: dlmm.lbPair.tokenYMint,
-    tokenProgram: dlmm.tokenY.owner,
-  });
-
-  const createFeeOwnerTokenXIx = getCreateAssociatedTokenIdempotentInstruction({
-    payer: user,
-    ata: feeOwnerTokenX,
-    owner: walletToReceiveFee,
-    mint: dlmm.lbPair.tokenXMint,
-    tokenProgram: dlmm.tokenX.owner,
-  });
-
-  const createFeeOwnerTokenYIx = getCreateAssociatedTokenIdempotentInstruction({
-    payer: user,
-    ata: feeOwnerTokenY,
-    owner: walletToReceiveFee,
-    mint: dlmm.lbPair.tokenYMint,
-    tokenProgram: dlmm.tokenY.owner,
-  });
+  const [ownerTokens, feeOwnerTokens] = await Promise.all([
+    getIdempotentUserTokens(dlmm, owner, user),
+    getIdempotentUserTokens(dlmm, walletToReceiveFee, user),
+  ]);
 
   const [
     { slices, accounts: transferHookAccounts },
@@ -1737,7 +1106,7 @@ export async function removeLiquidity(
     dlmm.getTransferHookAccounts(walletToReceiveFee, "fromPool", "fromPool"),
   ]);
 
-  // Avoid to attempt to load uninitialized bin array on the program
+  // The bin arrays of empty bins may not exist
   const chunkedBinRange = chunkBinIds(
     activeBins
       .map(({ binId }) => binId)
@@ -1746,15 +1115,15 @@ export async function removeLiquidity(
   const groupedInstructions: Instruction[][] = [];
 
   for (const { lowerBinId, upperBinId } of chunkedBinRange) {
-    const binArrayAccountsMeta = await getBinArrayAccountMetasCoverage(
+    const binArrayAccountMetas = await getBinArrayAccountMetasCoverage(
       lowerBinId,
       upperBinId,
       dlmm.pubkey,
       dlmm.programAddress,
     );
 
-    const preInstructions: Array<Instruction> = [];
-    const postInstructions: Array<Instruction> = [];
+    const preInstructions: Instruction[] = [];
+    const postInstructions: Instruction[] = [];
 
     if (shouldClaimAndClose) {
       const claimSwapFeeIx = getClaimFee2Instruction(
@@ -1766,53 +1135,38 @@ export async function removeLiquidity(
           reserveY: dlmm.lbPair.reserveY,
           tokenXMint: dlmm.tokenX.publicKey,
           tokenYMint: dlmm.tokenY.publicKey,
-          userTokenX: feeOwnerTokenX,
-          userTokenY: feeOwnerTokenY,
+          userTokenX: feeOwnerTokens.userTokenX,
+          userTokenY: feeOwnerTokens.userTokenY,
           tokenProgramX: dlmm.tokenX.owner,
           tokenProgramY: dlmm.tokenY.owner,
           memoProgram: MEMO_PROGRAM_ID,
-          eventAuthority,
-          program: dlmm.programAddress,
+          ...eventAccounts,
           minBinId: lowerBinId,
           maxBinId: upperBinId,
-          remainingAccountsInfo: {
-            slices: feeSlices,
-          },
+          remainingAccountsInfo: { slices: feeSlices },
         },
         { programAddress: dlmm.programAddress },
       );
 
-      preInstructions.push(createFeeOwnerTokenXIx);
-      preInstructions.push(createFeeOwnerTokenYIx);
-      postInstructions.push({
-        ...claimSwapFeeIx,
-        accounts: [
-          ...claimSwapFeeIx.accounts,
+      preInstructions.push(
+        feeOwnerTokens.createUserTokenXIx,
+        feeOwnerTokens.createUserTokenYIx,
+      );
+      postInstructions.push(
+        withRemainingAccounts(claimSwapFeeIx, [
           ...feeTransferHookAccounts,
-          ...binArrayAccountsMeta,
-        ],
-      });
+          ...binArrayAccountMetas,
+        ]),
+      );
 
       for (let i = 0; i < 2; i++) {
         const rewardInfo = dlmm.lbPair.rewardInfos[i];
-        if (!rewardInfo || rewardInfo.mint === DEFAULT_ADDRESS) continue;
+        const reward = dlmm.rewards[i];
+        if (!reward || rewardInfo.mint === DEFAULT_ADDRESS) continue;
 
-        const [userRewardAccount] = await findAssociatedTokenPda({
-          mint: rewardInfo.mint,
-          owner,
-          tokenProgram: dlmm.rewards[i].owner,
-        });
-
-        const createUserRewardAccountIx =
-          getCreateAssociatedTokenIdempotentInstruction({
-            payer: user,
-            ata: userRewardAccount,
-            owner,
-            mint: rewardInfo.mint,
-            tokenProgram: dlmm.rewards[i].owner,
-          });
-
-        preInstructions.push(createUserRewardAccountIx);
+        const { ata: userRewardAccount, instruction: createUserRewardIx } =
+          await createAtaIdempotent(user, owner, rewardInfo.mint, reward.owner);
+        preInstructions.push(createUserRewardIx);
 
         const { slices, accounts: transferHookAccounts } =
           await getRewardTransferHookAccounts(dlmm, i, owner);
@@ -1824,54 +1178,43 @@ export async function removeLiquidity(
             position,
             rewardVault: rewardInfo.vault,
             rewardMint: rewardInfo.mint,
-            tokenProgram: dlmm.rewards[i].owner,
+            tokenProgram: reward.owner,
             userTokenAccount: userRewardAccount,
             memoProgram: MEMO_PROGRAM_ID,
-            eventAuthority,
-            program: dlmm.programAddress,
+            ...eventAccounts,
             rewardIndex: BigInt(i),
             minBinId: lowerBinId,
             maxBinId: upperBinId,
-            remainingAccountsInfo: {
-              slices,
-            },
+            remainingAccountsInfo: { slices },
           },
           { programAddress: dlmm.programAddress },
         );
 
-        postInstructions.push({
-          ...claimRewardIx,
-          accounts: [
-            ...claimRewardIx.accounts,
+        postInstructions.push(
+          withRemainingAccounts(claimRewardIx, [
             ...transferHookAccounts,
-            ...binArrayAccountsMeta,
-          ],
-        });
+            ...binArrayAccountMetas,
+          ]),
+        );
       }
 
       postInstructions.push(closePositionIx);
     }
 
-    if (
-      [dlmm.tokenX.publicKey, dlmm.tokenY.publicKey].includes(NATIVE_MINT) &&
-      user.address === owner &&
-      !skipUnwrapSOL &&
-      !dlmm.opt?.skipSolWrappingOperation
-    ) {
-      const closeWrappedSOLIx = await unwrapSOLInstruction(user);
-      closeWrappedSOLIx && postInstructions.push(closeWrappedSOLIx);
+    if (user.address === owner && !skipUnwrapSOL) {
+      postInstructions.push(...(await getUnwrapSolInstructions(dlmm, user)));
     }
 
-    preInstructions.push(createUserTokenXIx);
-    preInstructions.push(createUserTokenYIx);
+    preInstructions.push(
+      ownerTokens.createUserTokenXIx,
+      ownerTokens.createUserTokenYIx,
+    );
 
-    const binArrayBitmapExtension = [lowerBinId, upperBinId].some((binId) =>
-      isOverflowDefaultBinArrayBitmap(binIdToBinArrayIndex(binId)),
-    )
-      ? (
-          await deriveBinArrayBitmapExtension(dlmm.pubkey, dlmm.programAddress)
-        )[0]
-      : null;
+    const binArrayBitmapExtension = await getBitmapExtension(
+      dlmm,
+      lowerBinId,
+      upperBinId,
+    );
 
     const instructions = [...preInstructions];
 
@@ -1880,37 +1223,27 @@ export async function removeLiquidity(
         {
           position,
           lbPair,
-          userTokenX,
-          userTokenY,
-          reserveX: dlmm.lbPair.reserveX,
-          reserveY: dlmm.lbPair.reserveY,
-          tokenXMint: dlmm.tokenX.publicKey,
-          tokenYMint: dlmm.tokenY.publicKey,
+          userTokenX: ownerTokens.userTokenX,
+          userTokenY: ownerTokens.userTokenY,
+          ...getTokenAccounts(dlmm),
           binArrayBitmapExtension,
-          tokenXProgram: dlmm.tokenX.owner,
-          tokenYProgram: dlmm.tokenY.owner,
           sender: user,
           memoProgram: MEMO_PROGRAM_ID,
-          eventAuthority,
-          program: dlmm.programAddress,
+          ...eventAccounts,
           fromBinId: lowerBinId,
           toBinId: upperBinId,
           bpsToRemove: bps,
-          remainingAccountsInfo: {
-            slices,
-          },
+          remainingAccountsInfo: { slices },
         },
         { programAddress: dlmm.programAddress },
       );
 
-      instructions.push({
-        ...removeLiquidityIx,
-        accounts: [
-          ...removeLiquidityIx.accounts,
+      instructions.push(
+        withRemainingAccounts(removeLiquidityIx, [
           ...transferHookAccounts,
-          ...binArrayAccountsMeta,
-        ],
-      });
+          ...binArrayAccountMetas,
+        ]),
+      );
     }
 
     instructions.push(...postInstructions);
@@ -1918,37 +1251,26 @@ export async function removeLiquidity(
     groupedInstructions.push(instructions);
   }
 
-  return groupedInstructions.map((ixs) => {
-    return { instructions: ixs };
-  });
+  return groupedInstructions.map((instructions) => ({ instructions }));
 }
 
-/** Private method */
 export function processXYAmountDistribution(
   xYAmountDistribution: BinAndAmount[],
 ) {
   let currentBinId: number | null = null;
-  const xAmountDistribution: number[] = [];
-  const yAmountDistribution: number[] = [];
   const binIds: number[] = [];
 
-  xYAmountDistribution.forEach((binAndAmount) => {
-    xAmountDistribution.push(binAndAmount.xAmountBpsOfTotal);
-    yAmountDistribution.push(binAndAmount.yAmountBpsOfTotal);
-    binIds.push(binAndAmount.binId);
-
-    if (currentBinId && binAndAmount.binId !== currentBinId + 1) {
+  for (const { binId } of xYAmountDistribution) {
+    if (currentBinId && binId !== currentBinId + 1) {
       throw new Error("Discontinuous Bin ID");
-    } else {
-      currentBinId = binAndAmount.binId;
     }
-  });
+    currentBinId = binId;
+    binIds.push(binId);
+  }
 
   return {
     lowerBinId: xYAmountDistribution[0].binId,
     upperBinId: xYAmountDistribution[xYAmountDistribution.length - 1].binId,
-    xAmountDistribution,
-    yAmountDistribution,
     binIds,
   };
 }

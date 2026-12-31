@@ -194,12 +194,6 @@ export interface LimitOrderInfo {
   limitOrders: Array<ParsedLimitOrderWithPubkey>;
 }
 
-export interface FeeInfo {
-  baseFeeRatePercentage: Decimal;
-  maxFeeRatePercentage: Decimal;
-  protocolFeePercentage: Decimal;
-}
-
 export interface EmissionRate {
   rewardOne: Decimal | undefined;
   rewardTwo: Decimal | undefined;
@@ -340,9 +334,7 @@ export interface BinLiquidity {
   pricePerTokenScaled: string;
   feeAmountXPerTokenStored: bigint;
   feeAmountYPerTokenStored: bigint;
-  /**
-   * These fields only applicable to limit order based pool
-   */
+  /** From here to `limitOrderAskSide`, only set on a pool with limit orders. */
   fulfilledOrderAmountX: bigint;
   fulfilledOrderAmountY: bigint;
   limitOrderFeeAskSide: bigint;
@@ -352,9 +344,7 @@ export interface BinLiquidity {
   processedOrderRemainingAmount: bigint;
   orderAge: number;
   limitOrderAskSide: boolean;
-  /**
-   * These fields only applicable to liquidity mining based pool
-   */
+  /** Only set on a pool with liquidity mining. */
   rewardPerTokenStored: bigint[];
 }
 
@@ -369,66 +359,41 @@ export module BinLiquidity {
     lbPair: LbPair,
     tokenScale: TokenScale,
   ): BinLiquidity {
-    const pricePerLamport = getPriceOfBinByBinId(binId, binStep).toString();
-    const supportLimitOrder = isSupportLimitOrder(lbPair);
-
-    const xAmount = bin.amountX;
-    const yAmount = bin.amountY;
-    const supply = bin.liquiditySupply;
-    const pricePerToken = new Decimal(pricePerLamport)
-      .mul(new Decimal(10 ** (baseTokenDecimal - quoteTokenDecimal)))
-      .toString();
-    const pricePerTokenScaled = tokenScale.scalePriceString(pricePerToken);
-    const feeAmountXPerTokenStored = bin.feeAmountXPerTokenStored;
-    const feeAmountYPerTokenStored = bin.feeAmountYPerTokenStored;
-
-    if (supportLimitOrder) {
-      return {
+    const liquidity = {
+      ...empty(
         binId,
-        xAmount,
-        yAmount,
-        supply,
+        binStep,
+        baseTokenDecimal,
+        quoteTokenDecimal,
         version,
-        price: pricePerLamport,
-        pricePerToken,
-        pricePerTokenScaled,
-        feeAmountXPerTokenStored,
-        feeAmountYPerTokenStored,
-        rewardPerTokenStored: [0n, 0n],
-        fulfilledOrderAmountX: bin.fulfilledOrderAmountX,
-        fulfilledOrderAmountY: bin.fulfilledOrderAmountY,
-        limitOrderFeeAskSide: bin.limitOrderFeeAskSide,
-        limitOrderFeeBidSide: bin.limitOrderFeeBidSide,
-        openOrderAmount: bin.openOrderAmount,
-        totalProcessingOrderAmount: bin.totalProcessingOrderAmount,
-        processedOrderRemainingAmount: bin.processedOrderRemainingAmount,
-        orderAge: bin.orderAge,
-        limitOrderAskSide: bin.limitOrderAskSide == 1,
-      };
-    } else {
+        tokenScale,
+      ),
+      xAmount: bin.amountX,
+      yAmount: bin.amountY,
+      supply: bin.liquiditySupply,
+      feeAmountXPerTokenStored: bin.feeAmountXPerTokenStored,
+      feeAmountYPerTokenStored: bin.feeAmountYPerTokenStored,
+    };
+
+    // A bin holds limit orders or rewards in the same fields, by the type of the pool
+    if (!isSupportLimitOrder(lbPair)) {
       return {
-        binId,
-        xAmount,
-        yAmount,
-        supply,
-        version,
-        price: pricePerLamport,
-        pricePerToken,
-        pricePerTokenScaled,
-        feeAmountXPerTokenStored,
-        feeAmountYPerTokenStored,
+        ...liquidity,
         rewardPerTokenStored: decodeRewardPerTokenStored(bin),
-        fulfilledOrderAmountX: 0n,
-        fulfilledOrderAmountY: 0n,
-        limitOrderFeeAskSide: 0n,
-        limitOrderFeeBidSide: 0n,
-        openOrderAmount: 0n,
-        totalProcessingOrderAmount: 0n,
-        processedOrderRemainingAmount: 0n,
-        orderAge: 0,
-        limitOrderAskSide: false,
       };
     }
+    return {
+      ...liquidity,
+      fulfilledOrderAmountX: bin.fulfilledOrderAmountX,
+      fulfilledOrderAmountY: bin.fulfilledOrderAmountY,
+      limitOrderFeeAskSide: bin.limitOrderFeeAskSide,
+      limitOrderFeeBidSide: bin.limitOrderFeeBidSide,
+      openOrderAmount: bin.openOrderAmount,
+      totalProcessingOrderAmount: bin.totalProcessingOrderAmount,
+      processedOrderRemainingAmount: bin.processedOrderRemainingAmount,
+      orderAge: bin.orderAge,
+      limitOrderAskSide: bin.limitOrderAskSide == 1,
+    };
   }
 
   export function empty(
@@ -544,85 +509,32 @@ export interface PositionData {
 }
 
 export interface SwapWithPriceImpactParams {
-  /**
-   * mint of in token
-   */
   inToken: Address;
-  /**
-   * mint of out token
-   */
   outToken: Address;
-  /**
-   * in token amount
-   */
   inAmount: bigint;
-  /**
-   * price impact in bps
-   */
+  /** The price impact the swap accepts, in BPS. */
   priceImpact: number;
-  /**
-   * desired lbPair to swap against
-   */
   lbPair: Address;
-  /**
-   * user
-   */
   user: TransactionSigner;
   binArraysPubkey: Address[];
 }
 
 export interface SwapParams {
-  /**
-   * mint of in token
-   */
   inToken: Address;
-  /**
-   * mint of out token
-   */
   outToken: Address;
-  /**
-   * in token amount
-   */
   inAmount: bigint;
-  /**
-   * minimum out with slippage
-   */
   minOutAmount: bigint;
-  /**
-   * desired lbPair to swap against
-   */
   lbPair: Address;
-  /**
-   * user
-   */
   user: TransactionSigner;
   binArraysPubkey: Address[];
 }
 
 export interface SwapExactOutParams {
-  /**
-   * mint of in token
-   */
   inToken: Address;
-  /**
-   * mint of out token
-   */
   outToken: Address;
-  /**
-   * out token amount
-   */
   outAmount: bigint;
-  /**
-   * maximum in amount, also known as slippage
-   */
   maxInAmount: bigint;
-  /**
-   * desired lbPair to swap against
-   */
   lbPair: Address;
-  /**
-   * user
-   */
   user: TransactionSigner;
   binArraysPubkey: Address[];
 }
@@ -731,29 +643,12 @@ export type ChunkCallback = (
   progress: ChunkCallbackInfo,
 ) => void;
 
-/**
- * Options for fetching positions with chunked RPC calls.
- */
 export interface GetPositionsOpt {
-  /**
-   * Number of accounts to fetch per RPC call when retrieving position data.
-   * Default: 100
-   */
+  /** Accounts per request, by default 100. */
   chunkSize?: number;
-
-  /**
-   * Optional callback called as each chunk of positions is fetched.
-   * Note: When isParallelExecution is false (default), callbacks fire sequentially in order.
-   * When isParallelExecution is true, callbacks fire in parallel (order not guaranteed).
-   */
+  /** Runs after each chunk. */
   onChunkFetched?: ChunkCallback;
-
-  /**
-   * Controls whether chunks are fetched in parallel or sequentially.
-   * Default: false (sequential execution)
-   * When false, chunks are fetched sequentially and callbacks fire in order.
-   * When true, callback progress is approximate due to parallel execution.
-   */
+  /** Fetches the chunks in parallel, so that they can arrive in any order. By default `false`. */
   isParallelExecution?: boolean;
 }
 

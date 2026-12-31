@@ -14,7 +14,6 @@ import { ILM_BASE } from "../constants";
 
 const addressEncoder = getAddressEncoder();
 
-/** private */
 function sortTokenMints(tokenX: Address, tokenY: Address) {
   const tokenXBytes = addressEncoder.encode(tokenX);
   const tokenYBytes = addressEncoder.encode(tokenY);
@@ -25,7 +24,6 @@ function sortTokenMints(tokenX: Address, tokenY: Address) {
       : [tokenX, tokenY];
   return [minKey, maxKey];
 }
-/** private */
 
 export function derivePresetParameterWithIndex(
   index: number,
@@ -54,10 +52,7 @@ export function deriveLbPairWithPresetParamWithIndexKey(
   });
 }
 
-/**
- *
- * @deprecated Use derivePresetParameter2
- */
+/** @deprecated Use derivePresetParameter2 */
 export function derivePresetParameter(
   binStep: number,
   programAddress: Address,
@@ -102,11 +97,7 @@ export function deriveLbPair2(
   });
 }
 
-/**
- *
- * @deprecated Use deriveLbPair2
- */
-
+/** @deprecated Use deriveLbPair2 */
 export function deriveLbPair(
   tokenX: Address,
   tokenY: Address,

@@ -3,7 +3,6 @@ import type { DLMM } from "../dlmm";
 import {
   decodeBinArray,
   getGoToABinInstruction,
-  getInitializeBinArrayBitmapExtensionInstruction,
   getSwap2Instruction,
   getSwapExactOut2Instruction,
   getSwapWithPriceImpact2Instruction,
@@ -28,6 +27,7 @@ import {
   getBitmapExtension,
   getEventAccounts,
   getTokenAccounts,
+  initializeBitmapExtensionInstruction,
   prepareUserTokens,
   toWritable,
   withRemainingAccounts,
@@ -321,13 +321,10 @@ export async function syncWithMarketPrice(
     !accountExists(binArrayBitMapExtensionPubkey)
   ) {
     preInstructions.push(
-      getInitializeBinArrayBitmapExtensionInstruction(
-        {
-          binArrayBitmapExtension: binArrayBitMapExtensionPubkey,
-          funder: owner,
-          lbPair: dlmm.pubkey,
-        },
-        { programAddress: dlmm.programAddress },
+      initializeBitmapExtensionInstruction(
+        dlmm,
+        binArrayBitMapExtensionPubkey,
+        owner,
       ),
     );
   }

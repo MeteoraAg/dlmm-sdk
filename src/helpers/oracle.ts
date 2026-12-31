@@ -10,64 +10,37 @@ import { getOracleDecoder, ORACLE_DISCRIMINATOR } from "../generated";
 import { getPriceOfBinByBinId } from "../math/price";
 import { Oracle } from "../types";
 
-/** Size in bytes of the oracle account metadata (discriminator + header fields). */
 const ORACLE_METADATA_SIZE = 8 + 24;
-/** Size in bytes of a single observation entry (cumulativeActiveBinId: 16 + createdAt: 8 + lastUpdatedAt: 8). */
 const OBSERVATION_SIZE = 32;
 
-/** Result of a TWAP (Time-Weighted Average Price) computation over a time range. */
+/** A time-weighted average (TWAP). */
 export interface TwapResult<T> {
-  /** The computed TWAP value (active bin ID or price depending on the query). */
+  /** A bin ID or a price, by the query. */
   value: T;
-  /** Duration in seconds over which the TWAP was computed. */
+  /** Length of the averaged period in seconds. */
   duration: bigint;
 }
 
-/**
- * Interface for querying time-weighted average data from an on-chain DLMM oracle.
- * Provides methods to retrieve TWAP active bin IDs and prices over arbitrary time ranges.
- */
+/** Reads time-weighted averages of the active bin and the price. Each query returns `null` when the oracle does not cover the period. */
 export interface IDynamicOracle {
-  /** The public key of the oracle account. */
   readonly oracleAddress: Address;
-  /** The on-chain oracle metadata (idx, activeSize, length). */
   readonly metadata: Oracle;
-  /** The decoded observation entries. */
   readonly observations: Observation[];
-  /** Returns the maximum observable duration from the earliest sample to the given timestamp. */
+  /** Seconds between the earliest observation and `currentTimestamp`. */
   getMaxDuration(currentTimestamp: bigint): bigint;
-  /**
-   * Computes the TWAP active bin ID between two arbitrary time points.
-   * @param timePoint0 - First time boundary (order does not matter).
-   * @param timePoint1 - Second time boundary (order does not matter).
-   * @returns The TWAP active bin ID and duration, or null if the range is not covered by oracle data.
-   */
+  /** The average active bin between two timestamps, given in any order. */
   getActiveIdByTime(
     timePoint0: bigint,
     timePoint1: bigint,
   ): TwapResult<bigint> | null;
-  /**
-   * Computes the TWAP active bin ID from the earliest available observation to the current timestamp.
-   * @param currentTimestamp - The current on-chain timestamp.
-   * @returns The TWAP active bin ID and duration, or null if no data is available.
-   */
+  /** The average active bin since the earliest observation. */
   getActiveId(currentTimestamp: bigint): TwapResult<bigint> | null;
-  /**
-   * Computes the TWAP price (as a raw Decimal) between two time points.
-   * @param timePoint0 - First time boundary.
-   * @param timePoint1 - Second time boundary.
-   * @returns The TWAP price and duration, or null if the range is not covered.
-   */
+  /** The price of the average active bin, in lamports. */
   getPriceByTime(
     timePoint0: bigint,
     timePoint1: bigint,
   ): TwapResult<Decimal> | null;
-  /**
-   * Computes the TWAP price adjusted for token decimals (human-readable) between two time points.
-   * @param timePoint0 - First time boundary.
-   * @param timePoint1 - Second time boundary.
-   * @returns The UI-friendly TWAP price and duration, or null if the range is not covered.
-   */
+  /** The price of the average active bin, adjusted for the token decimals. */
   getUiPriceByTime(
     timePoint0: bigint,
     timePoint1: bigint,
@@ -100,7 +73,7 @@ export function wrapOracle(
   const oracleState: Oracle = getOracleDecoder().decode(oracleBaseData);
 
   const observationSlice = data.subarray(ORACLE_METADATA_SIZE);
-  let observations: Observation[] = [];
+  const observations: Observation[] = [];
 
   for (let i = 0; i < Number(oracleState.length); i++) {
     let offset = i * OBSERVATION_SIZE;
@@ -194,7 +167,7 @@ export class DynamicOracle implements IDynamicOracle {
     let currentIndex = Number(this.metadata.idx);
 
     while (true) {
-      let previousIndex =
+      const previousIndex =
         currentIndex == 0
           ? Number(this.metadata.activeSize) - 1
           : currentIndex - 1;

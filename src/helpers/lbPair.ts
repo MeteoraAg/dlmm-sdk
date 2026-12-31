@@ -13,12 +13,7 @@ import { decodeLbPair, LB_PAIR_DISCRIMINATOR } from "../generated";
 import { DlmmRpc, LbPair } from "../types";
 import { type Cluster } from "./utils";
 
-/**
- * It fetches the pool account from the AMM program, and returns the mint addresses for the two tokens
- * @param {DlmmRpc} rpc - DlmmRpc - The RPC of the Solana cluster
- * @param {string} poolAddress - The address of the pool account.
- * @returns The tokenAMint and tokenBMint addresses for the pool.
- */
+/** The mints of token X and token Y of a pair. */
 export async function getTokensMintFromPoolAddress(
   rpc: DlmmRpc,
   poolAddress: string,
@@ -36,11 +31,7 @@ export async function getTokensMintFromPoolAddress(
     throw new Error(`Pool account not found at ${poolAddress}`);
 
   const { tokenXMint, tokenYMint } = decodeLbPair(poolAccount).data;
-
-  return {
-    tokenXMint,
-    tokenYMint,
-  };
+  return { tokenXMint, tokenYMint };
 }
 
 export function getTokenProgramId(lbPairState: LbPair) {
@@ -77,24 +68,12 @@ export interface FeeMode {
 export function getFeeMode(lbPairState: LbPair, swapForY: boolean): FeeMode {
   const collectFeeMode: CollectFeeMode = lbPairState.parameters.collectFeeMode;
 
-  let feeOnInput: boolean;
-  let feeOnTokenX: boolean;
-
   switch (collectFeeMode) {
     case CollectFeeMode.InputOnly:
-      feeOnInput = true;
-      feeOnTokenX = swapForY;
-      break;
+      return { feeOnInput: true, feeOnTokenX: swapForY };
     case CollectFeeMode.OnlyY:
-      feeOnInput = !swapForY;
-      feeOnTokenX = false;
-      break;
+      return { feeOnInput: !swapForY, feeOnTokenX: false };
     default:
       throw new Error("Invalid collect fee mode");
   }
-
-  return {
-    feeOnInput,
-    feeOnTokenX,
-  };
 }

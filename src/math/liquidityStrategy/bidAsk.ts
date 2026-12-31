@@ -4,15 +4,10 @@ import {
   getAmountInBinsBidSide,
   toAmountIntoBins,
 } from "../../helpers/rebalancePosition";
-import { getQPriceBaseFactor, getQPriceFromId } from "../price";
+import { getQPriceBaseFactor } from "../price";
 import { pow } from "../u64x64";
+import { sumAmountX, sumAmountY } from "./sum";
 import { BidAskParameters, LiquidityStrategyParameterBuilder } from "./index";
-
-function findMinY0(amountY: bigint, minDeltaId: number, maxDeltaId: number) {
-  const binCount = maxDeltaId - minDeltaId + 1;
-  const totalWeight = (binCount * (binCount + 1)) / 2;
-  return amountY / BigInt(totalWeight);
-}
 
 function findBaseDeltaY(
   amountY: bigint,
@@ -40,10 +35,6 @@ function findBaseDeltaY(
   }
   const m1 = -minDeltaId;
   const m2 = -maxDeltaId;
-  // A = b + (c - d)
-  // b = (-m2 + 1) * (m1-m2+1)
-  // c = m1 * (m1+1)/2
-  // d =  m2 * (m2-1)/2
   const b = (-m2 + 1) * (m1 - m2 + 1);
   const c = (m1 * (m1 + 1)) / 2;
   const d = (m2 * (m2 - 1)) / 2;
@@ -76,9 +67,7 @@ function findY0AndDeltaY(
       y0,
     );
 
-    const totalAmountY = amountInBins.reduce((acc, { amountY }) => {
-      return acc + amountY;
-    }, 0n);
+    const totalAmountY = sumAmountY(amountInBins);
 
     if (totalAmountY > amountY) {
       baseDeltaY = baseDeltaY - 1n;
@@ -89,28 +78,6 @@ function findY0AndDeltaY(
       };
     }
   }
-}
-
-function findMinX0(
-  amountX: bigint,
-  minDeltaId: number,
-  maxDeltaId: number,
-  activeId: number,
-  binStep: number,
-) {
-  const minBinId = activeId + minDeltaId;
-  const maxBinId = activeId + maxDeltaId;
-
-  let totalWeight = 0n;
-
-  for (let binId = minBinId; binId <= maxBinId; binId++) {
-    const binDelta = binId - minBinId + 1;
-    const binPrice = getQPriceFromId(binId, binStep);
-    const weight = BigInt(binDelta) * binPrice;
-    totalWeight = totalWeight + weight;
-  }
-
-  return (amountX << BigInt(SCALE_OFFSET)) / totalWeight;
 }
 
 export function findBaseDeltaX(
@@ -144,9 +111,9 @@ export function findBaseDeltaX(
   const m1 = minDeltaId;
   const m2 = maxDeltaId;
 
-  let b = 0n; // B = m1 * (p(m1)+..+p(m2))
-  let c = 0n; // C = m1 * p(m1) + ... + m2 * p(m2)
-  let s = 0n; // S = p(m1)+..+p(m2)
+  let b = 0n;
+  let c = 0n;
+  let s = 0n;
 
   const base = getQPriceBaseFactor(binStep);
   const maxBinId = activeId + maxDeltaId;
@@ -172,7 +139,7 @@ function findX0AndDeltaX(
   binStep: number,
   activeId: number,
 ) {
-  if (minDeltaId > maxDeltaId || amountX <= 0n || amountX === 0n) {
+  if (minDeltaId > maxDeltaId || amountX <= 0n) {
     return {
       base: 0n,
       delta: 0n,
@@ -207,9 +174,7 @@ function findX0AndDeltaX(
       x0,
     );
 
-    const totalAmountX = amountInBins.reduce((acc, { amountX }) => {
-      return acc + amountX;
-    }, 0n);
+    const totalAmountX = sumAmountX(amountInBins);
 
     if (totalAmountX > amountX) {
       baseDeltaX = baseDeltaX - 1n;
@@ -268,19 +233,19 @@ export class BidAskStrategyParameterBuilder implements LiquidityStrategyParamete
 
     const x0 = BigInt(1 - askStartDeltaId) * deltaX;
 
-    const totalAmountX = toAmountIntoBins(
-      activeId,
-      minDeltaId,
-      maxDeltaId,
-      deltaX,
-      0n,
-      x0,
-      0n,
-      binStep,
-      favorXInActiveBin,
-    ).reduce((acc, bin) => {
-      return acc + bin.amountX;
-    }, 0n);
+    const totalAmountX = sumAmountX(
+      toAmountIntoBins(
+        activeId,
+        minDeltaId,
+        maxDeltaId,
+        deltaX,
+        0n,
+        x0,
+        0n,
+        binStep,
+        favorXInActiveBin,
+      ),
+    );
 
     return {
       base: x0,
@@ -306,19 +271,19 @@ export class BidAskStrategyParameterBuilder implements LiquidityStrategyParamete
       amountXInQuoteValue / BigInt((binCount * (binCount + 1)) / 2);
     const y0 = BigInt(1 + maxDeltaId) * deltaY;
 
-    const amountY = toAmountIntoBins(
-      activeId,
-      minDeltaId,
-      maxDeltaId,
-      0n,
-      deltaY,
-      0n,
-      y0,
-      binStep,
-      favorXInActiveBin,
-    ).reduce((acc, bin) => {
-      return acc + bin.amountY;
-    }, 0n);
+    const amountY = sumAmountY(
+      toAmountIntoBins(
+        activeId,
+        minDeltaId,
+        maxDeltaId,
+        0n,
+        deltaY,
+        0n,
+        y0,
+        binStep,
+        favorXInActiveBin,
+      ),
+    );
 
     return {
       base: y0,

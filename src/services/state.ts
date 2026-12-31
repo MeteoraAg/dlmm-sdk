@@ -1,5 +1,4 @@
 import {
-  address,
   assertAccountExists,
   containsBytes,
   type Address,
@@ -17,6 +16,7 @@ import { chunkedGetMultipleAccountInfos } from "../helpers/accounts";
 import { deriveBinArrayBitmapExtension } from "../helpers/binArray";
 import { getMultipleMintsExtraAccountMetasForTransferHook } from "../helpers/token2022";
 import { chunks } from "../helpers/utils";
+import { SYSVAR_CLOCK_ADDRESS } from "../sysvars";
 import {
   ClockLayout,
   type BinArrayBitmapExtensionAccount,
@@ -25,10 +25,6 @@ import {
   type LbPair,
   type TokenReserve,
 } from "../types";
-
-const SYSVAR_CLOCK_ADDRESS = address(
-  "SysvarC1ock11111111111111111111111111111111",
-);
 
 export type PoolState = Pick<
   DLMM,
