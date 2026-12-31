@@ -1,8 +1,10 @@
 name: Dependency audit
 
-# Runs on every PR, whatever the base branch or the files changed: new advisories are published
-# against dependencies that are already in the lockfile
+# Runs on main and on every PR, whatever the base branch or the files changed: new advisories
+# are published against dependencies that are already in the lockfile
 on:
+  push:
+    branches: [main]
   pull_request:
 
 permissions:
