@@ -24,10 +24,7 @@ pub async fn execute_create_claim_protocol_fee_operator<C: Deref<Target = impl S
     }
     .to_account_metas(None);
 
-    let data = dlmm::client::args::CreateOperatorAccount {
-        permission: 0,
-    }
-    .data();
+    let data = dlmm::client::args::CreateOperatorAccount { permission: 0 }.data();
 
     let instruction = Instruction {
         program_id: dlmm::ID,

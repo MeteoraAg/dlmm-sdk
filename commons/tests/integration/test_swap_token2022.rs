@@ -14,8 +14,8 @@ struct Token2022TestPair {
 fn setup_token_2022_test_pair() -> (ProgramTest, Token2022TestPair) {
     let mut test = ProgramTest::default();
     test.prefer_bpf(true);
-    test.add_program("./tests/artifacts/lb_clmm_prod", dlmm::ID, None);
-    test.add_program("./tests/artifacts/token_2022", spl_token_2022::ID, None);
+    test.add_program("../tests/fixtures/lb_clmm_prod", dlmm::ID, None);
+    test.add_program("../tests/fixtures/token_2022", spl_token_2022::ID, None);
 
     let lb_pair = Pubkey::from_str_const("B5Eia4cE71tKuEDaqPHucJLG2fxySKyKzLMewd2nUvoc");
     let reserve_x = Pubkey::from_str_const("HmAJViUS3iMSzuedDs1z4QxAPitnK8oNC6dwAaNrRTBE");

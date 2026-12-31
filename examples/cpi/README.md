@@ -1,6 +1,6 @@
 # DLMM CPI Example
 
-An [Anchor](https://www.anchor-lang.com) program with one instruction for each DLMM instruction a user can call. Each has the same name and arguments as the instruction it calls, and the user's wallet signs. `declare_program!` generates the CPI code from [`idls/dlmm.json`](../../idls/dlmm.json), and the tests run against the DLMM binary in [`artifacts`](../../artifacts).
+An [Anchor](https://www.anchor-lang.com) program with one instruction for each DLMM instruction a user can call. Each has the same name and arguments as the instruction it calls, and the user's wallet signs. `declare_program!` generates the CPI code from [`src/idl/dlmm.json`](../../src/idl/dlmm.json), and the tests run against the DLMM binary in [`tests/fixtures`](../../tests/fixtures).
 
 | Area | Instruction | What it does |
 | --- | --- | --- |
@@ -52,7 +52,7 @@ cargo test
 
 ## Use It in Your Program
 
-1. Copy the instruction files you need, and `idls/dlmm.json` into an `idls` folder next to your `Cargo.toml`. In this example `declare_program!` finds the file in the root of the repository.
+1. Copy the instruction files you need, and `src/idl/dlmm.json` into an `idls` folder next to your `Cargo.toml`. In this example `idls/dlmm.json` is a link to that file.
 2. Add [`declare_program!(dlmm);`](https://www.anchor-lang.com/docs/features/declare-program) and the dependencies of [`Cargo.toml`](./Cargo.toml), and set your own program ID in `declare_id!`.
 
 Keep these properties when you change the code:

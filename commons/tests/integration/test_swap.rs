@@ -14,7 +14,7 @@ struct SplTestPair {
 fn setup_spl_test_pair() -> (ProgramTest, SplTestPair) {
     let mut test = ProgramTest::default();
     test.prefer_bpf(true);
-    test.add_program("./tests/artifacts/lb_clmm_prod", dlmm::ID, None);
+    test.add_program("../tests/fixtures/lb_clmm_prod", dlmm::ID, None);
 
     let lb_pair = Pubkey::from_str_const("EtAdVRLFH22rjWh3mcUasKFF27WtHhsaCvK27tPFFWig");
     let reserve_x = Pubkey::from_str_const("BmW4cCRpJwwL8maFB1AoAuEQf96t64Eq5gUvXikZardM");

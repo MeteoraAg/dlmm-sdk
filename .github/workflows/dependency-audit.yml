@@ -28,14 +28,10 @@ jobs:
           command: check
           manifest-path: examples/cpi/Cargo.toml
 
-  # advisories of the published dependencies, ignored ones are in ts-client/pnpm-workspace.yaml
+  # advisories of the published dependencies, ignored ones are in pnpm-workspace.yaml
   audit:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
-        with:
-          package_json_file: ts-client/package.json
       - run: pnpm audit --prod
-        working-directory: ts-client
-        shell: bash

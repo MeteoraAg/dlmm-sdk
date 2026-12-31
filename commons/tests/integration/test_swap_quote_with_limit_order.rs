@@ -20,7 +20,7 @@ struct SwapQuoteTestPair {
 fn setup_swap_quote_test_pair() -> (ProgramTest, SwapQuoteTestPair) {
     let mut test = ProgramTest::default();
     test.prefer_bpf(true);
-    test.add_program("./tests/artifacts/lb_clmm_prod", dlmm::ID, None);
+    test.add_program("../tests/fixtures/lb_clmm_prod", dlmm::ID, None);
 
     let lb_pair = Pubkey::from_str_const("9t3EyC9FweyL7PBWvKz3mrXg8B9fwFc9SK3QxM4ENqhd");
     let reserve_x = Pubkey::from_str_const("DDVpGjEz7Ay6QSyCJX5FpJhnYYYFUJ5kNdwy3ZrQP9u6");

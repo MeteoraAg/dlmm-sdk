@@ -49,7 +49,7 @@ pub const WIDTH: i32 = 69;
 /// The base key of customizable permissionless pools, which the IDL does not list.
 pub const CUSTOMIZABLE_POOL_BASE: Pubkey = pubkey!("MFGQxwAmB91SwuYX36okv2Qmdc9aMuHTwWGUrp4AtB1");
 
-/// The program of `artifacts/transfer_hook_counter.so`, which counts the transfers of a mint.
+/// The program of `tests/fixtures/transfer_hook_counter.so`, which counts the transfers of a mint.
 const HOOK_PROGRAM: Pubkey = pubkey!("abcSyangMHdGzUGKhBhKoQzSFdJKUdkPGf5cbXVHpEw");
 
 /// A limit order pool with a price of 1, a bin step of 1% and a base fee of 1%, with liquidity from
@@ -120,7 +120,7 @@ impl Market {
             (dlmm::ID, "lb_clmm"),
             (HOOK_PROGRAM, "transfer_hook_counter"),
         ] {
-            svm.add_program_from_file(program, format!("{example}/../../artifacts/{name}.so"))
+            svm.add_program_from_file(program, format!("{example}/../../tests/fixtures/{name}.so"))
                 .unwrap();
         }
 

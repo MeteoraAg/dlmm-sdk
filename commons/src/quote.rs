@@ -722,7 +722,7 @@ mod tests {
     };
     use litesvm::LiteSVM;
 
-    pub const DLMM_PROGRAM_FILE_PATH: &str = "../artifacts/lb_clmm.so";
+    pub const DLMM_PROGRAM_FILE_PATH: &str = "../tests/fixtures/lb_clmm.so";
 
     /// Get on chain clock
     async fn get_clock(rpc_client: RpcClient) -> Result<Clock> {
@@ -970,7 +970,7 @@ mod tests {
     #[test]
     fn test_swap_quote_infinite_loop() {
         let test_pair = Pubkey::from_str_const("FJbEo74c2W4QLBBVUfUvi8VBWXtMdJVPuFpq2f6UV1iB");
-        let associated_accounts_folder_path = format!("../artifacts/{}", test_pair);
+        let associated_accounts_folder_path = format!("tests/fixtures/{test_pair}");
 
         let mut svm = LiteSVM::new().with_sysvars();
         let program_bytes = std::fs::read(DLMM_PROGRAM_FILE_PATH).unwrap();

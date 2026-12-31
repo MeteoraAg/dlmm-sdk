@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The TypeScript package is at the root of the repository, in `src` and `tests`. `ts-client` is gone. The published package is the same.
+- The IDL is in `src/idl/dlmm.json`, with a copy for the Rust crate in `commons/idls`. `idls` is gone.
+- The program binaries and accounts the tests load are in `tests/fixtures`. `artifacts` and `keys` are gone.
+
 ### Deprecated
 
 ### Removed
