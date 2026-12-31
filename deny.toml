@@ -75,7 +75,6 @@ ignore = [
     #{ crate = "a-crate-that-is-yanked@0.1.1", reason = "you can specify why you are ignoring the yanked crate" },
     { id = "RUSTSEC-2025-0141", reason = "bincode is unmaintained, no fix. Pulled in by anchor-lang. cli also uses it directly, to decode the Clock sysvar" },
     { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek AVX-512 backend scalar multiplication, only fixed in 5.1. 4.1 is pulled in by solana-keypair 3.1 > ed25519-dalek 2, solana-curve25519 and solana-zk-sdk. The AVX-512 backend needs nightly in 4.1, and the workspace builds with stable 1.97.1 (rust-toolchain.toml)" },
-    { id = "RUSTSEC-2026-0220", reason = "ruint shift overflow flags, only fixed in 1.20. commons only uses the wrapping << and >> on U512 and U1024, by less than 1024 bits. Their results were always correct: the bug is in the flag of the checked, overflowing and saturating shifts, and in wrapping shifts by 2^32 or more on 64 to 256 bit types" },
 ]
 # If this is true, then cargo deny will use the git executable to fetch advisory database.
 # If this is false, then it uses a built-in git library.
