@@ -1,7 +1,8 @@
 import { createRequire } from "node:module";
-import * as esm from "../dist/index.mjs";
 
-const cjs = createRequire(import.meta.url)("../dist/index.js");
+const dist = new URL("../dist/", import.meta.url);
+const esm = await import(new URL("index.mjs", dist).href);
+const cjs = createRequire(dist)("./index.js");
 
 test("the ES module exports the DLMM class as its default", () => {
   expect(esm.default.name).toBe("DLMM");
