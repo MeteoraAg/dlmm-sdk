@@ -5,7 +5,6 @@ import {
   type Account,
 } from "@solana/kit";
 import { decodeMint, type Mint } from "@solana-program/token-2022";
-import babar from "babar";
 import {
   calculateBidAskDistribution,
   calculateNormalDistribution,
@@ -43,30 +42,19 @@ expect.extend({
   },
 });
 
-// Print out distribution in console for debugging
-function debugDistributionChart(distributions: Distribution[]) {
-  const bars = [];
-  for (const dist of distributions) {
-    bars.push([dist.binId, dist.xAmountBpsOfTotal + dist.yAmountBpsOfTotal]);
-  }
-  console.log(babar(bars));
-}
-
 const keypair = LOCAL_ADMIN_KEYPAIR;
 
 describe("calculate_distribution", () => {
-  let mintAccount: Account<Mint> = null;
-  let mintWithTransferFeeAccount: Account<Mint> = null;
+  let mintAccount: Account<Mint>;
+  let mintWithTransferFeeAccount: Account<Mint>;
   let clock: Clock;
 
   beforeAll(async () => {
     const svm = initializeSVM();
     const rpc = createSvmRpc(svm);
     const decimal = 6;
-    // 1. Create mint
     const mint = await createMint(svm, keypair, decimal);
 
-    // 2. Create mint with transfer fee
     const feeBasisPoint = 5000;
     const maxFee = BigInt(100_000 * 10 ** decimal);
     const mintWithTransferFee = await createToken2022Mint(
@@ -331,13 +319,12 @@ describe("calculate_distribution", () => {
   });
 
   describe("curve distribution", () => {
-    // Assert correct distribution when liquidity is surrounding the active bin
     function assertDistributionAroundActiveBin(
       activeBin: number,
       distributions: Distribution[],
     ) {
-      let beforeXBps: number = undefined;
-      let beforeYBps: number = undefined;
+      let beforeXBps: number | undefined = undefined;
+      let beforeYBps: number | undefined = undefined;
 
       for (const dist of distributions) {
         const { binId, xAmountBpsOfTotal, yAmountBpsOfTotal } = dist;
@@ -345,7 +332,6 @@ describe("calculate_distribution", () => {
           expect(xAmountBpsOfTotal === 0).toBeTruthy();
           expect(yAmountBpsOfTotal === 0).toBeFalsy();
           if (beforeYBps != undefined) {
-            // The bps should be increasing
             expect(beforeYBps < yAmountBpsOfTotal).toBeTruthy();
           }
           beforeYBps = yAmountBpsOfTotal;
@@ -356,7 +342,6 @@ describe("calculate_distribution", () => {
           expect(xAmountBpsOfTotal === 0).toBeFalsy();
           expect(yAmountBpsOfTotal === 0).toBeTruthy();
           if (beforeXBps != undefined) {
-            // The bps should be decreasing
             expect(beforeXBps > xAmountBpsOfTotal).toBeTruthy();
           }
           beforeXBps = xAmountBpsOfTotal;
@@ -387,7 +372,6 @@ describe("calculate_distribution", () => {
       expect(xTokenTotalBps).toBe(10_000);
       expect(yTokenTotalBps).toBe(10_000);
 
-      debugDistributionChart(distributions);
       assertDistributionAroundActiveBin(activeBin, distributions);
     });
 
@@ -414,7 +398,6 @@ describe("calculate_distribution", () => {
       expect(xTokenTotalBps).toBe(10_000);
       expect(yTokenTotalBps).toBe(10_000);
 
-      debugDistributionChart(distributions);
       assertDistributionAroundActiveBin(activeBin, distributions);
     });
 
@@ -439,7 +422,6 @@ describe("calculate_distribution", () => {
       expect(xTokenTotalBps).toBe(10_000);
       expect(yTokenTotalBps).toBe(10_000);
 
-      debugDistributionChart(distributions);
       assertDistributionAroundActiveBin(activeBin, distributions);
     });
 
@@ -462,7 +444,6 @@ describe("calculate_distribution", () => {
       expect(xTokenTotalBps).toBe(10_000);
       expect(yTokenTotalBps).toBe(0);
 
-      debugDistributionChart(distributions);
       assertDistributionAroundActiveBin(activeBin, distributions);
     });
 
@@ -485,19 +466,17 @@ describe("calculate_distribution", () => {
       expect(xTokenTotalBps).toBe(0);
       expect(yTokenTotalBps).toBe(10_000);
 
-      debugDistributionChart(distributions);
       assertDistributionAroundActiveBin(activeBin, distributions);
     });
   });
 
   describe("bid ask distribution", () => {
-    // Assert correct distribution when liquidity is surrounding the active bin
     function assertDistributionAroundActiveBin(
       activeBin: number,
       distributions: Distribution[],
     ) {
-      let beforeXBps: number = undefined;
-      let beforeYBps: number = undefined;
+      let beforeXBps: number | undefined = undefined;
+      let beforeYBps: number | undefined = undefined;
 
       for (const dist of distributions) {
         const { binId, xAmountBpsOfTotal, yAmountBpsOfTotal } = dist;
@@ -505,7 +484,6 @@ describe("calculate_distribution", () => {
           expect(xAmountBpsOfTotal === 0).toBeTruthy();
           expect(yAmountBpsOfTotal === 0).toBeFalsy();
           if (beforeYBps != undefined) {
-            // The bps should be decreasing
             expect(beforeYBps > yAmountBpsOfTotal).toBeTruthy();
           }
           beforeYBps = yAmountBpsOfTotal;
@@ -516,7 +494,6 @@ describe("calculate_distribution", () => {
           expect(xAmountBpsOfTotal === 0).toBeFalsy();
           expect(yAmountBpsOfTotal === 0).toBeTruthy();
           if (beforeXBps != undefined) {
-            // The bps should be increasing
             expect(beforeXBps < xAmountBpsOfTotal).toBeTruthy();
           }
           beforeXBps = xAmountBpsOfTotal;
@@ -547,7 +524,6 @@ describe("calculate_distribution", () => {
       expect(xTokenTotalBps).toBe(10_000);
       expect(yTokenTotalBps).toBe(10_000);
 
-      debugDistributionChart(distributions);
       assertDistributionAroundActiveBin(activeBin, distributions);
     });
 
@@ -574,7 +550,6 @@ describe("calculate_distribution", () => {
       expect(xTokenTotalBps).toBe(10_000);
       expect(yTokenTotalBps).toBe(10_000);
 
-      debugDistributionChart(distributions);
       assertDistributionAroundActiveBin(activeBin, distributions);
     });
 
@@ -601,7 +576,6 @@ describe("calculate_distribution", () => {
       expect(xTokenTotalBps).toBe(10_000);
       expect(yTokenTotalBps).toBe(10_000);
 
-      debugDistributionChart(distributions);
       assertDistributionAroundActiveBin(activeBin, distributions);
     });
 
@@ -624,7 +598,6 @@ describe("calculate_distribution", () => {
       expect(xTokenTotalBps).toBe(10_000);
       expect(yTokenTotalBps).toBe(0);
 
-      debugDistributionChart(distributions);
       assertDistributionAroundActiveBin(activeBin, distributions);
     });
 
@@ -647,7 +620,6 @@ describe("calculate_distribution", () => {
       expect(xTokenTotalBps).toBe(0);
       expect(yTokenTotalBps).toBe(10_000);
 
-      debugDistributionChart(distributions);
       assertDistributionAroundActiveBin(activeBin, distributions);
     });
 
@@ -659,18 +631,7 @@ describe("calculate_distribution", () => {
 
       const distributions = calculateSpotDistribution(activeBin, binIds);
 
-      let weightDistribution = toWeightDistribution(
-        1000000000n,
-        57000000n,
-        distributions,
-        8,
-      );
-      console.log(weightDistribution);
-      const bars = [];
-      for (const dist of weightDistribution) {
-        bars.push([dist.binId, dist.weight]);
-      }
-      console.log(babar(bars));
+      toWeightDistribution(1000000000n, 57000000n, distributions, 8);
     });
 
     test("to amount both side by strategy", () => {
@@ -680,7 +641,7 @@ describe("calculate_distribution", () => {
       let binStep = 10;
       let amount = 10000n;
 
-      // 1. Without transfer fee
+      // Without transfer fee
       let amountInBins = toAmountsBothSideByStrategy(
         activeId,
         binStep,
@@ -711,7 +672,7 @@ describe("calculate_distribution", () => {
       diff = amount - totalAmountY;
       expect(diff < 30n).toBeTruthy();
 
-      // 2. With transfer fee
+      // With transfer fee
       amountInBins = toAmountsBothSideByStrategy(
         activeId,
         binStep,

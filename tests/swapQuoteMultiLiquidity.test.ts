@@ -32,7 +32,6 @@ import {
   getInitializeLbPair2Instruction,
   getInitializePresetParameterInstruction,
 } from "../src/generated";
-import { createWhitelistOperator, OperatorPermission } from "./helper";
 import {
   advanceTimeBy,
   createAndFundWallet,
@@ -45,6 +44,8 @@ import {
   LOCAL_ADMIN_KEYPAIR,
   mintTo,
   sendTransaction,
+  createWhitelistOperator,
+  OperatorPermission,
 } from "./helpers";
 
 const adminKeypair = LOCAL_ADMIN_KEYPAIR;
@@ -96,7 +97,6 @@ describe("Swap quote multi liquidity", () => {
   let pairKey: Address;
   let activeBinId: number;
 
-  // One-time global setup: airdrops, mints, operator account.
   beforeAll(async () => {
     svm = initializeSVM();
     rpc = createSvmRpc(svm);
@@ -154,7 +154,6 @@ describe("Swap quote multi liquidity", () => {
     const secondLimitOrderKeypair = await generateKeyPairSigner();
     const positionKeypair = await generateKeyPairSigner();
 
-    // Create a new pair
     const { presetParameter2 } = await DLMM.getAllPresetParameters(rpc, opt);
     const idx = presetParameter2.length + randomInt(10_000);
 
@@ -234,7 +233,6 @@ describe("Swap quote multi liquidity", () => {
     pair = await DLMM.create(rpc, pairKey, opt);
     activeBinId = pair.lbPair.activeId;
 
-    // Place limit order single bin
     const firstLimitOrderAmount = 10n * BigInt(10 ** tokenYDecimal);
 
     const placeFirstLimitOrderTx = await pair.placeLimitOrder({
@@ -255,7 +253,6 @@ describe("Swap quote multi liquidity", () => {
       adminKeypair,
     );
 
-    // Partial fill single bin
     await pair.refetchStates();
 
     const partialFillAmount = 2n * BigInt(10 ** tokenXDecimal);
@@ -281,7 +278,6 @@ describe("Swap quote multi liquidity", () => {
 
     await sendTransaction(svm, partialFillTx.instructions, adminKeypair);
 
-    // Deposit single side token to the single bin
     await pair.refetchStates();
 
     const singleSideDepositAmount = 5n * BigInt(10 ** tokenYDecimal);
@@ -302,7 +298,6 @@ describe("Swap quote multi liquidity", () => {
 
     await sendTransaction(svm, initPositionTx.instructions, adminKeypair);
 
-    // Place limit order single bin
     await pair.refetchStates();
 
     const secondLimitOrderAmount = 7n * BigInt(10 ** tokenYDecimal);
@@ -408,8 +403,6 @@ describe("Swap quote multi liquidity", () => {
       activeBin.amountY +
       activeBin.processedOrderRemainingAmount +
       activeBin.openOrderAmount;
-
-    console.log("Out amount: ", outAmount.toString());
 
     const quoteResult = await pair.swapQuoteExactOut(
       outAmount,

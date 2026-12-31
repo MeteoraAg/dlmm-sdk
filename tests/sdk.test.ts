@@ -37,7 +37,7 @@ import {
 } from "../src/helpers";
 import { computeBaseFactorFromFeeBps } from "../src/math";
 import { wrapPosition } from "../src/helpers";
-import IDL from "../src/idl/dlmm.json";
+import { BIN_ARRAY_BITMAP_SIZE } from "../src/constants";
 import { DLMM } from "../src/dlmm";
 import {
   ActivationType,
@@ -51,7 +51,6 @@ import {
   getInitializePermissionLbPairInstruction,
   getInitializePositionByOperatorInstruction,
 } from "../src/generated";
-import { createWhitelistOperator, OperatorPermission } from "./helper";
 import {
   advanceSlotsBy,
   createMint,
@@ -64,6 +63,8 @@ import {
   mintTo,
   sendTransaction,
   transfer,
+  createWhitelistOperator,
+  OperatorPermission,
 } from "./helpers";
 
 const adminKeypair = LOCAL_ADMIN_KEYPAIR;
@@ -72,14 +73,6 @@ const operatorKeypair = await generateKeyPairSigner();
 
 const btcDecimal = 8;
 const usdcDecimal = 6;
-
-const CONSTANTS = Object.entries(IDL.constants);
-const BIN_ARRAY_BITMAP_SIZE = BigInt(
-  CONSTANTS.find(([k, v]) => v.name == "BIN_ARRAY_BITMAP_SIZE")[1].value,
-);
-export const MAX_BIN_PER_ARRAY = BigInt(
-  CONSTANTS.find(([k, v]) => v.name == "MAX_BIN_PER_ARRAY")[1].value,
-);
 
 const ACTIVE_ID_OUT_OF_RANGE = Number(BIN_ARRAY_BITMAP_SIZE + 1n);
 const DEFAULT_ACTIVE_ID = 5660;
@@ -233,81 +226,75 @@ describe("SDK test", () => {
       );
 
       const feeBps = 50;
-      const protocolFeeBps = 50;
 
-      try {
-        const operatorPda = await createWhitelistOperator(
-          svm,
-          adminKeypair,
-          operatorKeypair.address,
-          [OperatorPermission.InitializePermissionedPool],
-          programId,
-        );
+      const operatorPda = await createWhitelistOperator(
+        svm,
+        adminKeypair,
+        operatorKeypair.address,
+        [OperatorPermission.InitializePermissionedPool],
+        programId,
+      );
 
-        [pairKey] = await derivePermissionLbPair(
-          baseKeypair.address,
-          BTC,
-          USDC,
-          DEFAULT_BIN_STEP,
-          programId,
-        );
+      [pairKey] = await derivePermissionLbPair(
+        baseKeypair.address,
+        BTC,
+        USDC,
+        DEFAULT_BIN_STEP,
+        programId,
+      );
 
-        const [reserveX] = await deriveReserve(BTC, pairKey, programId);
-        const [reserveY] = await deriveReserve(USDC, pairKey, programId);
+      const [reserveX] = await deriveReserve(BTC, pairKey, programId);
+      const [reserveY] = await deriveReserve(USDC, pairKey, programId);
 
-        const [oracle] = await deriveOracle(pairKey, programId);
-        const [eventAuthority] = await deriveEventAuthority(programId);
+      const [oracle] = await deriveOracle(pairKey, programId);
+      const [eventAuthority] = await deriveEventAuthority(programId);
 
-        const [baseFactor, basePowerFactor] = computeBaseFactorFromFeeBps(
-          DEFAULT_BIN_STEP,
-          feeBps,
-        );
+      const [baseFactor, basePowerFactor] = computeBaseFactorFromFeeBps(
+        DEFAULT_BIN_STEP,
+        feeBps,
+      );
 
-        const initPermissionPairIx = getInitializePermissionLbPairInstruction(
-          {
-            base: baseKeypair,
-            lbPair: pairKey,
-            binArrayBitmapExtension: null,
-            tokenMintX: BTC,
-            tokenMintY: USDC,
-            reserveX,
-            reserveY,
-            oracle,
-            signer: operatorKeypair,
-            tokenBadgeX: null,
-            tokenBadgeY: null,
-            tokenProgramX: TOKEN_PROGRAM_ADDRESS,
-            tokenProgramY: TOKEN_PROGRAM_ADDRESS,
-            eventAuthority,
-            program: programId,
-            operator: operatorPda,
-            payer: operatorKeypair,
-            ixData: {
-              activeId: DEFAULT_ACTIVE_ID,
-              binStep: DEFAULT_BIN_STEP,
-              baseFactor,
-              baseFeePowerFactor: basePowerFactor,
-              activationType: ActivationType.Slot,
-              padding0: 0,
-              concreteFunctionType: ConcreteFunctionType.LimitOrder,
-              collectFeeMode: 0,
-            },
+      const initPermissionPairIx = getInitializePermissionLbPairInstruction(
+        {
+          base: baseKeypair,
+          lbPair: pairKey,
+          binArrayBitmapExtension: undefined,
+          tokenMintX: BTC,
+          tokenMintY: USDC,
+          reserveX,
+          reserveY,
+          oracle,
+          signer: operatorKeypair,
+          tokenBadgeX: undefined,
+          tokenBadgeY: undefined,
+          tokenProgramX: TOKEN_PROGRAM_ADDRESS,
+          tokenProgramY: TOKEN_PROGRAM_ADDRESS,
+          eventAuthority,
+          program: programId,
+          operator: operatorPda,
+          payer: operatorKeypair,
+          ixData: {
+            activeId: DEFAULT_ACTIVE_ID,
+            binStep: DEFAULT_BIN_STEP,
+            baseFactor,
+            baseFeePowerFactor: basePowerFactor,
+            activationType: ActivationType.Slot,
+            padding0: 0,
+            concreteFunctionType: ConcreteFunctionType.LimitOrder,
+            collectFeeMode: 0,
           },
-          { programAddress: programId },
-        );
+        },
+        { programAddress: programId },
+      );
 
-        await sendTransaction(svm, [initPermissionPairIx], operatorKeypair);
+      await sendTransaction(svm, [initPermissionPairIx], operatorKeypair);
 
-        pair = await DLMM.create(rpc, pairKey, {
-          cluster: "localhost",
-        });
+      pair = await DLMM.create(rpc, pairKey, {
+        cluster: "localhost",
+      });
 
-        const pairState = pair.lbPair;
-        expect(pairState.pairType).toBe(PairType.Permissioned);
-      } catch (error) {
-        console.log(error);
-        throw error;
-      }
+      const pairState = pair.lbPair;
+      expect(pairState.pairType).toBe(PairType.Permissioned);
     });
 
     it("initialize position and add liquidity both side", async () => {
@@ -351,8 +338,6 @@ describe("SDK test", () => {
         btcDecimal,
       );
 
-      console.log("Initialize position by operator");
-
       const [eventAuthority] = await deriveEventAuthority(programId);
 
       const initializePositionByOperatorIx =
@@ -380,17 +365,12 @@ describe("SDK test", () => {
         svm,
         [initializePositionByOperatorIx],
         adminKeypair,
-      ).catch((e) => {
-        console.error(e);
-        throw e;
-      });
+      );
 
       await pair.refetchStates();
 
       const position = (await fetchPositionV2(rpc, customFeeOwnerPosition))
         .data;
-
-      console.log("Add liquidity by strategy");
 
       let addLiquidityTx = await pair.addLiquidityByStrategy({
         positionPubKey: customFeeOwnerPosition,
@@ -472,23 +452,18 @@ describe("SDK test", () => {
     it("update activation point", async () => {
       const currentSlot = svm.getClock().slot;
       const activationPoint = currentSlot + 10n;
-      try {
-        const rawTx = await pair.setActivationPoint(
-          currentSlot + 10n,
-          operatorKeypair,
-        );
-        const txHash = await sendTransaction(
-          svm,
-          rawTx.instructions,
-          operatorKeypair,
-        );
 
-        console.log("Update activation point", txHash);
-        expect(txHash).not.toBeNull();
-      } catch (error) {
-        console.log(error);
-        throw error;
-      }
+      const rawTx = await pair.setActivationPoint(
+        currentSlot + 10n,
+        operatorKeypair,
+      );
+      const txHash = await sendTransaction(
+        svm,
+        rawTx.instructions,
+        operatorKeypair,
+      );
+
+      expect(txHash).not.toBeNull();
 
       await pair.refetchStates();
 
@@ -614,12 +589,11 @@ describe("SDK test", () => {
       });
 
       for (const tx of removeLiquidityTx) {
-        const txHash = await sendTransaction(
+        await sendTransaction(
           svm,
           tx.instructions,
           customFeeOwnerPositionOwner,
         );
-        console.log(txHash);
       }
 
       const [
@@ -652,7 +626,7 @@ describe("SDK test", () => {
         .then((positions) => {
           return positions.userPositions.find(
             (p) => p.publicKey === normalPosition.address,
-          );
+          )!;
         });
 
       const fullAmountX = new Decimal(
@@ -694,12 +668,7 @@ describe("SDK test", () => {
       });
 
       for (const tx of removeLiquidityTx) {
-        const txHash = await sendTransaction(
-          svm,
-          tx.instructions,
-          adminKeypair,
-        );
-        console.log(txHash);
+        await sendTransaction(svm, tx.instructions, adminKeypair);
       }
 
       const [afterOwnerTokenX, afterOwnerTokenY] = [
@@ -716,29 +685,19 @@ describe("SDK test", () => {
   });
 
   it("create LB pair", async () => {
-    try {
-      const rawTx = await DLMM.createLbPair(
-        rpc,
-        adminKeypair,
-        BTC,
-        USDC,
-        DEFAULT_BIN_STEP,
-        DEFAULT_BASE_FACTOR,
-        presetParamPda,
-        DEFAULT_ACTIVE_ID,
-        { cluster: "localhost" },
-      );
-      const txHash = await sendTransaction(
-        svm,
-        rawTx.instructions,
-        adminKeypair,
-      );
-      expect(txHash).not.toBeNull();
-      console.log("Create LB pair", txHash);
-    } catch (error) {
-      console.log(error);
-      throw error;
-    }
+    const rawTx = await DLMM.createLbPair(
+      rpc,
+      adminKeypair,
+      BTC,
+      USDC,
+      DEFAULT_BIN_STEP,
+      DEFAULT_BASE_FACTOR,
+      presetParamPda,
+      DEFAULT_ACTIVE_ID,
+      { cluster: "localhost" },
+    );
+    const txHash = await sendTransaction(svm, rawTx.instructions, adminKeypair);
+    expect(txHash).not.toBeNull();
   });
 
   it("fetch all preset parameter", async () => {
@@ -750,28 +709,19 @@ describe("SDK test", () => {
   });
 
   it("create LB pair with bitmap extension", async () => {
-    try {
-      const rawTx = await DLMM.createLbPair(
-        rpc,
-        adminKeypair,
-        NATIVE_MINT,
-        USDC,
-        DEFAULT_BIN_STEP,
-        DEFAULT_BASE_FACTOR_2,
-        presetParamPda2,
-        ACTIVE_ID_OUT_OF_RANGE,
-        { cluster: "localhost" },
-      );
-      const txHash = await sendTransaction(
-        svm,
-        rawTx.instructions,
-        adminKeypair,
-      );
-      expect(txHash).not.toBeNull();
-      console.log("Create LB pair with bitmap extension", txHash);
-    } catch (error) {
-      console.log("🚀 ~ it ~ error:", error);
-    }
+    const rawTx = await DLMM.createLbPair(
+      rpc,
+      adminKeypair,
+      NATIVE_MINT,
+      USDC,
+      DEFAULT_BIN_STEP,
+      DEFAULT_BASE_FACTOR_2,
+      presetParamPda2,
+      ACTIVE_ID_OUT_OF_RANGE,
+      { cluster: "localhost" },
+    );
+    const txHash = await sendTransaction(svm, rawTx.instructions, adminKeypair);
+    expect(txHash).not.toBeNull();
   });
 
   it("create LBCLMM instance", async () => {
@@ -850,7 +800,6 @@ describe("SDK test", () => {
 
     const txHash = await sendTransaction(svm, rawTx.instructions, adminKeypair);
     expect(txHash).not.toBeNull();
-    console.log("Create bin arrays, position, and add liquidity", txHash);
 
     const positionState = (await fetchPositionV2(rpc, positionKeypair.address))
       .data;
@@ -862,10 +811,10 @@ describe("SDK test", () => {
         cluster: "localhost",
       },
     );
-    const positions = lbPairPositionsMap.get(lbPairPubkey);
+    const positions = lbPairPositionsMap.get(lbPairPubkey)!;
     const position = positions.lbPairPositionsData.find(
       ({ publicKey }) => publicKey === positionKeypair.address,
-    );
+    )!;
     const { positionData } = position;
 
     expect(+positionData.totalXAmount).toBeLessThan(Number(btcInAmount));
@@ -915,7 +864,7 @@ describe("SDK test", () => {
     );
 
     // Pool containing BTC should be included
-    const positions = positionsByToken.get(lbPairPubkey);
+    const positions = positionsByToken.get(lbPairPubkey)!;
     expect(positions).not.toBeUndefined();
     expect(
       positions.lbPairPositionsData.find(
@@ -923,7 +872,6 @@ describe("SDK test", () => {
       ),
     ).not.toBeUndefined();
 
-    // Every returned pool must contain the requested token mint
     for (const [, positionInfo] of positionsByToken) {
       const containsToken =
         positionInfo.lbPair.tokenXMint === BTC ||
@@ -944,7 +892,6 @@ describe("SDK test", () => {
   });
 
   it("get user limit orders by token address", async () => {
-    // Every returned pool must contain the requested token mint
     const limitOrdersByToken = await DLMM.getLimitOrdersByUserAndTokenAddress(
       rpc,
       adminKeypair.address,
@@ -979,11 +926,6 @@ describe("SDK test", () => {
     const NUM_ADDITIONAL_POSITIONS = 4; // Create 4 more positions (total 5 with existing one)
 
     beforeAll(async () => {
-      // Create additional positions to test chunking
-      console.log(
-        `Creating ${NUM_ADDITIONAL_POSITIONS} additional positions for chunking test...`,
-      );
-
       for (let i = 0; i < NUM_ADDITIONAL_POSITIONS; i++) {
         const newPositionKeypair = await generateKeyPairSigner();
 
@@ -994,37 +936,24 @@ describe("SDK test", () => {
         const btcAmount = 100n * 10n ** BigInt(btcDecimal);
         const usdcAmount = 2400n * 10n ** BigInt(usdcDecimal);
 
-        try {
-          const rawTx =
-            await lbClmm.initializePositionAndAddLiquidityByStrategy({
-              user: adminKeypair,
-              positionPubKey: newPositionKeypair,
-              totalXAmount: btcAmount,
-              totalYAmount: usdcAmount,
-              strategy: {
-                minBinId,
-                maxBinId,
-                strategyType: StrategyType.Spot,
-              },
-            });
+        const rawTx = await lbClmm.initializePositionAndAddLiquidityByStrategy({
+          user: adminKeypair,
+          positionPubKey: newPositionKeypair,
+          totalXAmount: btcAmount,
+          totalYAmount: usdcAmount,
+          strategy: {
+            minBinId,
+            maxBinId,
+            strategyType: StrategyType.Spot,
+          },
+        });
 
-          await sendTransaction(svm, rawTx.instructions, adminKeypair);
+        await sendTransaction(svm, rawTx.instructions, adminKeypair);
 
-          additionalPositions.push(newPositionKeypair.address);
-          console.log(
-            `Created additional position ${i + 1}/${NUM_ADDITIONAL_POSITIONS}`,
-          );
-        } catch (error) {
-          console.log(error);
-          throw error;
-        }
+        additionalPositions.push(newPositionKeypair.address);
 
         await lbClmm.refetchStates();
       }
-
-      console.log(
-        `Successfully created ${additionalPositions.length} additional positions`,
-      );
     });
 
     it("should fetch positions with callback and verify chunking", async () => {
@@ -1041,10 +970,6 @@ describe("SDK test", () => {
             accountsCount: accounts.length,
             progress: { ...progress },
           });
-          console.log(
-            `Chunk ${progress.chunksLoaded}/${progress.totalChunks}: ` +
-              `${accounts.length} accounts, ${progress.accountsLoaded}/${progress.totalAccounts} total`,
-          );
         },
         isParallelExecution: false,
       };
@@ -1054,15 +979,12 @@ describe("SDK test", () => {
         opt,
       );
 
-      // Should have positions (original + additional)
       const totalPositions = 1 + additionalPositions.length;
       expect(result.userPositions.length).toBe(totalPositions);
 
-      // Should have multiple chunks
       const expectedChunks = Math.ceil(totalPositions / chunkSize);
       expect(callbackData.length).toBe(expectedChunks);
 
-      // Verify progress info
       for (let i = 0; i < callbackData.length; i++) {
         const { progress, accountsCount } = callbackData[i];
         expect(accountsCount).toBeLessThanOrEqual(chunkSize);
@@ -1071,15 +993,8 @@ describe("SDK test", () => {
         expect(progress.totalAccounts).toBe(totalPositions);
       }
 
-      // Final callback should show all accounts loaded
       const lastCallback = callbackData[callbackData.length - 1];
       expect(lastCallback.progress.accountsLoaded).toBe(totalPositions);
-
-      console.log("\n=== Chunking Proof ===");
-      console.log(`Total positions: ${totalPositions}`);
-      console.log(`Chunk size: ${chunkSize}`);
-      console.log(`Number of chunks: ${callbackData.length}`);
-      console.log("=====================\n");
     });
 
     it("should accumulate progress correctly in sequential mode", async () => {
@@ -1102,7 +1017,6 @@ describe("SDK test", () => {
       const totalPositions = result.userPositions.length;
       expect(progressHistory.length).toBe(totalPositions);
 
-      // Verify cumulative progress
       for (let i = 0; i < progressHistory.length; i++) {
         const progress = progressHistory[i];
         expect(progress.chunksLoaded).toBe(i + 1);
@@ -1145,7 +1059,7 @@ describe("SDK test", () => {
 
       const opt: GetPositionsOpt = {
         chunkSize,
-        onChunkFetched: (accounts, progress) => {
+        onChunkFetched: (_accounts, progress) => {
           callbackCount++;
           expect(progress.totalChunks).toBe(1);
         },
@@ -1202,11 +1116,9 @@ describe("SDK test", () => {
 
       expect(callbackPubkeys.length).toBe(result.userPositions.length);
 
-      // Verify no duplicates
       const uniquePubkeys = new Set(callbackPubkeys);
       expect(uniquePubkeys.size).toBe(callbackPubkeys.length);
 
-      // Verify result matches callback data
       const resultPubkeys = result.userPositions.map((p) => p.publicKey);
       expect(resultPubkeys.sort()).toEqual(callbackPubkeys.sort());
     });
@@ -1246,7 +1158,7 @@ describe("SDK test", () => {
           lbClmm.lbPair.activeId,
         );
 
-        const activeBin = bins.bins.pop();
+        const activeBin = bins.bins.pop()!;
 
         const btcAmountToSwapHalfUsdcOfActiveBin = BigInt(
           Math.trunc(
@@ -1291,7 +1203,6 @@ describe("SDK test", () => {
           adminKeypair,
         );
         expect(txHash).not.toBeNull();
-        console.log("Swap X -> Y", txHash);
 
         const [afterBtc, afterUsdc] = [
           getBalance(svm, userBTC),
@@ -1314,7 +1225,7 @@ describe("SDK test", () => {
           lbClmm.lbPair.activeId,
         );
 
-        const activeBin = bins.bins.pop();
+        const activeBin = bins.bins.pop()!;
 
         const usdcAmountToSwapHalfBtcOfActiveBin = BigInt(
           Math.trunc(
@@ -1330,7 +1241,6 @@ describe("SDK test", () => {
         expect(fee.toString()).not.toEqual("0");
         // Swap within active bin has no price impact
         expect(priceImpact.isZero()).toBeTruthy();
-        // TODO: Now we disable protocol we. Re-enable it back later.
         expect(Number(protocolFee)).toBeGreaterThan(0);
         expect(binArraysPubkey.length).toBeGreaterThan(0);
 
@@ -1359,7 +1269,6 @@ describe("SDK test", () => {
           adminKeypair,
         );
         expect(txHash).not.toBeNull();
-        console.log("Swap Y -> X", txHash);
 
         const [afterBtc, afterUsdc] = [
           getBalance(svm, userBTC),
@@ -1397,7 +1306,7 @@ describe("SDK test", () => {
           lbClmm.lbPair.activeId,
         );
 
-        const activeBin = bins.bins.pop();
+        const activeBin = bins.bins.pop()!;
         const halfTokenYAmount = activeBin.yAmount / 2n;
         outAmount = halfTokenYAmount;
         const binArrays = await lbClmm.getBinArrays();
@@ -1446,7 +1355,6 @@ describe("SDK test", () => {
         );
 
         expect(txHash).not.toBeNull();
-        console.log("Swap X -> Y", txHash);
 
         const [afterBtc, afterUsdc] = [
           getBalance(svm, userBTC),
@@ -1472,7 +1380,7 @@ describe("SDK test", () => {
           lbClmm.lbPair.activeId,
         );
 
-        const activeBin = bins.bins.pop();
+        const activeBin = bins.bins.pop()!;
         const halfTokenXAmount = activeBin.xAmount / 2n;
         outAmount = halfTokenXAmount;
         const binArrays = await lbClmm.getBinArrays();
@@ -1518,13 +1426,9 @@ describe("SDK test", () => {
           svm,
           rawTx.instructions,
           adminKeypair,
-        ).catch((err) => {
-          console.error(err);
-          throw err;
-        });
+        );
 
         expect(txHash).not.toBeNull();
-        console.log("Swap Y -> X", txHash);
 
         const [afterBtc, afterUsdc] = [
           getBalance(svm, userBTC),
@@ -1563,8 +1467,8 @@ describe("SDK test", () => {
           lbClmm.lbPair.activeId,
         );
 
-        const beforeActiveBin = bins.bins.pop();
-        const activeBin = bins.bins.pop();
+        const beforeActiveBin = bins.bins.pop()!;
+        const activeBin = bins.bins.pop()!;
 
         const btcAmountToCrossBin =
           Number(activeBin.yAmount) / Number.parseFloat(activeBin.price) +
@@ -1608,7 +1512,6 @@ describe("SDK test", () => {
           adminKeypair,
         );
         expect(txHash).not.toBeNull();
-        console.log("Swap X -> Y", txHash);
 
         const [afterBtc, afterUsdc] = [
           getBalance(svm, userBTC),
@@ -1631,8 +1534,8 @@ describe("SDK test", () => {
           lbClmm.lbPair.activeId + 1,
         );
 
-        const activeBin = bins.bins.pop();
-        const afterActiveBin = bins.bins.pop();
+        const activeBin = bins.bins.pop()!;
+        const afterActiveBin = bins.bins.pop()!;
 
         const usdcAmountToCrossBin =
           Number(activeBin.xAmount) * Number.parseFloat(activeBin.price) +
@@ -1675,7 +1578,6 @@ describe("SDK test", () => {
           adminKeypair,
         );
         expect(txHash).not.toBeNull();
-        console.log("Swap Y -> X", txHash);
 
         const [afterBtc, afterUsdc] = [
           getBalance(svm, userBTC),
@@ -1715,9 +1617,9 @@ describe("SDK test", () => {
 
         const sortedBins = bins.sort((a, b) => b.binId - a.binId);
 
-        const activeBin = sortedBins.pop();
+        const activeBin = sortedBins.pop()!;
         outAmount = outAmount + activeBin.yAmount;
-        const beforeActiveBin = sortedBins.pop();
+        const beforeActiveBin = sortedBins.pop()!;
         outAmount = outAmount + beforeActiveBin.yAmount / 2n;
 
         const binArrays = await lbClmm.getBinArrays();
@@ -1766,7 +1668,6 @@ describe("SDK test", () => {
         );
 
         expect(txHash).not.toBeNull();
-        console.log("Swap X -> Y", txHash);
 
         const [afterBtc, afterUsdc] = [
           getBalance(svm, userBTC),
@@ -1794,9 +1695,9 @@ describe("SDK test", () => {
 
         const sortedBins = bins.sort((a, b) => a.binId - b.binId);
 
-        const activeBin = sortedBins.pop();
+        const activeBin = sortedBins.pop()!;
         outAmount = outAmount + activeBin.xAmount;
-        const afterActiveBin = sortedBins.pop();
+        const afterActiveBin = sortedBins.pop()!;
         outAmount = outAmount + afterActiveBin.xAmount / 2n;
 
         const binArrays = await lbClmm.getBinArrays();
@@ -1845,7 +1746,6 @@ describe("SDK test", () => {
         );
 
         expect(txHash).not.toBeNull();
-        console.log("Swap Y -> X", txHash);
 
         const [afterBtc, afterUsdc] = [
           getBalance(svm, userBTC),

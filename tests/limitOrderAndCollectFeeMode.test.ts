@@ -31,7 +31,6 @@ import {
   getInitializePresetParameterInstruction,
   getInitializeTokenBadgeInstruction,
 } from "../src/generated";
-import { createWhitelistOperator, OperatorPermission } from "./helper";
 import {
   createAndFundWallet,
   createExtraAccountMetaListAndCounter,
@@ -45,6 +44,8 @@ import {
   mintTo,
   sendTransaction,
   TRANSFER_HOOK_COUNTER_PROGRAM_ADDRESS,
+  createWhitelistOperator,
+  OperatorPermission,
 } from "./helpers";
 
 // ---------------------------------------------------------------------------
@@ -82,19 +83,16 @@ const opt: Opt = {
 // Helper functions
 // ---------------------------------------------------------------------------
 
-/** Convert raw bigint amount to UI-scale Decimal. */
 function toUi(amount: bigint, decimals: number): Decimal {
   return new Decimal(amount.toString()).div(new Decimal(10).pow(decimals));
 }
 
-/** UI-scaled results from a single swap. */
 interface SwapResult {
   outAmount: Decimal;
   fee: Decimal;
   protocolFee: Decimal;
 }
 
-/** Execute a swap: refetch state, quote, swap, return UI-scaled results. */
 async function executeSwap(
   pair: DLMM,
   swapForY: boolean,
@@ -128,7 +126,6 @@ async function executeSwap(
   };
 }
 
-/** Sum two SwapResults into cumulative totals. */
 function accumulate(a: SwapResult, b: SwapResult): SwapResult {
   return {
     outAmount: a.outAmount.add(b.outAmount),
@@ -137,7 +134,6 @@ function accumulate(a: SwapResult, b: SwapResult): SwapResult {
   };
 }
 
-/** Get user ATAs for a pair's X and Y tokens. */
 async function getUserAtas(pair: DLMM, user: Address) {
   const [userXAta] = await findAssociatedTokenPda({
     mint: pair.tokenX.mint.address,
@@ -152,7 +148,6 @@ async function getUserAtas(pair: DLMM, user: Address) {
   return { userXAta, userYAta };
 }
 
-/** Assert that a bin in limit order data has the expected status. */
 function assertBinStatus(
   limitOrderData: any,
   binId: number,
@@ -164,7 +159,6 @@ function assertBinStatus(
   expect(bin.status).toBe(expectedStatus);
 }
 
-/** Assert withdrawn token deltas match the limit order's withdrawable amounts. */
 async function assertWithdrawableAmounts(
   pair: DLMM,
   user: Address,
@@ -193,7 +187,6 @@ async function assertWithdrawableAmounts(
 // ---------------------------------------------------------------------------
 
 describe("Limit order, collect fee mode", () => {
-  // Token setup
   beforeAll(async () => {
     svm = initializeSVM();
     rpc = createSvmRpc(svm);
@@ -246,7 +239,6 @@ describe("Limit order, collect fee mode", () => {
     );
   });
 
-  // DLMM setup
   beforeAll(async () => {
     const operatorPda = await createWhitelistOperator(
       svm,
@@ -354,10 +346,6 @@ describe("Limit order, collect fee mode", () => {
     }
   });
 
-  // -------------------------------------------------------------------------
-  // Tests
-  // -------------------------------------------------------------------------
-
   describe("Full flow", () => {
     it("Happy path limit order collect fee only Y", async () => {
       const pair = await DLMM.create(rpc, pairKeyCollectFeeY, opt);
@@ -368,7 +356,6 @@ describe("Limit order, collect fee mode", () => {
       const id0 = pair.lbPair.activeId - 1;
       const id1 = pair.lbPair.activeId;
 
-      // 1. Place limit order (bid side)
       const placeTx = await pair.placeLimitOrder({
         owner: adminKeypair.address,
         sender: adminKeypair,
@@ -391,7 +378,7 @@ describe("Limit order, collect fee mode", () => {
       );
       expect(limitOrders.length).toBe(1);
 
-      // 2. First swap: active bin partial fill (X -> Y)
+      // Partial fill of the active bin
       const swap1 = await executeSwap(
         pair,
         true,
@@ -411,7 +398,7 @@ describe("Limit order, collect fee mode", () => {
       ).toBe(loData.totalFilledAmountY);
       assertBinStatus(loData, id1, LimitOrderStatus.PartialFilled);
 
-      // 3. Second swap: active bin fulfilled, next bin partial fill
+      // Fulfils the active bin, partial fill of the next one
       const swap2 = await executeSwap(
         pair,
         true,
@@ -437,7 +424,6 @@ describe("Limit order, collect fee mode", () => {
       assertBinStatus(loData, id1, LimitOrderStatus.Fulfilled);
       assertBinStatus(loData, id0, LimitOrderStatus.PartialFilled);
 
-      // 4. Cancel and verify withdrawal
       const { userXAta, userYAta } = await getUserAtas(
         pair,
         adminKeypair.address,
@@ -479,7 +465,6 @@ describe("Limit order, collect fee mode", () => {
       const id0 = pair.lbPair.activeId;
       const id1 = pair.lbPair.activeId + 1;
 
-      // 1. Place limit order (ask side)
       const placeTx = await pair.placeLimitOrder({
         owner: adminKeypair.address,
         sender: adminKeypair,
@@ -502,7 +487,7 @@ describe("Limit order, collect fee mode", () => {
       );
       expect(limitOrders.length).toBe(1);
 
-      // 2. First swap: active bin partial fill (Y -> X)
+      // Partial fill of the active bin
       const swap1 = await executeSwap(
         pair,
         false,
@@ -524,7 +509,7 @@ describe("Limit order, collect fee mode", () => {
       ).toBeTruthy();
       assertBinStatus(loData, id0, LimitOrderStatus.PartialFilled);
 
-      // 3. Second swap: active bin fulfilled, next bin partial fill
+      // Fulfils the active bin, partial fill of the next one
       const swap2 = await executeSwap(
         pair,
         false,
@@ -549,7 +534,6 @@ describe("Limit order, collect fee mode", () => {
       assertBinStatus(loData, id0, LimitOrderStatus.Fulfilled);
       assertBinStatus(loData, id1, LimitOrderStatus.PartialFilled);
 
-      // 4. Cancel and verify withdrawal
       const { userXAta, userYAta } = await getUserAtas(
         pair,
         adminKeypair.address,

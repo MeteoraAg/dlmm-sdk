@@ -20,7 +20,6 @@ import {
   LBCLMM_PROGRAM_IDS,
   NATIVE_MINT,
 } from "../src/constants";
-import IDL from "../src/idl/dlmm.json";
 import {
   binIdToBinArrayIndex,
   deriveBinArray,
@@ -51,12 +50,6 @@ import {
   getPositionV2Encoder,
 } from "../src/generated";
 import {
-  assertEqRebalanceSimulationWithActualResult,
-  createWhitelistOperator,
-  OperatorPermission,
-  swap,
-} from "./helper";
-import {
   advanceTimeBy,
   createAndFundWallet,
   createMint,
@@ -69,6 +62,10 @@ import {
   LOCAL_ADMIN_KEYPAIR,
   mintTo,
   sendTransaction,
+  assertEqRebalanceSimulationWithActualResult,
+  createWhitelistOperator,
+  OperatorPermission,
+  swap,
 } from "./helpers";
 
 const adminKeypair = LOCAL_ADMIN_KEYPAIR;
@@ -77,14 +74,6 @@ const operatorKeypair = await generateKeyPairSigner();
 
 const btcDecimal = 6;
 const usdcDecimal = 6;
-
-const CONSTANTS = Object.entries(IDL.constants);
-const BIN_ARRAY_BITMAP_SIZE = BigInt(
-  CONSTANTS.find(([k, v]) => v.name == "BIN_ARRAY_BITMAP_SIZE")[1].value,
-);
-export const MAX_BIN_PER_ARRAY = BigInt(
-  CONSTANTS.find(([k, v]) => v.name == "MAX_BIN_PER_ARRAY")[1].value,
-);
 
 const DEFAULT_ACTIVE_ID = 1;
 const DEFAULT_BIN_STEP = 10;
@@ -98,8 +87,6 @@ let rpc: ReturnType<typeof createSvmRpc>;
 let BTC: Address;
 let USDC: Address;
 let lbPairPubkey: Address;
-let userBTC: Address;
-let userUSDC: Address;
 let presetParamPda2: Address;
 
 const strategySet: StrategyType[] = [
@@ -133,14 +120,14 @@ describe("Rebalance", () => {
 
     USDC = await createMint(svm, adminKeypair, usdcDecimal);
 
-    userBTC = await getOrCreateAssociatedTokenAccount(
+    await getOrCreateAssociatedTokenAccount(
       svm,
       adminKeypair,
       BTC,
       adminKeypair.address,
     );
 
-    userUSDC = await getOrCreateAssociatedTokenAccount(
+    await getOrCreateAssociatedTokenAccount(
       svm,
       adminKeypair,
       USDC,
@@ -316,11 +303,7 @@ describe("Rebalance", () => {
         ),
       );
 
-      await sendTransaction(
-        svm,
-        rebalancePositionInstruction,
-        adminKeypair,
-      ).then(console.log);
+      await sendTransaction(svm, rebalancePositionInstruction, adminKeypair);
 
       const afterPositionLamports = getAccountLamports(positionKeypair.address);
       const afterPosition = await dlmm.getPosition(positionKeypair.address);
@@ -428,11 +411,7 @@ describe("Rebalance", () => {
         ),
       );
 
-      await sendTransaction(
-        svm,
-        rebalancePositionInstruction,
-        adminKeypair,
-      ).then(console.log);
+      await sendTransaction(svm, rebalancePositionInstruction, adminKeypair);
 
       const afterPositionLamports = getAccountLamports(positionKeypair.address);
       const afterPosition = await dlmm.getPosition(positionKeypair.address);
@@ -582,7 +561,6 @@ describe("Rebalance", () => {
 
       await sendTransaction(svm, initPositionTx.instructions, adminKeypair);
 
-      console.log("Deposit and generate swap fees");
       {
         const beforePosition = await dlmm.getPosition(positionKeypair.address);
 
@@ -658,7 +636,7 @@ describe("Rebalance", () => {
 
           const inAmount = 100_000n;
 
-          const { outAmount, binArraysPubkey } = dlmm.swapQuote(
+          const { binArraysPubkey } = dlmm.swapQuote(
             inAmount,
             swapXToY,
             0,
@@ -680,7 +658,6 @@ describe("Rebalance", () => {
         }
       }
 
-      console.log("Rebalance");
       let beforePosition = await dlmm.getPosition(positionKeypair.address);
 
       const minDeltaId =
@@ -704,7 +681,6 @@ describe("Rebalance", () => {
         strategyParamBuilder,
       );
 
-      // Rebalance
       const { simulationResult, rebalancePosition } =
         await dlmm.simulateRebalancePosition(
           positionKeypair.address,
@@ -772,7 +748,6 @@ describe("Rebalance", () => {
 
       expect(afterWidth).toBeLessThan(beforeWidth);
 
-      // Clean up
       await dlmm
         .simulateRebalancePosition(
           positionKeypair.address,
@@ -823,7 +798,6 @@ describe("Rebalance", () => {
 
       await sendTransaction(svm, initPositionTx.instructions, adminKeypair);
 
-      console.log("Deposit and generate swap fees");
       {
         const beforePosition = await dlmm.getPosition(positionKeypair.address);
 
@@ -898,7 +872,7 @@ describe("Rebalance", () => {
 
           const inAmount = 100_000n;
 
-          const { outAmount, binArraysPubkey } = dlmm.swapQuote(
+          const { binArraysPubkey } = dlmm.swapQuote(
             inAmount,
             swapXToY,
             0,
@@ -920,7 +894,6 @@ describe("Rebalance", () => {
         }
       }
 
-      console.log("Rebalance");
       let beforePosition = await dlmm.getPosition(positionKeypair.address);
 
       const minDeltaId =
@@ -944,7 +917,6 @@ describe("Rebalance", () => {
         strategyParamBuilder,
       );
 
-      // Rebalance
       const { simulationResult, rebalancePosition } =
         await dlmm.simulateRebalancePosition(
           positionKeypair.address,
@@ -1012,7 +984,6 @@ describe("Rebalance", () => {
 
       expect(afterWidth).toBeGreaterThan(beforeWidth);
 
-      // Clean up
       await dlmm
         .simulateRebalancePosition(
           positionKeypair.address,
@@ -2189,7 +2160,7 @@ describe("Rebalance simulation matches the program", () => {
 
       const activeBin = after.positionData.positionBinData.find(
         (bin) => bin.binId === dlmm.lbPair.activeId,
-      );
+      )!;
       expect(BigInt(activeBin.positionXAmount)).toBeGreaterThan(0n);
       expect(BigInt(activeBin.positionYAmount)).toBeGreaterThan(0n);
     },

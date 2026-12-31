@@ -100,9 +100,6 @@ export async function getTransferHookAccountMetas(
   ];
 }
 
-/**
- * Reads how many transfers the hook has counted for `mint`.
- */
 export async function getTransferHookCount(
   svm: LiteSVM,
   mint: Address,

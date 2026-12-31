@@ -82,12 +82,9 @@ import {
   mintTo,
   sendTransaction,
   TRANSFER_HOOK_COUNTER_PROGRAM_ADDRESS,
-} from "./helpers";
-import {
   createWhitelistOperator,
-  logLbPairLiquidities,
   OperatorPermission,
-} from "./helper";
+} from "./helpers";
 
 const adminKeypair = LOCAL_ADMIN_KEYPAIR;
 
@@ -125,7 +122,6 @@ let svm: LiteSVM;
 let rpc: ReturnType<typeof createSvmRpc>;
 
 describe("SDK token2022 test", () => {
-  // Token setup
   beforeAll(async () => {
     svm = initializeSVM();
     rpc = createSvmRpc(svm);
@@ -180,7 +176,6 @@ describe("SDK token2022 test", () => {
     );
   });
 
-  // DLMM related setup
   beforeAll(async () => {
     const { presetParameter2 } = await DLMM.getAllPresetParameters(rpc, opt);
     const idx = presetParameter2.length + randomInt(1000);
@@ -486,7 +481,6 @@ describe("SDK token2022 test", () => {
   const generateSwapFees = async () => {
     const dlmm = await DLMM.create(rpc, pairKey, opt);
 
-    // Generate some swap fees
     const inAmount = 1n;
     for (const [inToken, outToken] of [
       [dlmm.tokenX, dlmm.tokenY],
@@ -537,19 +531,18 @@ describe("SDK token2022 test", () => {
       const positions = await Promise.all(
         [nonExtendedPositionKeypair0, nonExtendedPositionKeypair1].map(
           (positionKeypairs) => {
-            return dlmm.getPosition(positionKeypairs.address).catch((e) => {
-              // console.error(e);
-              return null;
-            });
+            return dlmm.getPosition(positionKeypairs.address).catch(() => null);
           },
         ),
       );
 
-      const nonEmptyPositions = positions.filter(Boolean).filter((position) => {
-        const amountX = BigInt(position.positionData.totalXAmount);
-        const amountY = BigInt(position.positionData.totalYAmount);
-        return amountX !== 0n || amountY !== 0n;
-      });
+      const nonEmptyPositions = positions
+        .filter((position) => position !== null)
+        .filter((position) => {
+          const amountX = BigInt(position.positionData.totalXAmount);
+          const amountY = BigInt(position.positionData.totalYAmount);
+          return amountX !== 0n || amountY !== 0n;
+        });
 
       const withdrawAll = nonEmptyPositions.map((position) => {
         return dlmm.removeLiquidity({
@@ -840,12 +833,6 @@ describe("SDK token2022 test", () => {
           askBinArrays,
         );
 
-        console.log(
-          "quote exact out",
-          quoteResult.inAmount.toString(),
-          quoteResult.outAmount.toString(),
-        );
-
         const swapTx = await dlmm.swapExactOut({
           outAmount,
           inToken: dlmm.tokenY.publicKey,
@@ -897,12 +884,6 @@ describe("SDK token2022 test", () => {
           swapForY,
           0,
           bidBinArrays,
-        );
-
-        console.log(
-          "Quote in and out amount",
-          quoteResult.inAmount.toString(),
-          quoteResult.outAmount.toString(),
         );
 
         const swapTx = await dlmm.swapExactOut({
@@ -1127,7 +1108,6 @@ describe("SDK token2022 test", () => {
 
       describe("Claim fees and rewards together", () => {
         beforeEach(async () => {
-          // Generate some fees
           advanceTimeBy(svm, 1);
         });
 
@@ -1548,8 +1528,6 @@ describe("SDK token2022 test", () => {
       it("Initialize multiple extended position and add liquidity to strategy", async () => {
         const dlmm = await DLMM.create(rpc, pairKey, opt);
 
-        // console.log("🚀 ~ dlmm:", dlmm.pubkey);
-
         const totalXAmount = 1_000_000_000n;
         const totalYAmount = 1_000_000_000n;
         const minBinId = dlmm.lbPair.activeId - 2000;
@@ -1602,12 +1580,6 @@ describe("SDK token2022 test", () => {
             await sendTransaction(svm, addLiquidityIx, adminKeypair);
           }
         }
-        await logLbPairLiquidities(
-          pairKey,
-          dlmm.lbPair.binStep,
-          rpc,
-          programAddress,
-        );
 
         const afterTokenX = getBalance(svm, userTokenX);
         const afterTokenY = getBalance(svm, userTokenY);
@@ -1669,8 +1641,6 @@ describe("SDK token2022 test", () => {
 
       it("Initialize multiple extended position and add liquidity to strategy 2", async () => {
         const dlmm = await DLMM.create(rpc, pairKey, opt);
-
-        // console.log("🚀 ~ dlmm:", dlmm.pubkey);
 
         const ALT_PROGRAM_ADDRESS = address(
           "AddressLookupTab1e1111111111111111111111111",
@@ -1795,26 +1765,11 @@ describe("SDK token2022 test", () => {
           }
         }
 
-        await logLbPairLiquidities(
-          pairKey,
-          dlmm.lbPair.binStep,
-          rpc,
-          programAddress,
-        );
-
         const positions = await Promise.all(
           instructionsByPositions.map(({ positionKeypair }) =>
             dlmm.getPosition(positionKeypair.address),
           ),
         );
-
-        for (const position of positions) {
-          const width =
-            position.positionData.upperBinId -
-            position.positionData.lowerBinId +
-            1;
-          // console.log("🚀 ~ Position width:", width);
-        }
 
         let positionMinBinId = Number.MAX_SAFE_INTEGER;
         let positionMaxBinId = Number.MIN_SAFE_INTEGER;
@@ -1846,8 +1801,6 @@ describe("SDK token2022 test", () => {
     describe("Add liquidity chunk", () => {
       it("Add liquidity chunk", async () => {
         const dlmm = await DLMM.create(rpc, pairKey, opt);
-
-        // console.log("🚀 ~ dlmm:", dlmm.pubkey);
 
         const totalXAmount = 1_000_000_000n;
         const totalYAmount = 1_000_000_000n;
@@ -1896,13 +1849,6 @@ describe("SDK token2022 test", () => {
         for (const addLiquidityTx of addLiquidityTxs) {
           await sendTransaction(svm, addLiquidityTx.instructions, adminKeypair);
         }
-
-        await logLbPairLiquidities(
-          pairKey,
-          dlmm.lbPair.binStep,
-          rpc,
-          programAddress,
-        );
 
         const afterTokenX = getBalance(svm, userTokenX);
         const afterTokenY = getBalance(svm, userTokenY);

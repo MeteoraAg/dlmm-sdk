@@ -12,7 +12,6 @@ import {
   ConcreteFunctionType,
   LBCLMM_PROGRAM_IDS,
 } from "../src/constants";
-import IDL from "../src/idl/dlmm.json";
 import {
   deriveLbPairWithPresetParamWithIndexKey,
   derivePresetParameterWithIndex,
@@ -26,15 +25,6 @@ import {
   getInitializePresetParameterInstruction,
 } from "../src/generated";
 import {
-  assertEqRebalanceSimulationWithActualResult,
-  assertionWithPercentageTolerance,
-  assertionWithTolerance,
-  createWhitelistOperator,
-  logPositionLiquidities,
-  OperatorPermission,
-  swap,
-} from "./helper";
-import {
   createMint,
   createSvmRpc,
   getBalance,
@@ -44,6 +34,12 @@ import {
   LOCAL_ADMIN_KEYPAIR,
   mintTo,
   sendTransaction,
+  assertEqRebalanceSimulationWithActualResult,
+  assertionWithPercentageTolerance,
+  assertionWithTolerance,
+  createWhitelistOperator,
+  OperatorPermission,
+  swap,
 } from "./helpers";
 
 const adminKeypair = LOCAL_ADMIN_KEYPAIR;
@@ -52,11 +48,6 @@ const operatorKeypair = await generateKeyPairSigner();
 
 const btcDecimal = 6;
 const usdcDecimal = 6;
-
-const CONSTANTS = Object.entries(IDL.constants);
-export const MAX_BIN_PER_ARRAY = BigInt(
-  CONSTANTS.find(([k, v]) => v.name == "MAX_BIN_PER_ARRAY")[1].value,
-);
 
 const DEFAULT_ACTIVE_ID = 1;
 const DEFAULT_BIN_STEP = 10;
@@ -97,7 +88,7 @@ async function closeAndCreateNewPositionWithSpotLiquidity(
       txs.map((tx) => sendTransaction(svm, tx.instructions, owner)),
     );
   }
-  console.log("Create empty position");
+
   const positionKp = await generateKeyPairSigner();
   position = positionKp.address;
 
@@ -224,7 +215,6 @@ describe("Rebalance with strategy", () => {
       await sendTransaction(svm, [initIx], operatorKeypair);
     }
 
-    console.log("Create lb pair");
     let rawTx = await DLMM.createLbPair2(
       rpc,
       adminKeypair,
@@ -243,7 +233,7 @@ describe("Rebalance with strategy", () => {
       programId,
     );
 
-    const dlmm = await DLMM.create(rpc, lbPairPubkey, opt);
+    await DLMM.create(rpc, lbPairPubkey, opt);
   });
 
   describe("Balanced strategy", () => {
@@ -257,10 +247,8 @@ describe("Rebalance with strategy", () => {
         await closeAndCreateNewPositionWithSpotLiquidity(dlmm, adminKeypair);
 
         for (const swapForY of [true, false]) {
-          console.log(`Before swap active id ${dlmm.lbPair.activeId}`);
           await swap(svm, swapForY, 250_000_000n, dlmm, adminKeypair);
           await dlmm.refetchStates();
-          console.log(`After swap active id ${dlmm.lbPair.activeId}`);
 
           let parsedPosition = await dlmm.getPosition(position);
 
@@ -312,11 +300,7 @@ describe("Rebalance with strategy", () => {
           expect(afterUsdcBalance >= beforeUsdcBalance).toBeTruthy();
           expect(afterBtcBalance >= beforeBtcBalance).toBeTruthy();
 
-          console.log("Before liquidity");
-          logPositionLiquidities(parsedPosition.positionData);
           parsedPosition = await dlmm.getPosition(position);
-          console.log("After liquidity");
-          logPositionLiquidities(parsedPosition.positionData);
 
           let afterBinPerBidSide =
             dlmm.lbPair.activeId - parsedPosition.positionData.lowerBinId;
@@ -343,10 +327,8 @@ describe("Rebalance with strategy", () => {
         const dlmm = await DLMM.create(rpc, lbPairPubkey, opt);
         await closeAndCreateNewPositionWithSpotLiquidity(dlmm, adminKeypair);
         for (const swapForY of [true, false]) {
-          console.log(`Before swap active id ${dlmm.lbPair.activeId}`);
           await swap(svm, swapForY, 250_000_000n, dlmm, adminKeypair);
           await dlmm.refetchStates();
-          console.log(`After swap active id ${dlmm.lbPair.activeId}`);
 
           let parsedPosition = await dlmm.getPosition(position);
 
@@ -398,11 +380,7 @@ describe("Rebalance with strategy", () => {
           expect(afterUsdcBalance < beforeUsdcBalance).toBeTruthy();
           expect(afterBtcBalance >= beforeBtcBalance).toBeTruthy();
 
-          console.log("Before liquidity");
-          logPositionLiquidities(parsedPosition.positionData);
           parsedPosition = await dlmm.getPosition(position);
-          console.log("After liquidity");
-          logPositionLiquidities(parsedPosition.positionData);
 
           let afterBinPerBidSide =
             dlmm.lbPair.activeId - parsedPosition.positionData.lowerBinId;
@@ -429,10 +407,8 @@ describe("Rebalance with strategy", () => {
         const dlmm = await DLMM.create(rpc, lbPairPubkey, opt);
         await closeAndCreateNewPositionWithSpotLiquidity(dlmm, adminKeypair);
         for (const swapForY of [true, false]) {
-          console.log(`Before swap active id ${dlmm.lbPair.activeId}`);
           await swap(svm, swapForY, 250_000_000n, dlmm, adminKeypair);
           await dlmm.refetchStates();
-          console.log(`After swap active id ${dlmm.lbPair.activeId}`);
 
           let parsedPosition = await dlmm.getPosition(position);
 
@@ -484,11 +460,7 @@ describe("Rebalance with strategy", () => {
           expect(afterUsdcBalance >= beforeUsdcBalance).toBeTruthy();
           expect(afterBtcBalance < beforeBtcBalance).toBeTruthy();
 
-          console.log("Before liquidity");
-          logPositionLiquidities(parsedPosition.positionData);
           parsedPosition = await dlmm.getPosition(position);
-          console.log("After liquidity");
-          logPositionLiquidities(parsedPosition.positionData);
 
           let afterBinPerBidSide =
             dlmm.lbPair.activeId - parsedPosition.positionData.lowerBinId;
@@ -515,10 +487,8 @@ describe("Rebalance with strategy", () => {
         const dlmm = await DLMM.create(rpc, lbPairPubkey, opt);
         await closeAndCreateNewPositionWithSpotLiquidity(dlmm, adminKeypair);
         for (const swapForY of [true, false]) {
-          console.log(`Before swap active id ${dlmm.lbPair.activeId}`);
           await swap(svm, swapForY, 250_000_000n, dlmm, adminKeypair);
           await dlmm.refetchStates();
-          console.log(`After swap active id ${dlmm.lbPair.activeId}`);
 
           let parsedPosition = await dlmm.getPosition(position);
 
@@ -570,11 +540,7 @@ describe("Rebalance with strategy", () => {
           expect(afterUsdcBalance < beforeUsdcBalance).toBeTruthy();
           expect(afterBtcBalance < beforeBtcBalance).toBeTruthy();
 
-          console.log("Before liquidity");
-          logPositionLiquidities(parsedPosition.positionData);
           parsedPosition = await dlmm.getPosition(position);
-          console.log("After liquidity");
-          logPositionLiquidities(parsedPosition.positionData);
 
           let afterBinPerBidSide =
             dlmm.lbPair.activeId - parsedPosition.positionData.lowerBinId;
@@ -601,10 +567,8 @@ describe("Rebalance with strategy", () => {
         const dlmm = await DLMM.create(rpc, lbPairPubkey, opt);
         await closeAndCreateNewPositionWithSpotLiquidity(dlmm, adminKeypair);
         for (const swapForY of [true, false]) {
-          console.log(`Before swap active id ${dlmm.lbPair.activeId}`);
           await swap(svm, swapForY, 250_000_000n, dlmm, adminKeypair);
           await dlmm.refetchStates();
-          console.log(`After swap active id ${dlmm.lbPair.activeId}`);
 
           let parsedPosition = await dlmm.getPosition(position);
 
@@ -663,11 +627,7 @@ describe("Rebalance with strategy", () => {
 
           assertionWithTolerance(afterBtcBalance, beforeBtcBalance, 1000n);
 
-          console.log("Before liquidity");
-          logPositionLiquidities(parsedPosition.positionData);
           parsedPosition = await dlmm.getPosition(position);
-          console.log("After liquidity");
-          logPositionLiquidities(parsedPosition.positionData);
 
           let afterBinPerBidSide =
             dlmm.lbPair.activeId - parsedPosition.positionData.lowerBinId;
@@ -694,10 +654,8 @@ describe("Rebalance with strategy", () => {
         const dlmm = await DLMM.create(rpc, lbPairPubkey, opt);
         await closeAndCreateNewPositionWithSpotLiquidity(dlmm, adminKeypair);
         for (const swapForY of [true, false]) {
-          console.log(`Before swap active id ${dlmm.lbPair.activeId}`);
           await swap(svm, swapForY, 250_000_000n, dlmm, adminKeypair);
           await dlmm.refetchStates();
-          console.log(`After swap active id ${dlmm.lbPair.activeId}`);
 
           let parsedPosition = await dlmm.getPosition(position);
 
@@ -758,11 +716,7 @@ describe("Rebalance with strategy", () => {
           );
           assertionWithTolerance(afterUsdcBalance, beforeUsdcBalance, 1000n);
 
-          console.log("Before liquidity");
-          logPositionLiquidities(parsedPosition.positionData);
           parsedPosition = await dlmm.getPosition(position);
-          console.log("After liquidity");
-          logPositionLiquidities(parsedPosition.positionData);
 
           let afterBinPerBidSide =
             dlmm.lbPair.activeId - parsedPosition.positionData.lowerBinId;
@@ -789,10 +743,8 @@ describe("Rebalance with strategy", () => {
         const dlmm = await DLMM.create(rpc, lbPairPubkey, opt);
         await closeAndCreateNewPositionWithSpotLiquidity(dlmm, adminKeypair);
         for (const swapForY of [true, false]) {
-          console.log(`Before swap active id ${dlmm.lbPair.activeId}`);
           await swap(svm, swapForY, 250_000_000n, dlmm, adminKeypair);
           await dlmm.refetchStates();
-          console.log(`After swap active id ${dlmm.lbPair.activeId}`);
 
           let parsedPosition = await dlmm.getPosition(position);
 
@@ -861,11 +813,7 @@ describe("Rebalance with strategy", () => {
             0.05,
           );
 
-          console.log("Before liquidity");
-          logPositionLiquidities(parsedPosition.positionData);
           parsedPosition = await dlmm.getPosition(position);
-          console.log("After liquidity");
-          logPositionLiquidities(parsedPosition.positionData);
 
           let afterBinPerBidSide =
             dlmm.lbPair.activeId - parsedPosition.positionData.lowerBinId;
@@ -891,10 +839,9 @@ describe("Rebalance with strategy", () => {
       ]) {
         const dlmm = await DLMM.create(rpc, lbPairPubkey, opt);
         await closeAndCreateNewPositionWithSpotLiquidity(dlmm, adminKeypair);
-        console.log(`Before swap active id ${dlmm.lbPair.activeId}`);
+
         await swap(svm, true, 250_000_000n, dlmm, adminKeypair);
         await dlmm.refetchStates();
-        console.log(`After swap active id ${dlmm.lbPair.activeId}`);
 
         let parsedPosition = await dlmm.getPosition(position);
 
@@ -931,11 +878,7 @@ describe("Rebalance with strategy", () => {
 
         await sendTransaction(svm, rebalancePositionInstruction, adminKeypair);
 
-        console.log("Before liquidity");
-        logPositionLiquidities(parsedPosition.positionData);
         parsedPosition = await dlmm.getPosition(position);
-        console.log("After liquidity");
-        logPositionLiquidities(parsedPosition.positionData);
 
         expect(
           BigInt(parsedPosition.positionData.totalXAmount) +
@@ -966,10 +909,9 @@ describe("Rebalance with strategy", () => {
       ]) {
         const dlmm = await DLMM.create(rpc, lbPairPubkey, opt);
         await closeAndCreateNewPositionWithSpotLiquidity(dlmm, adminKeypair);
-        console.log(`Before swap active id ${dlmm.lbPair.activeId}`);
+
         await swap(svm, false, 250_000_000n, dlmm, adminKeypair);
         await dlmm.refetchStates();
-        console.log(`After swap active id ${dlmm.lbPair.activeId}`);
 
         let parsedPosition = await dlmm.getPosition(position);
 
@@ -1006,11 +948,7 @@ describe("Rebalance with strategy", () => {
 
         await sendTransaction(svm, rebalancePositionInstruction, adminKeypair);
 
-        console.log("Before liquidity");
-        logPositionLiquidities(parsedPosition.positionData);
         parsedPosition = await dlmm.getPosition(position);
-        console.log("After liquidity");
-        logPositionLiquidities(parsedPosition.positionData);
 
         expect(
           BigInt(parsedPosition.positionData.totalYAmount) +

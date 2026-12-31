@@ -1,8 +1,4 @@
 import { generateKeyPairSigner, type Address } from "@solana/kit";
-import {
-  findAssociatedTokenPda,
-  TOKEN_PROGRAM_ADDRESS,
-} from "@solana-program/token-2022";
 import type { LiteSVM } from "litesvm";
 import { LBCLMM_PROGRAM_IDS } from "../src/constants";
 import { deriveCustomizablePermissionlessLbPair } from "../src/helpers";
@@ -46,10 +42,8 @@ describe("Single Bin Seed Liquidity Test", () => {
     let WEN: Address;
     let USDC: Address;
     let userWEN: Address;
-    let userUSDC: Address;
     let pairKey: Address;
     let pair: DLMM;
-    let positionOwnerTokenX: Address;
 
     const initialPricePerLamport = DLMM.getPricePerLamport(
       wenDecimal,
@@ -78,12 +72,7 @@ describe("Single Bin Seed Liquidity Test", () => {
         owner.address,
       );
 
-      userUSDC = await getOrCreateAssociatedTokenAccount(
-        svm,
-        owner,
-        USDC,
-        owner.address,
-      );
+      await getOrCreateAssociatedTokenAccount(svm, owner, USDC, owner.address);
 
       await mintTo(svm, owner, WEN, owner, owner.address, wenSeedAmount + 1n);
 
@@ -111,17 +100,14 @@ describe("Single Bin Seed Liquidity Test", () => {
         owner,
         activationPoint,
         false,
-        null,
-        null,
+        undefined,
+        undefined,
         {
           cluster: "localhost",
         },
       );
 
-      await sendTransaction(svm, rawTx.instructions, owner).catch((e) => {
-        console.error(e);
-        throw e;
-      });
+      await sendTransaction(svm, rawTx.instructions, owner);
 
       [pairKey] = await deriveCustomizablePermissionlessLbPair(
         WEN,
@@ -131,12 +117,6 @@ describe("Single Bin Seed Liquidity Test", () => {
 
       pair = await DLMM.create(rpc, pairKey, {
         cluster: "localhost",
-      });
-
-      [positionOwnerTokenX] = await findAssociatedTokenPda({
-        mint: WEN,
-        owner: positionOwnerKeypair.address,
-        tokenProgram: TOKEN_PROGRAM_ADDRESS,
       });
     });
 
@@ -156,9 +136,7 @@ describe("Single Bin Seed Liquidity Test", () => {
 
       const beforeTokenXBalance = getBalance(svm, userWEN);
 
-      await sendTransaction(svm, instructions, owner).catch((e) => {
-        console.error(e);
-      });
+      await sendTransaction(svm, instructions, owner);
 
       const afterTokenXBalance = getBalance(svm, userWEN);
 

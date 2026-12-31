@@ -155,9 +155,6 @@ export async function expectProgramError(
   expect(threw, "expected transaction to fail but it succeeded").toBe(true);
 }
 
-/**
- * Advances the clock forward by the given number of seconds.
- */
 export function advanceTimeBy(svm: LiteSVM, seconds: number) {
   const clock = svm.getClock();
   clock.unixTimestamp += BigInt(seconds);
@@ -175,9 +172,6 @@ export function advanceSlotsBy(svm: LiteSVM, slots: number) {
   svm.setClock(clock);
 }
 
-/**
- * Warps to `slot` and sets the clock timestamp to `unixTimestamp`.
- */
 export function warpTo(svm: LiteSVM, slot: bigint, unixTimestamp: bigint) {
   svm.warpToSlot(slot);
   const clock = svm.getClock();

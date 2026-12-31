@@ -1,16 +1,13 @@
 import { generateKeyPairSigner, lamports, type Address } from "@solana/kit";
 import { SYSTEM_PROGRAM_ADDRESS } from "@solana-program/system";
 import { TOKEN_2022_PROGRAM_ADDRESS } from "@solana-program/token-2022";
-import babar from "babar";
 import Decimal from "decimal.js";
 import type { LiteSVM } from "litesvm";
 import { LBCLMM_PROGRAM_IDS } from "../src/constants";
 import {
   deriveCustomizablePermissionlessLbPair,
   deriveTokenBadge,
-  getBinArrayLowerUpperBinId,
 } from "../src/helpers";
-import { getPriceOfBinByBinId } from "../src/math";
 import { DLMM } from "../src/dlmm";
 import { ActivationType } from "../src/types";
 import {
@@ -30,8 +27,9 @@ import {
   mintTo,
   sendTransaction,
   TRANSFER_HOOK_COUNTER_PROGRAM_ADDRESS,
+  createWhitelistOperator,
+  OperatorPermission,
 } from "./helpers";
-import { createWhitelistOperator, OperatorPermission } from "./helper";
 
 const admin = LOCAL_ADMIN_KEYPAIR;
 const operatorKeypair = await generateKeyPairSigner();
@@ -60,7 +58,6 @@ describe("ILM test", () => {
     let WEN: Address;
     let USDC: Address;
     let userWEN: Address;
-    let userUSDC: Address;
     let pairKey: Address;
     let pair: DLMM;
 
@@ -92,12 +89,7 @@ describe("ILM test", () => {
         admin.address,
       );
 
-      userUSDC = await getOrCreateAssociatedTokenAccount(
-        svm,
-        admin,
-        USDC,
-        admin.address,
-      );
+      await getOrCreateAssociatedTokenAccount(svm, admin, USDC, admin.address);
 
       await mintTo(
         svm,
@@ -132,17 +124,14 @@ describe("ILM test", () => {
         admin,
         activationPoint,
         false,
-        null,
-        null,
+        undefined,
+        undefined,
         {
           cluster: "localhost",
         },
       );
 
-      await sendTransaction(svm, rawTx.instructions, admin).catch((e) => {
-        console.error(e);
-        throw e;
-      });
+      await sendTransaction(svm, rawTx.instructions, admin);
 
       [pairKey] = await deriveCustomizablePermissionlessLbPair(
         WEN,
@@ -178,7 +167,6 @@ describe("ILM test", () => {
         true,
       );
 
-      // Send token prove
       {
         await sendTransaction(svm, sendPositionOwnerTokenProveIxs, admin);
       }
@@ -186,10 +174,7 @@ describe("ILM test", () => {
       // Initialize all bin array and position, transaction order can be in sequence or not
       {
         for (const groupIx of initializeBinArraysAndPositionIxs) {
-          await sendTransaction(svm, groupIx, admin).catch((e) => {
-            console.error(e);
-            throw e;
-          });
+          await sendTransaction(svm, groupIx, admin);
         }
       }
 
@@ -198,10 +183,7 @@ describe("ILM test", () => {
       {
         // Deposit to positions created in above step. The add liquidity order can be in sequence or not.
         for (const groupIx of addLiquidityIxs) {
-          await sendTransaction(svm, groupIx, admin).catch((e) => {
-            console.error(e);
-            throw e;
-          });
+          await sendTransaction(svm, groupIx, admin);
         }
       }
 
@@ -226,38 +208,6 @@ describe("ILM test", () => {
           lockReleaseSlot.toString(),
         );
       }
-
-      let binArrays = await pair.getBinArrays();
-      binArrays = binArrays.sort((a, b) =>
-        a.account.index < b.account.index
-          ? -1
-          : a.account.index > b.account.index
-            ? 1
-            : 0,
-      );
-
-      const binLiquidities = binArrays
-        .map((ba) => {
-          const [lowerBinId, upperBinId] = getBinArrayLowerUpperBinId(
-            ba.account.index,
-          );
-          const binWithLiquidity: [number, number][] = [];
-          for (let i = lowerBinId; i <= upperBinId; i++) {
-            const binAmountX = ba.account.bins[i - lowerBinId].amountX;
-            const binPrice = getPriceOfBinByBinId(i, pair.lbPair.binStep);
-            const liquidity = new Decimal(binAmountX.toString())
-              .mul(binPrice)
-              .floor()
-              .toNumber();
-            binWithLiquidity.push([i, liquidity]);
-          }
-          return binWithLiquidity;
-        })
-        .flat();
-
-      console.log(binLiquidities.filter((b) => b[1] > 0).reverse());
-      console.log(binLiquidities.filter((b) => b[1] > 0));
-      console.log(babar(binLiquidities));
     });
   });
 
@@ -270,7 +220,6 @@ describe("ILM test", () => {
     let SHARKY: Address;
     let USDC: Address;
     let userSHAKY: Address;
-    let userUSDC: Address;
     let pairKey: Address;
     let pair: DLMM;
 
@@ -304,12 +253,7 @@ describe("ILM test", () => {
         admin.address,
       );
 
-      userUSDC = await getOrCreateAssociatedTokenAccount(
-        svm,
-        admin,
-        USDC,
-        admin.address,
-      );
+      await getOrCreateAssociatedTokenAccount(svm, admin, USDC, admin.address);
 
       await mintTo(
         svm,
@@ -344,17 +288,14 @@ describe("ILM test", () => {
         admin,
         activationPoint,
         false,
-        null,
-        null,
+        undefined,
+        undefined,
         {
           cluster: "localhost",
         },
       );
 
-      await sendTransaction(svm, rawTx.instructions, admin).catch((e) => {
-        console.error(e);
-        throw e;
-      });
+      await sendTransaction(svm, rawTx.instructions, admin);
 
       [pairKey] = await deriveCustomizablePermissionlessLbPair(
         SHARKY,
@@ -390,7 +331,6 @@ describe("ILM test", () => {
         true,
       );
 
-      // Send token prove
       {
         await sendTransaction(svm, sendPositionOwnerTokenProveIxs, admin);
       }
@@ -398,10 +338,7 @@ describe("ILM test", () => {
       // Initialize all bin array and position, transaction order can be in sequence or not
       {
         for (const groupIx of initializeBinArraysAndPositionIxs) {
-          await sendTransaction(svm, groupIx, admin).catch((e) => {
-            console.error(e);
-            throw e;
-          });
+          await sendTransaction(svm, groupIx, admin);
         }
       }
 
@@ -410,10 +347,7 @@ describe("ILM test", () => {
       {
         // Deposit to positions created in above step. The add liquidity order can be in sequence or not.
         for (const groupIx of addLiquidityIxs) {
-          await sendTransaction(svm, groupIx, admin).catch((e) => {
-            console.error(e);
-            throw e;
-          });
+          await sendTransaction(svm, groupIx, admin);
         }
       }
 
@@ -438,38 +372,6 @@ describe("ILM test", () => {
           lockReleaseSlot.toString(),
         );
       }
-
-      let binArrays = await pair.getBinArrays();
-      binArrays = binArrays.sort((a, b) =>
-        a.account.index < b.account.index
-          ? -1
-          : a.account.index > b.account.index
-            ? 1
-            : 0,
-      );
-
-      const binLiquidities = binArrays
-        .map((ba) => {
-          const [lowerBinId, upperBinId] = getBinArrayLowerUpperBinId(
-            ba.account.index,
-          );
-          const binWithLiquidity: [number, number][] = [];
-          for (let i = lowerBinId; i <= upperBinId; i++) {
-            const binAmountX = ba.account.bins[i - lowerBinId].amountX;
-            const binPrice = getPriceOfBinByBinId(i, pair.lbPair.binStep);
-            const liquidity = new Decimal(binAmountX.toString())
-              .mul(binPrice)
-              .floor()
-              .toNumber();
-            binWithLiquidity.push([i, liquidity]);
-          }
-          return binWithLiquidity;
-        })
-        .flat();
-
-      console.log(binLiquidities.filter((b) => b[1] > 0).reverse());
-      console.log(binLiquidities.filter((b) => b[1] > 0));
-      console.log(babar(binLiquidities));
     });
   });
 
@@ -485,8 +387,6 @@ describe("ILM test", () => {
     let DUMMYKeypair: Awaited<ReturnType<typeof generateKeyPairSigner>>;
     let DUMMY: Address;
     let USDC: Address;
-    let userDUMMY: Address;
-    let userUSDC: Address;
     let pairKey: Address;
     let pair: DLMM;
 
@@ -533,7 +433,7 @@ describe("ILM test", () => {
 
       USDC = await createMint(svm, admin, usdcDecimal);
 
-      userDUMMY = await getOrCreateAssociatedTokenAccount(
+      await getOrCreateAssociatedTokenAccount(
         svm,
         admin,
         DUMMY,
@@ -551,12 +451,7 @@ describe("ILM test", () => {
         TOKEN_2022_PROGRAM_ADDRESS,
       );
 
-      userUSDC = await getOrCreateAssociatedTokenAccount(
-        svm,
-        admin,
-        USDC,
-        admin.address,
-      );
+      await getOrCreateAssociatedTokenAccount(svm, admin, USDC, admin.address);
 
       await mintTo(
         svm,
@@ -606,17 +501,14 @@ describe("ILM test", () => {
         admin,
         activationPoint,
         false,
-        null,
-        null,
+        undefined,
+        undefined,
         {
           cluster: "localhost",
         },
       );
 
-      await sendTransaction(svm, rawTx.instructions, admin).catch((e) => {
-        console.error(e);
-        throw e;
-      });
+      await sendTransaction(svm, rawTx.instructions, admin);
 
       [pairKey] = await deriveCustomizablePermissionlessLbPair(
         DUMMY,
@@ -652,7 +544,6 @@ describe("ILM test", () => {
         true,
       );
 
-      // Send token prove
       {
         await sendTransaction(svm, sendPositionOwnerTokenProveIxs, admin);
       }
@@ -660,10 +551,7 @@ describe("ILM test", () => {
       // Initialize all bin array and position, transaction order can be in sequence or not
       {
         for (const groupIx of initializeBinArraysAndPositionIxs) {
-          await sendTransaction(svm, groupIx, admin).catch((e) => {
-            console.error(e);
-            throw e;
-          });
+          await sendTransaction(svm, groupIx, admin);
         }
       }
 
@@ -672,10 +560,7 @@ describe("ILM test", () => {
       {
         // Deposit to positions created in above step. The add liquidity order can be in sequence or not.
         for (const groupIx of addLiquidityIxs) {
-          await sendTransaction(svm, groupIx, admin).catch((e) => {
-            console.error(e);
-            throw e;
-          });
+          await sendTransaction(svm, groupIx, admin);
         }
       }
 
@@ -700,38 +585,6 @@ describe("ILM test", () => {
           lockReleaseSlot.toString(),
         );
       }
-
-      let binArrays = await pair.getBinArrays();
-      binArrays = binArrays.sort((a, b) =>
-        a.account.index < b.account.index
-          ? -1
-          : a.account.index > b.account.index
-            ? 1
-            : 0,
-      );
-
-      const binLiquidities = binArrays
-        .map((ba) => {
-          const [lowerBinId, upperBinId] = getBinArrayLowerUpperBinId(
-            ba.account.index,
-          );
-          const binWithLiquidity: [number, number][] = [];
-          for (let i = lowerBinId; i <= upperBinId; i++) {
-            const binAmountX = ba.account.bins[i - lowerBinId].amountX;
-            const binPrice = getPriceOfBinByBinId(i, pair.lbPair.binStep);
-            const liquidity = new Decimal(binAmountX.toString())
-              .mul(binPrice)
-              .floor()
-              .toNumber();
-            binWithLiquidity.push([i, liquidity]);
-          }
-          return binWithLiquidity;
-        })
-        .flat();
-
-      console.log(binLiquidities.filter((b) => b[1] > 0).reverse());
-      console.log(binLiquidities.filter((b) => b[1] > 0));
-      console.log(babar(binLiquidities));
     });
   });
 });
@@ -747,7 +600,6 @@ describe("Edge test", () => {
     let TOKEN: Address;
     let USDC: Address;
     let userTOKEN: Address;
-    let userUSDC: Address;
     let pairKey: Address;
     let pair: DLMM;
 
@@ -782,12 +634,7 @@ describe("Edge test", () => {
         admin.address,
       );
 
-      userUSDC = await getOrCreateAssociatedTokenAccount(
-        svm,
-        admin,
-        USDC,
-        admin.address,
-      );
+      await getOrCreateAssociatedTokenAccount(svm, admin, USDC, admin.address);
 
       await mintTo(
         svm,
@@ -822,17 +669,14 @@ describe("Edge test", () => {
         admin,
         activationPoint,
         false,
-        null,
-        null,
+        undefined,
+        undefined,
         {
           cluster: "localhost",
         },
       );
 
-      await sendTransaction(svm, rawTx.instructions, admin).catch((e) => {
-        console.error(e);
-        throw e;
-      });
+      await sendTransaction(svm, rawTx.instructions, admin);
 
       [pairKey] = await deriveCustomizablePermissionlessLbPair(
         TOKEN,
@@ -891,7 +735,6 @@ describe("Edge test", () => {
         true,
       );
 
-      // Send token prove
       {
         await sendTransaction(svm, sendPositionOwnerTokenProveIxs, admin);
       }
@@ -899,10 +742,7 @@ describe("Edge test", () => {
       // Initialize all bin array and position, transaction order can be in sequence or not
       {
         for (const groupIx of initializeBinArraysAndPositionIxs) {
-          await sendTransaction(svm, groupIx, admin).catch((e) => {
-            console.error(e);
-            throw e;
-          });
+          await sendTransaction(svm, groupIx, admin);
         }
       }
 
@@ -911,17 +751,14 @@ describe("Edge test", () => {
       {
         // Deposit to positions created in above step. The add liquidity order can be in sequence or not.
         for (const groupIx of addLiquidityIxs) {
-          await sendTransaction(svm, groupIx, admin).catch((e) => {
-            console.error(e);
-            throw e;
-          });
+          await sendTransaction(svm, groupIx, admin);
         }
       }
 
       const afterTokenXBalance = getBalance(svm, userTOKEN);
 
       const actualDepositedAmount = beforeTokenXBalance - afterTokenXBalance;
-      console.log(actualDepositedAmount.toString());
+
       expect(actualDepositedAmount.toString()).toEqual(seedAmount.toString());
 
       const positions = await pair.getPositionsByUserAndLbPair(
@@ -940,38 +777,6 @@ describe("Edge test", () => {
           lockReleaseSlot.toString(),
         );
       }
-
-      let binArrays = await pair.getBinArrays();
-      binArrays = binArrays.sort((a, b) =>
-        a.account.index < b.account.index
-          ? -1
-          : a.account.index > b.account.index
-            ? 1
-            : 0,
-      );
-
-      const binLiquidities = binArrays
-        .map((ba) => {
-          const [lowerBinId, upperBinId] = getBinArrayLowerUpperBinId(
-            ba.account.index,
-          );
-          const binWithLiquidity: [number, number][] = [];
-          for (let i = lowerBinId; i <= upperBinId; i++) {
-            const binAmountX = ba.account.bins[i - lowerBinId].amountX;
-            const binPrice = getPriceOfBinByBinId(i, pair.lbPair.binStep);
-            const liquidity = new Decimal(binAmountX.toString())
-              .mul(binPrice)
-              .floor()
-              .toNumber();
-            binWithLiquidity.push([i, liquidity]);
-          }
-          return binWithLiquidity;
-        })
-        .flat();
-
-      console.log(binLiquidities.filter((b) => b[1] > 0).reverse());
-      console.log(binLiquidities.filter((b) => b[1] > 0));
-      console.log(babar(binLiquidities));
     });
   });
 });

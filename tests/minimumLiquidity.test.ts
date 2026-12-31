@@ -64,10 +64,10 @@ async function createPair(user: KeyPairSigner, activeId: number) {
     1,
     false,
     user,
-    null,
-    null,
+    undefined,
+    undefined,
     ConcreteFunctionType.LimitOrder,
-    null,
+    undefined,
     { cluster: "localhost" },
   );
   await sendTransaction(svm, initTx.instructions, user);

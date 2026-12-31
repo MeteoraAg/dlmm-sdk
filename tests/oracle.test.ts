@@ -300,8 +300,8 @@ describe("DynamicOracle", () => {
         observations: standardObs(),
       });
       const result = oracle.getActiveIdByTime(100n, 300n);
-      expect(result.value).toBe(100n);
-      expect(result.duration).toBe(200n);
+      expect(result!.value).toBe(100n);
+      expect(result!.duration).toBe(200n);
     });
   });
 
@@ -317,8 +317,8 @@ describe("DynamicOracle", () => {
       // cumId(100)=10000, cumId(400)=30000+100*100=40000
       // TWAP = (40000 - 10000) / 300 = 100
       const result = oracle.getActiveId(400n);
-      expect(result.value).toBe(100n);
-      expect(result.duration).toBe(300n);
+      expect(result!.value).toBe(100n);
+      expect(result!.duration).toBe(300n);
     });
   });
 
@@ -333,8 +333,8 @@ describe("DynamicOracle", () => {
       });
       const result = oracle.getPriceByTime(100n, 300n);
       const expectedPrice = getPriceOfBinByBinId(100, 10);
-      expect(result.value.eq(expectedPrice)).toBe(true);
-      expect(result.duration).toBe(200n);
+      expect(result!.value.eq(expectedPrice)).toBe(true);
+      expect(result!.duration).toBe(200n);
     });
   });
 
@@ -360,8 +360,8 @@ describe("DynamicOracle", () => {
         .floor()
         .div(quoteAdjustment);
 
-      expect(result.value.eq(expectedUiPrice)).toBe(true);
-      expect(result.duration).toBe(200n);
+      expect(result!.value.eq(expectedUiPrice)).toBe(true);
+      expect(result!.duration).toBe(200n);
     });
   });
 });

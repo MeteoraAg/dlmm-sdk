@@ -1,6 +1,3 @@
-import babar from "babar";
-import { SCALE_OFFSET } from "../src/constants";
-import { getQPriceFromId } from "../src/math";
 import {
   AmountIntoBin,
   RebalancePosition,
@@ -15,7 +12,7 @@ import {
 } from "../src/math";
 import { BalancedStrategyBuilder } from "../src/helpers/rebalanceStrategy";
 import { PositionData, StrategyType } from "../src/types";
-import { assertionWithTolerance } from "./helper";
+import { assertionWithTolerance } from "./helpers";
 
 function assertBinDepositResult(
   activeId: number,
@@ -36,11 +33,9 @@ function assertBinDepositResult(
   for (let i = 0; i < amountInBins.length; i++) {
     const { binId, amountX, amountY } = amountInBins[i];
 
-    // 1. Check bin range
     expect(binId >= minBinId).toBeTruthy();
     expect(binId <= maxBinId).toBeTruthy();
 
-    // 2. Check amount
     if (binId < activeId) {
       expect(amountY > 0n).toBeTruthy();
       expect(amountX === 0n).toBeTruthy();
@@ -61,47 +56,8 @@ function assertBinDepositResult(
     totalAmountY = totalAmountY + amountY;
   }
 
-  // 3. Assert total amount
   assertionWithTolerance(totalAmountX, amountX, tolerance);
   assertionWithTolerance(totalAmountY, amountY, tolerance);
-}
-
-function logLiquidityInfo(
-  amountX: bigint,
-  amountY: bigint,
-  amountInBins: AmountIntoBin[],
-  binStep: number,
-) {
-  const { totalAmountX, totalAmountY } = amountInBins.reduce(
-    (total, { amountX, amountY }) => {
-      return {
-        totalAmountX: total.totalAmountX + amountX,
-        totalAmountY: total.totalAmountY + amountY,
-      };
-    },
-    { totalAmountX: 0n, totalAmountY: 0n },
-  );
-
-  console.log(
-    "Total amount X",
-    totalAmountX.toString(),
-    "Amount X",
-    amountX.toString(),
-  );
-  console.log(
-    "Total amount Y",
-    totalAmountY.toString(),
-    "Amount Y",
-    amountY.toString(),
-  );
-
-  const liquidities = amountInBins.map(({ amountX, amountY, binId }) => {
-    const qPrice = getQPriceFromId(binId, binStep);
-    return (((amountX * qPrice) >> BigInt(SCALE_OFFSET)) + amountY).toString();
-  });
-
-  console.log(babar(liquidities.map((liq, idx) => [idx, Number(liq)])));
-  console.log("Liquidity distribution", JSON.stringify(liquidities));
 }
 
 describe("Rebalance liquidity parameter builder", () => {
@@ -168,7 +124,6 @@ describe("Rebalance liquidity parameter builder", () => {
     });
 
     it("budgets the fees only when it claims them", () => {
-      const defaultAddress = "11111111111111111111111111111111";
       const owner = "So11111111111111111111111111111111111111112";
       const other = "SysvarC1ock11111111111111111111111111111111";
       const build = (feeOwner: string, fee: bigint) =>
@@ -477,8 +432,6 @@ describe("Rebalance liquidity parameter builder", () => {
         favorXInActiveBin,
       );
 
-      logLiquidityInfo(amountX, amountY, amountInBins, binStep);
-
       assertBinDepositResult(
         activeId,
         minDeltaId,
@@ -540,8 +493,6 @@ describe("Rebalance liquidity parameter builder", () => {
         favorXInActiveBin,
       );
 
-      logLiquidityInfo(amountX, amountY, amountInBins, binStep);
-
       assertBinDepositResult(
         activeId,
         minDeltaId,
@@ -583,8 +534,6 @@ describe("Rebalance liquidity parameter builder", () => {
         binStep,
         favorXInActiveBin,
       );
-
-      logLiquidityInfo(amountX, amountY, amountInBins, binStep);
 
       assertBinDepositResult(
         activeId,
@@ -647,8 +596,6 @@ describe("Rebalance liquidity parameter builder", () => {
         favorXInActiveBin,
       );
 
-      logLiquidityInfo(amountX, amountY, amountInBins, binStep);
-
       assertBinDepositResult(
         activeId,
         minDeltaId,
@@ -690,8 +637,6 @@ describe("Rebalance liquidity parameter builder", () => {
         binStep,
         favorXInActiveBin,
       );
-
-      logLiquidityInfo(amountX, amountY, amountInBins, binStep);
 
       assertBinDepositResult(
         activeId,
@@ -735,8 +680,6 @@ describe("Rebalance liquidity parameter builder", () => {
         favorXInActiveBin,
       );
 
-      logLiquidityInfo(amountX, amountY, amountInBins, binStep);
-
       assertBinDepositResult(
         activeId,
         minDeltaId,
@@ -779,8 +722,6 @@ describe("Rebalance liquidity parameter builder", () => {
         favorXInActiveBin,
       );
 
-      logLiquidityInfo(amountX, amountY, amountInBins, binStep);
-
       assertBinDepositResult(
         activeId,
         minDeltaId,
@@ -822,8 +763,6 @@ describe("Rebalance liquidity parameter builder", () => {
         binStep,
         favorXInActiveBin,
       );
-
-      logLiquidityInfo(amountX, amountY, amountInBins, binStep);
 
       assertBinDepositResult(
         activeId,
@@ -975,8 +914,6 @@ describe("Rebalance liquidity parameter builder", () => {
         favorXInActiveBin,
       );
 
-      logLiquidityInfo(amountX, amountY, amountInBins, binStep);
-
       assertBinDepositResult(
         activeId,
         minDeltaId,
@@ -1038,8 +975,6 @@ describe("Rebalance liquidity parameter builder", () => {
         favorXInActiveBin,
       );
 
-      logLiquidityInfo(amountX, amountY, amountInBins, binStep);
-
       assertBinDepositResult(
         activeId,
         minDeltaId,
@@ -1082,8 +1017,6 @@ describe("Rebalance liquidity parameter builder", () => {
         binStep,
         favorXInActiveBin,
       );
-
-      logLiquidityInfo(amountX, amountY, amountInBins, binStep);
 
       assertBinDepositResult(
         activeId,
@@ -1146,8 +1079,6 @@ describe("Rebalance liquidity parameter builder", () => {
         favorXInActiveBin,
       );
 
-      logLiquidityInfo(amountX, amountY, amountInBins, binStep);
-
       assertBinDepositResult(
         activeId,
         minDeltaId,
@@ -1189,8 +1120,6 @@ describe("Rebalance liquidity parameter builder", () => {
         binStep,
         favorXInActiveBin,
       );
-
-      logLiquidityInfo(amountX, amountY, amountInBins, binStep);
 
       assertBinDepositResult(
         activeId,
@@ -1234,8 +1163,6 @@ describe("Rebalance liquidity parameter builder", () => {
         favorXInActiveBin,
       );
 
-      logLiquidityInfo(amountX, amountY, amountInBins, binStep);
-
       assertBinDepositResult(
         activeId,
         minDeltaId,
@@ -1278,8 +1205,6 @@ describe("Rebalance liquidity parameter builder", () => {
         favorXInActiveBin,
       );
 
-      logLiquidityInfo(amountX, amountY, amountInBins, binStep);
-
       assertBinDepositResult(
         activeId,
         minDeltaId,
@@ -1321,8 +1246,6 @@ describe("Rebalance liquidity parameter builder", () => {
         binStep,
         favorXInActiveBin,
       );
-
-      logLiquidityInfo(amountX, amountY, amountInBins, binStep);
 
       assertBinDepositResult(
         activeId,
@@ -1370,8 +1293,6 @@ describe("Rebalance liquidity parameter builder", () => {
         favorXInActiveBin,
       );
 
-      logLiquidityInfo(amountX, amountY, amountInBins, binStep);
-
       assertBinDepositResult(
         activeId,
         minDeltaId,
@@ -1413,8 +1334,6 @@ describe("Rebalance liquidity parameter builder", () => {
         binStep,
         favorXInActiveBin,
       );
-
-      logLiquidityInfo(amountX, amountY, amountInBins, binStep);
 
       assertBinDepositResult(
         activeId,
@@ -1477,8 +1396,6 @@ describe("Rebalance liquidity parameter builder", () => {
         favorXInActiveBin,
       );
 
-      logLiquidityInfo(amountX, amountY, amountInBins, binStep);
-
       assertBinDepositResult(
         activeId,
         minDeltaId,
@@ -1521,8 +1438,6 @@ describe("Rebalance liquidity parameter builder", () => {
         favorXInActiveBin,
       );
 
-      logLiquidityInfo(amountX, amountY, amountInBins, binStep);
-
       assertBinDepositResult(
         activeId,
         minDeltaId,
@@ -1564,8 +1479,6 @@ describe("Rebalance liquidity parameter builder", () => {
         binStep,
         favorXInActiveBin,
       );
-
-      logLiquidityInfo(amountX, amountY, amountInBins, binStep);
 
       assertBinDepositResult(
         activeId,
@@ -1628,8 +1541,6 @@ describe("Rebalance liquidity parameter builder", () => {
         favorXInActiveBin,
       );
 
-      logLiquidityInfo(amountX, amountY, amountInBins, binStep);
-
       assertBinDepositResult(
         activeId,
         minDeltaId,
@@ -1671,8 +1582,6 @@ describe("Rebalance liquidity parameter builder", () => {
         binStep,
         favorXInActiveBin,
       );
-
-      logLiquidityInfo(amountX, amountY, amountInBins, binStep);
 
       assertBinDepositResult(
         activeId,
@@ -1726,8 +1635,6 @@ describe("Rebalance liquidity parameter builder", () => {
         amountY,
         1000n,
       );
-
-      logLiquidityInfo(amountX, amountY, amountInBins, binStep);
     });
 
     it("Both side with X in active bin", () => {
@@ -1759,8 +1666,6 @@ describe("Rebalance liquidity parameter builder", () => {
         binStep,
         favorXInActiveBin,
       );
-
-      logLiquidityInfo(amountX, amountY, amountInBins, binStep);
 
       assertBinDepositResult(
         activeId,
@@ -1803,8 +1708,6 @@ describe("Rebalance liquidity parameter builder", () => {
         binStep,
         favorXInActiveBin,
       );
-
-      logLiquidityInfo(amountX, amountY, amountInBins, binStep);
 
       assertBinDepositResult(
         activeId,

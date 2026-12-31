@@ -29,9 +29,6 @@ describe("Decode", () => {
     if (!clockAccount.exists) throw new Error("clock sysvar not found");
     const clock = ClockLayout.decode(clockAccount.data);
 
-    console.log(clock.slot.toString());
-    console.log(clock.unixTimestamp.toString());
-
     const secondDiff = Math.abs(currentTime - Number(clock.unixTimestamp));
 
     expect(clock.slot).toBeGreaterThan(0n);

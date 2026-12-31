@@ -37,8 +37,9 @@ import {
   LOCAL_ADMIN_KEYPAIR,
   mintTo,
   sendTransaction,
+  createWhitelistOperator,
+  OperatorPermission,
 } from "./helpers";
-import { createWhitelistOperator, OperatorPermission } from "./helper";
 
 const programAddress = LBCLMM_PROGRAM_IDS["localhost"];
 const opt = { cluster: "localhost" as const };

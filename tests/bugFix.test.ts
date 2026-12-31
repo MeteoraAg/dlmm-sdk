@@ -79,7 +79,6 @@ import {
   REBALANCE_LIQUIDITY_DISCRIMINATOR,
   type PositionV2,
 } from "../src/generated";
-import { swap } from "./helper";
 import {
   advanceTimeBy,
   createAndFundWallet,
@@ -95,6 +94,7 @@ import {
   mintTo,
   sendTransaction,
   TRANSFER_HOOK_COUNTER_PROGRAM_ADDRESS,
+  swap,
 } from "./helpers";
 
 let svm: LiteSVM;
@@ -147,10 +147,10 @@ async function createMintAndPair(
     1,
     false,
     keypair,
-    null,
-    null,
+    undefined,
+    undefined,
     ConcreteFunctionType.LimitOrder,
-    null,
+    undefined,
     {
       cluster: "localhost",
     },
@@ -365,8 +365,7 @@ describe("Bug fixes", () => {
     );
     const pos = userPositions.find(
       (p) => p.publicKey === positionKeypair.address,
-    );
-    // position has no liquidity
+    )!;
     expect(Number(pos.positionData.totalXAmount)).toBe(0);
     expect(Number(pos.positionData.totalYAmount)).toBe(0);
 
@@ -577,9 +576,9 @@ describe("Bug fixes", () => {
       const ix = getGoToABinInstruction(
         {
           lbPair: dlmm.pubkey,
-          binArrayBitmapExtension: null,
-          fromBinArray: null,
-          toBinArray: null,
+          binArrayBitmapExtension: undefined,
+          fromBinArray: undefined,
+          toBinArray: undefined,
           eventAuthority,
           program: programAddress,
           binId,
@@ -1134,7 +1133,7 @@ describe("Bug fixes", () => {
       const bins = await readBins(dlmm, c.lo, c.hi);
       for (let binId = c.lo; binId <= c.hi; binId++) {
         const expected = preview.find((bin) => bin.binId === binId);
-        const bin = bins.get(binId);
+        const bin = bins.get(binId)!;
         expect([binId, bin.amountX, bin.amountY]).toEqual([
           binId,
           expected?.amountX ?? 0n,
@@ -1187,10 +1186,10 @@ describe("Bug fixes", () => {
         1,
         false,
         user,
-        null,
-        null,
+        undefined,
+        undefined,
         ConcreteFunctionType.LimitOrder,
-        null,
+        undefined,
         { cluster: "localhost" },
       );
       await sendTransaction(svm, createTx.instructions, user);
@@ -1259,12 +1258,12 @@ describe("Bug fixes", () => {
       const bins = await readBins(dlmm, -3, 3);
       for (const binId of binIds) {
         const expected = preview.find((bin) => bin.binId === binId);
-        const bin = bins.get(binId);
+        const bin = bins.get(binId)!;
         expect([feeBps, binId, bin.amountX, bin.amountY]).toEqual([
           feeBps,
           binId,
-          expected.amountX,
-          expected.amountY,
+          expected!.amountX,
+          expected!.amountY,
         ]);
       }
     }
@@ -1646,10 +1645,10 @@ describe("Bug fixes", () => {
         (ix) =>
           ix.data &&
           INITIALIZE_BIN_ARRAY_DISCRIMINATOR.every(
-            (byte, i) => ix.data[i] === byte,
+            (byte, i) => ix.data?.[i] === byte,
           ),
       )
-      .map((ix) => ix.accounts[1].address);
+      .map((ix) => ix.accounts![1].address);
     expect(new Set(initialized).size).toBe(initialized.length);
     expect(seed.costBreakdown.totalBinArraysCount).toBe(
       BigInt(initialized.length),

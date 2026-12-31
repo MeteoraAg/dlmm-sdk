@@ -1,4 +1,13 @@
-import { createKeyPairSignerFromBytes } from "@solana/kit";
+import {
+  createKeyPairSignerFromBytes,
+  type Address,
+  type KeyPairSigner,
+} from "@solana/kit";
+import { SYSTEM_PROGRAM_ADDRESS } from "@solana-program/system";
+import type { LiteSVM } from "litesvm";
+import { getCreateOperatorAccountInstruction } from "../../src/generated";
+import { deriveOperator } from "../../src/helpers";
+import { sendTransaction } from "./svm";
 
 // bossj3JvwiNK7pvjr149DqdtJxf2gdygbcmEPTkb2F1
 export const LOCAL_ADMIN_KEYPAIR = await createKeyPairSignerFromBytes(
@@ -9,3 +18,61 @@ export const LOCAL_ADMIN_KEYPAIR = await createKeyPairSignerFromBytes(
     178, 74, 80, 54, 14, 77, 78, 226, 57, 47, 122, 166, 165, 57, 144,
   ]),
 );
+
+export enum OperatorPermission {
+  InitializePresetParameter,
+  ClosePresetParameter,
+  SetPairStatus,
+  UpdateFeeParameters,
+  SetActivationPoint,
+  InitializePermissionedPool,
+  InitializeTokenBadge,
+  CloseTokenBadge,
+  InitializeReward,
+  UpdateRewardFunder,
+  UpdateRewardDuration,
+  ResetTombstoneFields,
+  ClaimProtocolFee,
+  ZapProtocolFee,
+}
+
+export function encodeOperatorPermissions(
+  permissions: OperatorPermission[],
+): bigint {
+  return permissions.reduce((acc, perm) => {
+    return acc | (1n << BigInt(perm));
+  }, 0n);
+}
+
+export async function createWhitelistOperator(
+  svm: LiteSVM,
+  admin: KeyPairSigner,
+  whitelistOperator: Address,
+  permissions: OperatorPermission[],
+  programAddress: Address,
+) {
+  const encodedPermissions = encodeOperatorPermissions(permissions);
+
+  const operatorPda = await deriveOperator(whitelistOperator, programAddress);
+
+  const operatorAccount = svm.getAccount(operatorPda);
+  if (operatorAccount.exists) {
+    return operatorPda;
+  }
+
+  const createWhitelistOperatorIx = getCreateOperatorAccountInstruction(
+    {
+      signer: admin,
+      payer: admin,
+      operator: operatorPda,
+      whitelistedSigner: whitelistOperator,
+      systemProgram: SYSTEM_PROGRAM_ADDRESS,
+      permission: encodedPermissions,
+    },
+    { programAddress },
+  );
+
+  await sendTransaction(svm, [createWhitelistOperatorIx], admin);
+
+  return operatorPda;
+}
