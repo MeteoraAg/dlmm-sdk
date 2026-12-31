@@ -1,5 +1,4 @@
 use crate::*;
-use anchor_client::solana_sdk;
 
 #[derive(Debug, Parser)]
 pub struct IncreaseOracleLengthParams {
@@ -17,13 +16,13 @@ pub async fn execute_increase_oracle_length<C: Deref<Target = impl Signer> + Clo
         length_to_add,
     } = params;
 
-    let (oracle, _) = derive_oracle_pda(lb_pair);
-    let (event_authority, _bump) = derive_event_authority_pda();
+    let oracle = derive_oracle_pda(lb_pair);
+    let event_authority = derive_event_authority_pda();
 
     let accounts = dlmm::client::accounts::IncreaseOracleLength {
         funder: program.payer(),
         oracle,
-        system_program: solana_sdk::system_program::ID,
+        system_program: anchor_lang::system_program::ID,
         event_authority,
         program: dlmm::ID,
     }

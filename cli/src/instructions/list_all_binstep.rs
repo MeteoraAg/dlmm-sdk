@@ -1,7 +1,7 @@
 use anchor_lang::Discriminator;
-use solana_client::{
-    rpc_config::{RpcAccountInfoConfig, RpcProgramAccountsConfig},
-    rpc_filter::{Memcmp, RpcFilterType},
+use solana_rpc_client_api::{
+    config::{RpcAccountInfoConfig, RpcProgramAccountsConfig},
+    filter::{Memcmp, RpcFilterType},
 };
 
 use crate::*;
@@ -20,39 +20,37 @@ pub async fn execute_list_all_bin_step<C: Deref<Target = impl Signer> + Clone>(
         ..Default::default()
     };
 
-    let preset_parameter_keys = rpc_client
-        .get_program_accounts_with_config(
-            &dlmm::ID,
-            RpcProgramAccountsConfig {
-                filters: Some(vec![RpcFilterType::Memcmp(Memcmp::new_base58_encoded(
-                    0,
-                    PresetParameter::DISCRIMINATOR,
-                ))]),
-                account_config: account_config.clone(),
-                ..Default::default()
-            },
-        )
-        .await?
-        .into_iter()
-        .map(|(key, _)| key)
-        .collect::<Vec<_>>();
+    let preset_parameter_keys = fetch_program_accounts(
+        &rpc_client,
+        RpcProgramAccountsConfig {
+            filters: Some(vec![RpcFilterType::Memcmp(Memcmp::new_base58_encoded(
+                0,
+                PresetParameter::DISCRIMINATOR,
+            ))]),
+            account_config: account_config.clone(),
+            ..Default::default()
+        },
+    )
+    .await?
+    .into_iter()
+    .map(|(key, _)| key)
+    .collect::<Vec<_>>();
 
-    let preset_parameter_v2_keys = rpc_client
-        .get_program_accounts_with_config(
-            &dlmm::ID,
-            RpcProgramAccountsConfig {
-                filters: Some(vec![RpcFilterType::Memcmp(Memcmp::new_base58_encoded(
-                    0,
-                    PresetParameter2::DISCRIMINATOR,
-                ))]),
-                account_config,
-                ..Default::default()
-            },
-        )
-        .await?
-        .into_iter()
-        .map(|(key, _)| key)
-        .collect::<Vec<_>>();
+    let preset_parameter_v2_keys = fetch_program_accounts(
+        &rpc_client,
+        RpcProgramAccountsConfig {
+            filters: Some(vec![RpcFilterType::Memcmp(Memcmp::new_base58_encoded(
+                0,
+                PresetParameter2::DISCRIMINATOR,
+            ))]),
+            account_config,
+            ..Default::default()
+        },
+    )
+    .await?
+    .into_iter()
+    .map(|(key, _)| key)
+    .collect::<Vec<_>>();
 
     let all_versioned_keys = [preset_parameter_keys, preset_parameter_v2_keys].concat();
 
@@ -81,7 +79,7 @@ pub async fn execute_list_all_bin_step<C: Deref<Target = impl Signer> + Clone>(
                 let base_fee = (u128::from(bin_step)
                     * u128::from(base_factor).pow(base_fee_power_factor.into())
                     * 1000) as f64
-                    / FEE_PRECISION as f64;
+                    / FEE_DENOMINATOR as f64;
 
                 println!(
                     "Preset Pubkey: {}. Bin step {}. Base fee: {}%",

@@ -56,20 +56,20 @@ pub async fn execute_initialize_lb_pair2<C: Deref<Target = impl Signer> + Clone>
     let computed_active_id = get_id_from_price(bin_step, &price_per_lamport, Rounding::Up)
         .context("get_id_from_price overflow")?;
 
-    let (lb_pair, _bump) =
+    let lb_pair =
         derive_lb_pair_with_preset_parameter_key(preset_parameter, token_mint_x, token_mint_y);
 
     if program.rpc().get_account_data(&lb_pair).await.is_ok() {
         return Ok(lb_pair);
     }
 
-    let (reserve_x, _bump) = derive_reserve_pda(token_mint_x, lb_pair);
-    let (reserve_y, _bump) = derive_reserve_pda(token_mint_y, lb_pair);
-    let (oracle, _bump) = derive_oracle_pda(lb_pair);
+    let reserve_x = derive_reserve_pda(token_mint_x, lb_pair);
+    let reserve_y = derive_reserve_pda(token_mint_y, lb_pair);
+    let oracle = derive_oracle_pda(lb_pair);
 
-    let (event_authority, _bump) = derive_event_authority_pda();
-    let (token_badge_x, _bump) = derive_token_badge_pda(token_mint_x);
-    let (token_badge_y, _bump) = derive_token_badge_pda(token_mint_y);
+    let event_authority = derive_event_authority_pda();
+    let token_badge_x = derive_token_badge_pda(token_mint_x);
+    let token_badge_y = derive_token_badge_pda(token_mint_y);
 
     let accounts = rpc_client
         .get_multiple_accounts(&[token_badge_x, token_badge_y])
@@ -101,7 +101,7 @@ pub async fn execute_initialize_lb_pair2<C: Deref<Target = impl Signer> + Clone>
         token_program_x: token_mint_base_account.owner,
         token_program_y: token_mint_quote_account.owner,
         preset_parameter,
-        system_program: solana_sdk::system_program::ID,
+        system_program: anchor_lang::system_program::ID,
         event_authority,
         program: dlmm::ID,
     }

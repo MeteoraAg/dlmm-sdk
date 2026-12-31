@@ -18,9 +18,9 @@ pub async fn execute_update_reward_funder<C: Deref<Target = impl Signer> + Clone
         funder,
     } = params;
 
-    let (event_authority, _bump) = derive_event_authority_pda();
+    let event_authority = derive_event_authority_pda();
 
-    let (operator, _bump) = derive_operator_pda(program.payer());
+    let operator = derive_operator_pda(program.payer());
 
     let accounts = dlmm::client::accounts::UpdateRewardFunder {
         lb_pair,

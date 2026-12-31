@@ -1,5 +1,4 @@
 use crate::*;
-use commons::dlmm::accounts::{LbPair, PositionV2};
 use instructions::*;
 
 #[derive(Debug, Parser)]
@@ -36,7 +35,7 @@ pub async fn execute_add_liquidity<C: Deref<Target = impl Signer> + Clone>(
     } = params;
 
     // Sort by bin id
-    bin_liquidity_distribution.sort_by(|a, b| a.0.cmp(&b.0));
+    bin_liquidity_distribution.sort_by_key(|a| a.0);
 
     let rpc_client = program.rpc();
 
@@ -94,7 +93,7 @@ pub async fn execute_add_liquidity<C: Deref<Target = impl Signer> + Clone>(
     )
     .await?;
 
-    let (bin_array_bitmap_extension, _bump) = derive_bin_array_bitmap_extension(lb_pair);
+    let bin_array_bitmap_extension = derive_bin_array_bitmap_extension(lb_pair);
 
     let bin_array_bitmap_extension = rpc_client
         .get_account(&bin_array_bitmap_extension)
@@ -104,7 +103,7 @@ pub async fn execute_add_liquidity<C: Deref<Target = impl Signer> + Clone>(
         .map(|_| bin_array_bitmap_extension)
         .or(Some(dlmm::ID));
 
-    let (event_authority, _bump) = derive_event_authority_pda();
+    let event_authority = derive_event_authority_pda();
 
     let main_accounts = dlmm::client::accounts::AddLiquidity2 {
         lb_pair,
@@ -124,20 +123,23 @@ pub async fn execute_add_liquidity<C: Deref<Target = impl Signer> + Clone>(
     }
     .to_account_metas(None);
 
-    let mut remaining_accounts_info = RemainingAccountsInfo { slices: vec![] };
-    let mut remaining_accounts = vec![];
-
-    if let Some((slices, transfer_hook_remaining_accounts)) =
-        get_potential_token_2022_related_ix_data_and_accounts(
-            &lb_pair_state,
-            program.rpc(),
-            ActionType::Liquidity,
-        )
-        .await?
-    {
-        remaining_accounts_info.slices = slices;
-        remaining_accounts.extend(transfer_hook_remaining_accounts);
-    };
+    let (remaining_accounts_info, mut remaining_accounts) = fetch_pair_transfer_hooks(
+        &rpc_client,
+        &lb_pair_state,
+        TransferHookContext {
+            source: user_token_x,
+            destination: lb_pair_state.reserve_x,
+            authority: program.payer(),
+            amount: amount_x,
+        },
+        TransferHookContext {
+            source: user_token_y,
+            destination: lb_pair_state.reserve_y,
+            authority: program.payer(),
+            amount: amount_y,
+        },
+    )
+    .await?;
 
     remaining_accounts.extend(bin_arrays_account_meta);
 

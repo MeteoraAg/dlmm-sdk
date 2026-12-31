@@ -1,8 +1,7 @@
 use anchor_lang::Discriminator;
-use commons::dlmm::{accounts::PresetParameter2, types::InitPresetParametersIx};
-use solana_client::{
-    rpc_config::{RpcAccountInfoConfig, RpcProgramAccountsConfig},
-    rpc_filter::{Memcmp, RpcFilterType},
+use solana_rpc_client_api::{
+    config::{RpcAccountInfoConfig, RpcProgramAccountsConfig},
+    filter::{Memcmp, RpcFilterType},
 };
 
 use crate::*;
@@ -48,41 +47,39 @@ pub async fn execute_initialize_preset_parameter<C: Deref<Target = impl Signer> 
 
     let rpc_client = program.rpc();
 
-    let preset_parameter_v2_count = rpc_client
-        .get_program_accounts_with_config(
-            &dlmm::ID,
-            RpcProgramAccountsConfig {
-                filters: Some(vec![RpcFilterType::Memcmp(Memcmp::new_base58_encoded(
-                    0,
-                    PresetParameter2::DISCRIMINATOR,
-                ))]),
-                account_config: RpcAccountInfoConfig {
-                    encoding: Some(UiAccountEncoding::Base64),
-                    data_slice: Some(UiDataSliceConfig {
-                        offset: 0,
-                        length: 0,
-                    }),
-                    ..Default::default()
-                },
+    let preset_parameter_v2_count = fetch_program_accounts(
+        &rpc_client,
+        RpcProgramAccountsConfig {
+            filters: Some(vec![RpcFilterType::Memcmp(Memcmp::new_base58_encoded(
+                0,
+                PresetParameter2::DISCRIMINATOR,
+            ))]),
+            account_config: RpcAccountInfoConfig {
+                encoding: Some(UiAccountEncoding::Base64),
+                data_slice: Some(UiDataSliceConfig {
+                    offset: 0,
+                    length: 0,
+                }),
                 ..Default::default()
             },
-        )
-        .await?
-        .len();
+            ..Default::default()
+        },
+    )
+    .await?
+    .len();
 
     let index = preset_parameter_v2_count as u16;
 
-    let (preset_parameter, _bump) =
-        derive_preset_parameter_pda_v2(preset_parameter_v2_count as u16);
+    let preset_parameter = derive_preset_parameter_pda_v2(preset_parameter_v2_count as u16);
 
-    let (operator, _bump) = derive_operator_pda(program.payer());
+    let operator = derive_operator_pda(program.payer());
 
     let accounts = dlmm::client::accounts::InitializePresetParameter {
         preset_parameter,
         operator,
         signer: program.payer(),
         payer: program.payer(),
-        system_program: solana_sdk::system_program::ID,
+        system_program: anchor_lang::system_program::ID,
     }
     .to_account_metas(None);
 

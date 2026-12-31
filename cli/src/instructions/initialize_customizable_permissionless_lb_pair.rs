@@ -85,17 +85,17 @@ pub async fn execute_initialize_customizable_permissionless_lb_pair<
             .context("get_id_from_price overflow"),
     }?;
 
-    let (lb_pair, _bump) = derive_customizable_permissionless_lb_pair(token_mint_x, token_mint_y);
+    let lb_pair = derive_customizable_permissionless_lb_pair(token_mint_x, token_mint_y);
 
     if program.rpc().get_account_data(&lb_pair).await.is_ok() {
         return Ok(lb_pair);
     }
 
-    let (reserve_x, _bump) = derive_reserve_pda(token_mint_x, lb_pair);
-    let (reserve_y, _bump) = derive_reserve_pda(token_mint_y, lb_pair);
-    let (oracle, _bump) = derive_oracle_pda(lb_pair);
+    let reserve_x = derive_reserve_pda(token_mint_x, lb_pair);
+    let reserve_y = derive_reserve_pda(token_mint_y, lb_pair);
+    let oracle = derive_oracle_pda(lb_pair);
 
-    let (event_authority, _bump) = derive_event_authority_pda();
+    let event_authority = derive_event_authority_pda();
 
     let user_token_x = get_or_create_ata(
         program,
@@ -124,7 +124,7 @@ pub async fn execute_initialize_customizable_permissionless_lb_pair<
         token_mint_y,
         oracle,
         funder: program.payer(),
-        system_program: solana_sdk::system_program::ID,
+        system_program: anchor_lang::system_program::ID,
         token_program: token_mint_base_account.owner,
         event_authority,
         user_token_x,

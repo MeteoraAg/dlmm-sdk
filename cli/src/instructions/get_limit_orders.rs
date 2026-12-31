@@ -1,9 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use crate::*;
-use commons::dlmm::accounts::{BinArray, LimitOrder};
-use commons::extensions::limit_order::{LimitOrderExtension, ParsedLimitOrder};
-use solana_client::rpc_config::{RpcAccountInfoConfig, RpcProgramAccountsConfig};
+use solana_rpc_client_api::config::{RpcAccountInfoConfig, RpcProgramAccountsConfig};
 
 #[derive(Debug, Parser)]
 pub struct GetLimitOrdersParams {
@@ -35,9 +33,7 @@ pub async fn execute_get_limit_orders<C: Deref<Target = impl Signer> + Clone>(
         ..Default::default()
     };
 
-    let lo_accounts = rpc_client
-        .get_program_accounts_with_config(&dlmm::ID, config)
-        .await?;
+    let lo_accounts = fetch_program_accounts(&rpc_client, config).await?;
 
     if lo_accounts.is_empty() {
         println!(
@@ -49,11 +45,10 @@ pub async fn execute_get_limit_orders<C: Deref<Target = impl Signer> + Clone>(
 
     // 2. Decode bin IDs and derive bin array coverage
     let mut all_bin_array_indexes = HashSet::new();
-    for (_pubkey, account) in &lo_accounts {
-        let bin_ids = LimitOrder::get_bin_ids(&account.data)?;
-        let indexes = LimitOrder::get_bin_array_indexes_coverage(&bin_ids)?;
-        for idx in indexes {
-            all_bin_array_indexes.insert(idx);
+    for (_pubkey, data) in &lo_accounts {
+        let (_, bins) = LimitOrder::split_data(data)?;
+        for bin in bins {
+            all_bin_array_indexes.insert(BinArray::bin_id_to_bin_array_index(bin.bin_id)?);
         }
     }
 
@@ -65,31 +60,18 @@ pub async fn execute_get_limit_orders<C: Deref<Target = impl Signer> + Clone>(
     };
     let all_bin_array_pubkeys: Vec<Pubkey> = all_bin_array_indexes
         .iter()
-        .map(|&idx| derive_bin_array_pda(lb_pair, idx.into()).0)
+        .map(|&idx| derive_bin_array_pda(lb_pair, idx.into()))
         .collect();
-    let accounts_to_fetch: Vec<Pubkey> = [vec![lb_pair], all_bin_array_pubkeys].concat();
 
-    // Batch fetch in chunks of 100 (Solana RPC limit)
-    let mut fetched_accounts = Vec::with_capacity(accounts_to_fetch.len());
-    for chunk in accounts_to_fetch.chunks(100) {
-        let results = rpc_client.get_multiple_accounts(chunk).await?;
-        fetched_accounts.extend(results);
-    }
-
-    let lb_pair_account = fetched_accounts[0]
-        .as_ref()
-        .context("Failed to fetch lb pair account")?;
-    let lb_pair_state: LbPair = pod_read_unaligned_skip_disc(&lb_pair_account.data)?;
+    let lb_pair_state: LbPair = rpc_client
+        .get_account_and_deserialize(&lb_pair, |account| {
+            pod_read_unaligned_skip_disc(&account.data)
+        })
+        .await?;
 
     let collect_fee_mode = lb_pair_state.parameters.collect_fee_mode;
 
-    let mut bin_array_map: HashMap<i32, BinArray> = HashMap::new();
-    for (i, &idx) in all_bin_array_indexes.iter().enumerate() {
-        if let Some(account) = &fetched_accounts[1 + i] {
-            let bin_array: BinArray = pod_read_unaligned_skip_disc(&account.data)?;
-            bin_array_map.insert(idx, bin_array);
-        }
-    }
+    let bin_array_map = fetch_bin_arrays(&rpc_client, &all_bin_array_pubkeys).await?;
 
     // 4. Parse and display each limit order using ParsedLimitOrder
     println!(
@@ -100,15 +82,15 @@ pub async fn execute_get_limit_orders<C: Deref<Target = impl Signer> + Clone>(
     );
     println!();
 
-    for (lo_key, account) in &lo_accounts {
-        let parsed = ParsedLimitOrder::parse(&account.data, &bin_array_map, collect_fee_mode)?;
+    for (lo_key, data) in &lo_accounts {
+        let parsed = ParsedLimitOrder::parse(data, &bin_array_map, collect_fee_mode)?;
 
         println!("Limit Order: {}", lo_key);
 
-        for r in &parsed.result.bins {
+        for r in &parsed.bins {
             let side = if r.is_ask { "Ask" } else { "Bid" };
             println!(
-                "  Bin {} [{}] status={} empty={} deposit={} filled={} unfilled={} swapped={} feeX={} feeY={}",
+                "  Bin {} [{}] status={:?} empty={} deposit={} filled={} unfilled={} swapped={} feeX={} feeY={}",
                 r.bin_id,
                 side,
                 r.status,
@@ -122,7 +104,7 @@ pub async fn execute_get_limit_orders<C: Deref<Target = impl Signer> + Clone>(
             );
         }
 
-        let summary = &parsed.result.summary;
+        let summary = &parsed.summary;
         println!("  ---");
         println!(
             "  Total deposit:   X={} Y={}",
@@ -147,8 +129,7 @@ pub async fn execute_get_limit_orders<C: Deref<Target = impl Signer> + Clone>(
 
         println!(
             "  Withdrawable:    X={} Y={}",
-            summary.withdrawable_x(),
-            summary.withdrawable_y()
+            summary.withdrawable_x, summary.withdrawable_y
         );
         println!();
     }

@@ -1,5 +1,7 @@
 use crate::*;
 
+const ADMIN: Pubkey = Pubkey::from_str_const("3YyYuJDv6nxq94DLioHnh6dizBDy5vjhnbipUTNU4z6r");
+
 #[derive(Debug, Parser)]
 pub struct CloseOperatorAccountParams {
     /// Whitelisted signer pubkey whose operator PDA to close
@@ -14,7 +16,7 @@ pub async fn execute_close_operator_account<C: Deref<Target = impl Signer> + Clo
 ) -> Result<()> {
     let CloseOperatorAccountParams { whitelisted_signer } = params;
 
-    let (operator, _bump) = derive_operator_pda(whitelisted_signer);
+    let operator = derive_operator_pda(whitelisted_signer);
 
     let accounts = dlmm::client::accounts::CloseOperatorAccount {
         operator,

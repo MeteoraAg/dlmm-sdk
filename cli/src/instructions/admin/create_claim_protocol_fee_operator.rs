@@ -13,7 +13,7 @@ pub async fn execute_create_claim_protocol_fee_operator<C: Deref<Target = impl S
 ) -> Result<()> {
     let CreateClaimFeeOperatorParams { operator } = params;
 
-    let (operator_pda, _bump) = derive_operator_pda(operator);
+    let operator_pda = derive_operator_pda(operator);
 
     let accounts = dlmm::client::accounts::CreateOperatorAccount {
         operator: operator_pda,

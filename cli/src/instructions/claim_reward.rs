@@ -21,7 +21,7 @@ pub async fn execute_claim_reward<C: Deref<Target = impl Signer> + Clone>(
     } = params;
 
     let rpc_client = program.rpc();
-    let (reward_vault, _bump) = derive_reward_vault_pda(lb_pair, reward_index);
+    let reward_vault = derive_reward_vault_pda(lb_pair, reward_index);
 
     let lb_pair_state: LbPair = rpc_client
         .get_account_and_deserialize(&lb_pair, |account| {
@@ -49,13 +49,13 @@ pub async fn execute_claim_reward<C: Deref<Target = impl Signer> + Clone>(
     )
     .await?;
 
-    let (event_authority, _bump) = derive_event_authority_pda();
+    let event_authority = derive_event_authority_pda();
 
     let main_accounts = dlmm::client::accounts::ClaimReward2 {
         lb_pair,
         reward_vault,
         reward_mint,
-        memo_program: spl_memo::ID,
+        memo_program: anchor_spl::memo::ID,
         token_program: reward_mint_program,
         position,
         user_token_account,
@@ -65,29 +65,36 @@ pub async fn execute_claim_reward<C: Deref<Target = impl Signer> + Clone>(
     }
     .to_account_metas(None);
 
-    let mut remaining_accounts_info = RemainingAccountsInfo { slices: vec![] };
-    let mut token_2022_remaining_accounts = vec![];
-
-    if let Some((slices, transfer_hook_remaining_accounts)) =
-        get_potential_token_2022_related_ix_data_and_accounts(
-            &lb_pair_state,
-            program.rpc(),
-            ActionType::Reward(reward_index as usize),
-        )
-        .await?
-    {
-        remaining_accounts_info.slices = slices;
-        token_2022_remaining_accounts.extend(transfer_hook_remaining_accounts);
-    };
+    let (dynamic_position, _) =
+        fetch_dynamic_position(&rpc_client, position, &lb_pair_state).await?;
 
     for (min_bin_id, max_bin_id) in
         position_bin_range_chunks(position_state.lower_bin_id, position_state.upper_bin_id)
     {
+        let amount = dynamic_position
+            .bins
+            .iter()
+            .filter(|bin| (min_bin_id..=max_bin_id).contains(&bin.bin_id))
+            .map(|bin| bin.rewards[reward_index as usize])
+            .sum();
+
+        let hooks = TransferHookAccounts {
+            transfer_hook_reward: fetch_transfer_hook_accounts(
+                &rpc_client,
+                reward_mint,
+                transfer_from_pool(lb_pair, reward_vault, user_token_account, amount),
+            )
+            .await?,
+            ..Default::default()
+        };
+        let (remaining_accounts_info, token_2022_remaining_accounts) =
+            remaining_accounts_from_hooks(&hooks)?;
+
         let data = dlmm::client::args::ClaimReward2 {
             reward_index,
             min_bin_id,
             max_bin_id,
-            remaining_accounts_info: remaining_accounts_info.clone(),
+            remaining_accounts_info,
         }
         .data();
 
@@ -96,7 +103,7 @@ pub async fn execute_claim_reward<C: Deref<Target = impl Signer> + Clone>(
 
         let accounts = [
             main_accounts.to_vec(),
-            token_2022_remaining_accounts.clone(),
+            token_2022_remaining_accounts,
             bin_arrays_account_meta,
         ]
         .concat();

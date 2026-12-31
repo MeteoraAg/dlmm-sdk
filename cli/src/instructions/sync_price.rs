@@ -17,7 +17,7 @@ pub async fn execute_sync_price<C: Deref<Target = impl Signer> + Clone>(
 
     let rpc_client = program.rpc();
 
-    let (bin_array_bitmap_extension, _bump) = derive_bin_array_bitmap_extension(lb_pair);
+    let bin_array_bitmap_extension = derive_bin_array_bitmap_extension(lb_pair);
 
     let lb_pair_state: LbPair = rpc_client
         .get_account_and_deserialize(&lb_pair, |account| {
@@ -56,8 +56,8 @@ pub async fn execute_sync_price<C: Deref<Target = impl Signer> + Clone>(
     let from_bin_array_idx = BinArray::bin_id_to_bin_array_index(lb_pair_state.active_id)?;
     let to_bin_array_idx = BinArray::bin_id_to_bin_array_index(computed_active_id)?;
 
-    let (from_bin_array, _bump) = derive_bin_array_pda(lb_pair, from_bin_array_idx.into());
-    let (to_bin_array, _bump) = derive_bin_array_pda(lb_pair, to_bin_array_idx.into());
+    let from_bin_array = derive_bin_array_pda(lb_pair, from_bin_array_idx.into());
+    let to_bin_array = derive_bin_array_pda(lb_pair, to_bin_array_idx.into());
 
     accounts = rpc_client
         .get_multiple_accounts(&[from_bin_array, to_bin_array])
@@ -66,7 +66,7 @@ pub async fn execute_sync_price<C: Deref<Target = impl Signer> + Clone>(
     let from_bin_array_account = accounts[0].take();
     let to_bin_array_account = accounts[1].take();
 
-    let (event_authority, _bump) = derive_event_authority_pda();
+    let event_authority = derive_event_authority_pda();
 
     let accounts = dlmm::client::accounts::GoToABin {
         lb_pair,

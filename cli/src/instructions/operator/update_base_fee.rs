@@ -34,9 +34,9 @@ pub async fn execute_update_base_fee<C: Deref<Target = impl Signer> + Clone>(
     }
     .data();
 
-    let event_authority = derive_event_authority_pda().0;
+    let event_authority = derive_event_authority_pda();
 
-    let (operator, _bump) = derive_operator_pda(program.payer());
+    let operator = derive_operator_pda(program.payer());
 
     let accounts = dlmm::client::accounts::UpdateBaseFeeParameters {
         lb_pair,

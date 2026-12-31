@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The IDL is in `src/idl/dlmm.json`, with a copy for the Rust crate in `commons/idls`. `idls` is gone.
 - The program binaries and accounts the tests load are in `tests/fixtures`. `artifacts` and `keys` are gone.
 - **Breaking:** the Rust crate `commons` is `dlmm-commons` 0.4.0, on Anchor 1.2.1 and Solana 3 or 4, with Rust 1.97.1. `quote_exact_in` and `quote_exact_out` take a params struct and raw mint data, errors are the program's, and the PDA helpers return the address alone.
-- `cli` is out of the Cargo workspace until it moves to the new crate.
+- The CLI is on `dlmm-commons`, with Anchor 1.2.1 and Solana 3.
 
 ### Deprecated
 

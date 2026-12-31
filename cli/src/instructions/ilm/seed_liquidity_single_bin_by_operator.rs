@@ -2,13 +2,16 @@ use std::sync::Arc;
 
 use anchor_lang::{prelude::Clock, AccountDeserialize};
 use anchor_spl::{
-    associated_token::get_associated_token_address_with_program_id,
+    associated_token::{
+        get_associated_token_address_with_program_id,
+        spl_associated_token_account::instruction::create_associated_token_account_idempotent,
+    },
     token::spl_token::instruction::transfer_checked,
     token_interface::{Mint, TokenAccount},
 };
-use spl_associated_token_account::instruction::create_associated_token_account_idempotent;
 
 use crate::*;
+use instructions::*;
 
 #[derive(Debug, Parser)]
 pub struct SeedLiquiditySingleBinByOperatorParameters {
@@ -102,7 +105,7 @@ pub async fn execute_seed_liquidity_single_bin_by_operator<
         &token_x_owner,
     );
 
-    let (mut bin_array_bitmap_extension, _bump) = derive_bin_array_bitmap_extension(lb_pair);
+    let mut bin_array_bitmap_extension = derive_bin_array_bitmap_extension(lb_pair);
 
     let mut accounts = rpc_client
         .get_multiple_accounts(&[
@@ -110,7 +113,7 @@ pub async fn execute_seed_liquidity_single_bin_by_operator<
             lb_pair_state.token_y_mint,
             owner_token_x,
             bin_array_bitmap_extension,
-            solana_sdk::sysvar::clock::ID,
+            solana_sdk_ids::sysvar::clock::ID,
         ])
         .await?;
 
@@ -127,9 +130,9 @@ pub async fn execute_seed_liquidity_single_bin_by_operator<
 
     let native_amount = to_wei_amount(amount, token_mint_base.decimals)?;
     let native_amount = calculate_transfer_fee_included_amount(
-        &token_mint_base_account,
-        native_amount,
+        &token_mint_base_account.data,
         clock.epoch,
+        native_amount,
     )?
     .amount;
 
@@ -152,8 +155,8 @@ pub async fn execute_seed_liquidity_single_bin_by_operator<
         "bin id doesn't match active bin id"
     );
 
-    let (event_authority, _bump) = derive_event_authority_pda();
-    let (position, _bump) = derive_position_pda(lb_pair, base_pubkey, bin_id, 1);
+    let event_authority = derive_event_authority_pda();
+    let position = derive_position_pda(lb_pair, base_pubkey, bin_id, 1);
 
     let bin_array_accounts_meta =
         BinArray::get_bin_array_account_metas_coverage(bin_id, bin_id, lb_pair)?;
@@ -166,18 +169,17 @@ pub async fn execute_seed_liquidity_single_bin_by_operator<
         instructions.push(priority_fee_ix);
     }
 
-    let (min_bitmap_id, max_bitmap_id) = LbPair::bitmap_range();
     // We only deposit to lower bin array
     let overflow_internal_bitmap_range =
-        bin_array_index > max_bitmap_id || bin_array_index < min_bitmap_id;
+        lb_pair_state.is_overflow_default_bin_array_bitmap(bin_array_index);
 
     if overflow_internal_bitmap_range && bin_array_bitmap_extension_account.is_none() {
         let accounts = dlmm::client::accounts::InitializeBinArrayBitmapExtension {
             lb_pair,
             bin_array_bitmap_extension,
             funder: program.payer(),
-            system_program: solana_sdk::system_program::ID,
-            rent: solana_sdk::sysvar::rent::ID,
+            system_program: anchor_lang::system_program::ID,
+            rent: solana_sdk_ids::sysvar::rent::ID,
         }
         .to_account_metas(None);
 
@@ -198,7 +200,7 @@ pub async fn execute_seed_liquidity_single_bin_by_operator<
         lb_pair,
         bin_array: bin_array_accounts_meta[0].pubkey,
         funder: program.payer(),
-        system_program: solana_sdk::system_program::ID,
+        system_program: anchor_lang::system_program::ID,
     }
     .to_account_metas(None);
 
@@ -231,7 +233,7 @@ pub async fn execute_seed_liquidity_single_bin_by_operator<
         ));
 
         let prove_amount =
-            calculate_transfer_fee_included_amount(&token_mint_base_account, 1, clock.epoch)?
+            calculate_transfer_fee_included_amount(&token_mint_base_account.data, clock.epoch, 1)?
                 .amount;
 
         instructions.push(transfer_checked(
@@ -253,7 +255,7 @@ pub async fn execute_seed_liquidity_single_bin_by_operator<
         operator: program.payer(),
         payer: program.payer(),
         position,
-        system_program: solana_sdk::system_program::ID,
+        system_program: anchor_lang::system_program::ID,
         event_authority,
         operator_token_x,
         owner_token_x,
@@ -277,20 +279,23 @@ pub async fn execute_seed_liquidity_single_bin_by_operator<
 
     instructions.push(initialize_position_ix);
 
-    let mut remaining_accounts_info = RemainingAccountsInfo { slices: vec![] };
-    let mut remaining_accounts = vec![];
-
-    if let Some((slice, transfer_hook_remaining_accounts)) =
-        get_potential_token_2022_related_ix_data_and_accounts(
-            &lb_pair_state,
-            program.rpc(),
-            ActionType::Liquidity,
-        )
-        .await?
-    {
-        remaining_accounts_info.slices = slice;
-        remaining_accounts.extend(transfer_hook_remaining_accounts);
-    }
+    let (remaining_accounts_info, mut remaining_accounts) = fetch_pair_transfer_hooks(
+        &rpc_client,
+        &lb_pair_state,
+        TransferHookContext {
+            source: operator_token_x,
+            destination: lb_pair_state.reserve_x,
+            authority: operator,
+            amount: native_amount,
+        },
+        TransferHookContext {
+            source: operator_token_y,
+            destination: lb_pair_state.reserve_y,
+            authority: operator,
+            amount: 0,
+        },
+    )
+    .await?;
 
     remaining_accounts.extend(bin_array_accounts_meta);
 

@@ -1,7 +1,6 @@
 use std::collections::BTreeSet;
 
 use anchor_spl::associated_token::get_associated_token_address_with_program_id;
-use commons::dlmm::accounts::{BinArray, LbPair};
 
 use crate::*;
 
@@ -50,7 +49,7 @@ pub async fn execute_cancel_limit_order<C: Deref<Target = impl Signer> + Clone>(
         &token_y_program,
     );
 
-    let bitmap_extension_key = derive_bin_array_bitmap_extension(lb_pair).0;
+    let bitmap_extension_key = derive_bin_array_bitmap_extension(lb_pair);
     let bin_array_bitmap_extension = rpc_client
         .get_account(&bitmap_extension_key)
         .await
@@ -59,7 +58,7 @@ pub async fn execute_cancel_limit_order<C: Deref<Target = impl Signer> + Clone>(
         .map(|_| bitmap_extension_key)
         .or(Some(dlmm::ID));
 
-    let (event_authority, _bump) = derive_event_authority_pda();
+    let event_authority = derive_event_authority_pda();
 
     let main_accounts = dlmm::client::accounts::CancelLimitOrder {
         lb_pair,
@@ -74,34 +73,51 @@ pub async fn execute_cancel_limit_order<C: Deref<Target = impl Signer> + Clone>(
         owner: program.payer(),
         token_x_program,
         token_y_program,
-        memo_program: spl_memo::ID,
+        memo_program: anchor_spl::memo::ID,
         event_authority,
         program: dlmm::ID,
     }
     .to_account_metas(None);
 
-    let mut remaining_accounts_info = RemainingAccountsInfo { slices: vec![] };
-    let mut remaining_accounts = vec![];
+    let limit_order_data = rpc_client.get_account(&limit_order).await?.data;
+    let (_, order_bins) = LimitOrder::split_data(&limit_order_data)?;
+    let order_bin_array_keys = order_bins
+        .iter()
+        .map(|bin| {
+            let index = BinArray::bin_id_to_bin_array_index(bin.bin_id)?;
+            Ok(derive_bin_array_pda(lb_pair, index.into()))
+        })
+        .collect::<Result<BTreeSet<_>>>()?
+        .into_iter()
+        .collect::<Vec<_>>();
+    let order = ParsedLimitOrder::parse(
+        &limit_order_data,
+        &fetch_bin_arrays(&rpc_client, &order_bin_array_keys).await?,
+        lb_pair_state.parameters.collect_fee_mode,
+    )?;
 
-    if let Some((slices, transfer_hook_remaining_accounts)) =
-        get_potential_token_2022_related_ix_data_and_accounts(
-            &lb_pair_state,
-            program.rpc(),
-            ActionType::Liquidity,
-        )
-        .await?
-    {
-        remaining_accounts_info.slices = slices;
-        remaining_accounts.extend(transfer_hook_remaining_accounts);
-    };
+    let mut amount_x = 0;
+    let mut amount_y = 0;
+    for bin in order.bins.iter().filter(|bin| bins.contains(&bin.bin_id)) {
+        amount_x += bin.withdrawable_x()?;
+        amount_y += bin.withdrawable_y()?;
+    }
+
+    let (remaining_accounts_info, mut remaining_accounts) = fetch_pair_transfer_hooks(
+        &rpc_client,
+        &lb_pair_state,
+        transfer_from_pool(lb_pair, lb_pair_state.reserve_x, owner_token_x, amount_x),
+        transfer_from_pool(lb_pair, lb_pair_state.reserve_y, owner_token_y, amount_y),
+    )
+    .await?;
 
     let bin_array_indexes: BTreeSet<i64> = bins
         .iter()
         .map(|id| BinArray::bin_id_to_bin_array_index(*id).map(|idx| idx as i64))
-        .collect::<Result<_>>()?;
+        .collect::<std::result::Result<_, _>>()?;
 
     remaining_accounts.extend(bin_array_indexes.iter().map(|&idx| {
-        let (bin_array, _) = derive_bin_array_pda(lb_pair, idx);
+        let bin_array = derive_bin_array_pda(lb_pair, idx);
         AccountMeta::new(bin_array, false)
     }));
 

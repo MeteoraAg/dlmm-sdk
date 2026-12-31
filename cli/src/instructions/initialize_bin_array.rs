@@ -19,13 +19,13 @@ pub async fn execute_initialize_bin_array<C: Deref<Target = impl Signer> + Clone
         bin_array_index,
     } = params;
 
-    let (bin_array, _bump) = derive_bin_array_pda(lb_pair, bin_array_index);
+    let bin_array = derive_bin_array_pda(lb_pair, bin_array_index);
 
     let accounts = dlmm::client::accounts::InitializeBinArray {
         bin_array,
         funder: program.payer(),
         lb_pair,
-        system_program: solana_sdk::system_program::ID,
+        system_program: anchor_lang::system_program::ID,
     }
     .to_account_metas(None);
 

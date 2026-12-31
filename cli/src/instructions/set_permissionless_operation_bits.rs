@@ -17,7 +17,7 @@ pub async fn execute_set_permissionless_operation_bits<C: Deref<Target = impl Si
 ) -> Result<()> {
     let SetPermissionlessOperationBitsParams { position, bits } = params;
 
-    let (event_authority, _bump) = derive_event_authority_pda();
+    let event_authority = derive_event_authority_pda();
 
     let accounts = dlmm::client::accounts::SetPermissionlessOperationBits {
         position,

@@ -14,7 +14,7 @@ pub async fn execute_close_limit_order_if_empty<C: Deref<Target = impl Signer> +
 ) -> Result<()> {
     let CloseLimitOrderIfEmptyParams { limit_order } = params;
 
-    let (event_authority, _bump) = derive_event_authority_pda();
+    let event_authority = derive_event_authority_pda();
 
     let accounts = dlmm::client::accounts::CloseLimitOrderIfEmpty {
         limit_order,

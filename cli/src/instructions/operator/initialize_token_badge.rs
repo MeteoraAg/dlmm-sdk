@@ -1,5 +1,5 @@
 use crate::*;
-use solana_sdk::system_program;
+use anchor_lang::system_program;
 
 #[derive(Debug, Parser)]
 pub struct InitializeTokenBadgeParams {
@@ -14,9 +14,9 @@ pub async fn execute_initialize_token_badge<C: Deref<Target = impl Signer> + Clo
 ) -> Result<()> {
     let InitializeTokenBadgeParams { mint } = params;
 
-    let (token_badge, _bump) = derive_token_badge_pda(mint);
+    let token_badge = derive_token_badge_pda(mint);
 
-    let (operator, _bump) = derive_operator_pda(program.payer());
+    let operator = derive_operator_pda(program.payer());
 
     let accounts = dlmm::client::accounts::InitializeTokenBadge {
         token_mint: mint,

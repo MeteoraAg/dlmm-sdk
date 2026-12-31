@@ -13,7 +13,7 @@ pub async fn execute_close_claim_protocol_fee_operator<C: Deref<Target = impl Si
 ) -> Result<()> {
     let CloseClaimFeeOperatorParams { operator } = params;
 
-    let (claim_fee_operator, _bump) = derive_claim_protocol_fee_operator_pda(operator);
+    let claim_fee_operator = derive_claim_protocol_fee_operator_pda(operator);
 
     let accounts = dlmm::client::accounts::CloseClaimFeeOperatorAccount {
         claim_fee_operator,

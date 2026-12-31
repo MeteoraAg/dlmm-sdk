@@ -1,5 +1,6 @@
 use crate::*;
 use anchor_spl::associated_token::get_associated_token_address_with_program_id;
+use instructions::*;
 
 #[derive(Debug, Parser)]
 pub struct SwapWithPriceImpactParams {
@@ -63,7 +64,7 @@ pub async fn execute_swap_with_price_impact<C: Deref<Target = impl Signer> + Clo
         )
     };
 
-    let (bitmap_extension_key, _bump) = derive_bin_array_bitmap_extension(lb_pair);
+    let bitmap_extension_key = derive_bin_array_bitmap_extension(lb_pair);
 
     let bitmap_extension = rpc_client
         .get_account_and_deserialize(&bitmap_extension_key, |account| {
@@ -90,21 +91,32 @@ pub async fn execute_swap_with_price_impact<C: Deref<Target = impl Signer> + Clo
     } = fetch_quote_required_accounts(&rpc_client, lb_pair, &lb_pair_state, bin_arrays_for_swap)
         .await?;
 
-    let quote = quote_exact_in(
-        lb_pair,
-        &lb_pair_state,
+    let (input_mint_account, output_mint_account) = if swap_for_y {
+        (&mint_x_account, &mint_y_account)
+    } else {
+        (&mint_y_account, &mint_x_account)
+    };
+
+    let quote = quote_exact_in(QuoteExactInParams {
+        pool_address: lb_pair,
+        pool: &lb_pair_state,
+        bin_arrays: &bin_arrays,
+        bitmap_extension: bitmap_extension.as_ref(),
         amount_in,
         swap_for_y,
-        bin_arrays,
-        bitmap_extension.as_ref(),
-        &clock,
-        &mint_x_account,
-        &mint_y_account,
-    )?;
+        has_referral: false,
+        swapper: None,
+        clock: &clock,
+        input_mint_data: &input_mint_account.data,
+        output_mint_data: &output_mint_account.data,
+    })?;
 
-    println!("{:#?}", quote);
+    println!(
+        "SwapExactInQuote {{\n    amount_out: {},\n    fee: {},\n    protocol_fee: {},\n}}",
+        quote.excluded_transfer_fee_amount_out, quote.fee, quote.protocol_fee
+    );
 
-    let (event_authority, _bump) = derive_event_authority_pda();
+    let event_authority = derive_event_authority_pda();
 
     let main_accounts = dlmm::client::accounts::SwapWithPriceImpact2 {
         lb_pair,
@@ -124,24 +136,20 @@ pub async fn execute_swap_with_price_impact<C: Deref<Target = impl Signer> + Clo
         host_fee_in: Some(dlmm::ID),
         event_authority,
         program: dlmm::ID,
-        memo_program: spl_memo::ID,
+        memo_program: anchor_spl::memo::ID,
     }
     .to_account_metas(None);
 
-    let mut remaining_accounts_info = RemainingAccountsInfo { slices: vec![] };
-    let mut remaining_accounts = vec![];
-
-    if let Some((slices, transfer_hook_remaining_accounts)) =
-        get_potential_token_2022_related_ix_data_and_accounts(
-            &lb_pair_state,
-            program.rpc(),
-            ActionType::Liquidity,
-        )
-        .await?
-    {
-        remaining_accounts_info.slices = slices;
-        remaining_accounts.extend(transfer_hook_remaining_accounts);
-    }
+    let (transfer_x, transfer_y) = swap_transfers(
+        lb_pair,
+        &lb_pair_state,
+        swap_for_y,
+        program.payer(),
+        (user_token_in, amount_in),
+        (user_token_out, quote.included_transfer_fee_amount_out),
+    );
+    let (remaining_accounts_info, mut remaining_accounts) =
+        fetch_pair_transfer_hooks(&rpc_client, &lb_pair_state, transfer_x, transfer_y).await?;
 
     remaining_accounts.extend(
         bin_array_keys

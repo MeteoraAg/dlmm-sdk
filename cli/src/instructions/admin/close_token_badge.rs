@@ -14,8 +14,8 @@ pub async fn execute_close_token_badge<C: Deref<Target = impl Signer> + Clone>(
 ) -> Result<()> {
     let CloseTokenBadgeParams { mint } = params;
 
-    let (token_badge, _bump) = derive_token_badge_pda(mint);
-    let (operator, _bump) = derive_operator_pda(program.payer());
+    let token_badge = derive_token_badge_pda(mint);
+    let operator = derive_operator_pda(program.payer());
 
     let accounts = dlmm::client::accounts::CloseTokenBadge {
         token_badge,

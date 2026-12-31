@@ -21,7 +21,7 @@ pub async fn execute_close_position<C: Deref<Target = impl Signer> + Clone>(
 
     let bin_arrays_account_meta = position_state.get_bin_array_accounts_meta_coverage()?;
 
-    let (event_authority, _bump) = derive_event_authority_pda();
+    let event_authority = derive_event_authority_pda();
 
     let main_accounts = dlmm::client::accounts::ClosePosition2 {
         sender: position_state.owner,

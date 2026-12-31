@@ -1,25 +1,19 @@
-use anchor_client::solana_sdk::compute_budget::ComputeBudgetInstruction;
-use anchor_client::solana_sdk::instruction::Instruction;
 use anchor_client::*;
-use anchor_client::{
-    solana_client::rpc_config::RpcSendTransactionConfig,
-    solana_sdk::pubkey::Pubkey,
-    solana_sdk::{
-        commitment_config::CommitmentConfig,
-        signer::{keypair::*, Signer},
-    },
-};
-use anchor_lang::prelude::AccountMeta;
+use anchor_lang::prelude::{AccountMeta, Pubkey};
+use anchor_lang::solana_program::instruction::Instruction;
 use anchor_lang::AccountDeserialize;
 use anchor_lang::InstructionData;
 use anchor_lang::ToAccountMetas;
 use anyhow::*;
 use clap::*;
+use commons::dlmm::accounts::*;
+use commons::dlmm::types::*;
+use commons::Rounding;
 use commons::*;
-use dlmm::accounts::*;
-use dlmm::types::*;
 use instructions::set_pair_status_permissionless::execute_set_pair_status_permissionless;
-use solana_account_decoder::*;
+use solana_account_decoder_client_types::*;
+use solana_compute_budget_interface::ComputeBudgetInstruction;
+use solana_keypair::{read_keypair_file, Keypair};
 use std::ops::Deref;
 use std::rc::Rc;
 use std::time::Duration;
@@ -27,11 +21,12 @@ use std::time::Duration;
 mod args;
 mod instructions;
 mod math;
+mod rpc;
 
 use args::*;
-use commons::rpc_client_extension::*;
 use instructions::*;
 use math::*;
+use rpc::*;
 
 fn get_set_compute_unit_price_ix(micro_lamports: u64) -> Option<Instruction> {
     if micro_lamports > 0 {
@@ -63,7 +58,7 @@ async fn main() -> Result<()> {
 
     let client = Client::new_with_options(
         cli.config_override.cluster,
-        Rc::new(Keypair::from_bytes(&payer.to_bytes())?),
+        Rc::new(payer),
         commitment_config,
     );
 

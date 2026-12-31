@@ -1,6 +1,5 @@
 use anyhow::{anyhow, Result};
-use commons::dlmm::types::Rounding;
-use commons::{BASIS_POINT_MAX, SCALE_OFFSET};
+use commons::{Rounding, BASIS_POINT_MAX, SCALE_OFFSET};
 use rust_decimal::MathematicalOps;
 use rust_decimal::{
     prelude::{FromPrimitive, ToPrimitive},
@@ -52,7 +51,7 @@ pub fn compute_base_factor_from_fee_bps(bin_step: u16, fee_bps: u16) -> Result<(
 }
 
 pub fn get_precise_id_from_price(bin_step: u16, price: &Decimal) -> Option<i32> {
-    let bps = Decimal::from_u16(bin_step)?.checked_div(Decimal::from_i32(BASIS_POINT_MAX)?)?;
+    let bps = Decimal::from_u16(bin_step)?.checked_div(Decimal::from_u16(BASIS_POINT_MAX)?)?;
     let base = Decimal::ONE.checked_add(bps)?;
 
     let id = price.log10().checked_div(base.log10())?.to_f64()?;
@@ -68,7 +67,7 @@ pub fn get_precise_id_from_price(bin_step: u16, price: &Decimal) -> Option<i32> 
 
 /// Calculate the bin id based on price. If the bin id is in between 2 bins, it will round up.
 pub fn get_id_from_price(bin_step: u16, price: &Decimal, rounding: Rounding) -> Option<i32> {
-    let bps = Decimal::from_u16(bin_step)?.checked_div(Decimal::from_i32(BASIS_POINT_MAX)?)?;
+    let bps = Decimal::from_u16(bin_step)?.checked_div(Decimal::from_u16(BASIS_POINT_MAX)?)?;
     let base = Decimal::ONE.checked_add(bps)?;
 
     let id = match rounding {
