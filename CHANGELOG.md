@@ -27,6 +27,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+## @meteora-ag/dlmm [2.1.0] - [PR #347](https://github.com/MeteoraAg/dlmm-sdk/pull/347)
+
+### Added
+
+- `RebalancePosition` has `initialUpperBinId`, the highest bin of the position before the rebalance.
+
+### Changed
+
+- `swapQuote` throws a `DlmmSdkError` named `SWAP_QUOTE_ZERO_OUTPUT` when the output is 0 after the transfer fee. The program rejects that swap, but the quote was returned before.
+- The quotes and cost breakdowns read the rent from the cluster: `quoteCreatePosition`, `quoteExtendPosition`, `quoteCreateLimitOrder`, `seedLiquidity`, `seedLiquiditySingleBin` and the simulated rebalances. They used fixed amounts before, about twice the current rent.
+- `BIN_ARRAY_FEE`, `POSITION_FEE`, `TOKEN_ACCOUNT_FEE`, `POOL_FEE`, `BIN_ARRAY_BITMAP_FEE` and their `_BN` versions have the current rent.
+- `BIN_ARRAY_DEFAULT_VERSION` is 2, the version of the bin arrays that the program creates. It was 3 before.
+
+### Deprecated
+
+- `BIN_ARRAY_FEE`, `POSITION_FEE`, `TOKEN_ACCOUNT_FEE`, `POOL_FEE`, `BIN_ARRAY_BITMAP_FEE` and their `_BN` versions. Read the rent with `getMinimumBalanceForRentExemption`.
+
+### Fixed
+
+- `swapQuote` measures the price impact correctly when the pair takes its fee from the output token.
+- `swapQuote` and `swapQuoteExactOut` skip a wide gap without liquidity in one step. They went through every bin of it before.
+- `addLiquidityByStrategyChunkable` still fits when the active bin moves within the `slippage` and the deposit makes the position wider. The transaction failed before.
+- `addLiquidityByStrategyChunkable` can fill a wide gap below a position. It grows the position in transactions of its own first when the deposit would run out of compute.
+- `rebalancePosition` grows a position downward when it is too close to the highest bin of the pair to grow upward. The transaction failed before.
+- `placeLimitOrder`, `rebalancePosition` and `addLiquidityByStrategyChunkable` leave out a bitmap extension that does not exist and that only the slippage reaches. The transaction failed before.
+- `addLiquidityByWeight2` creates every missing bin array when `binPerChunk` is above 70, and rejects a gap in the distribution after bin 0.
+- `closePosition` and `closePositionIfEmpty` return the rent to the owner of the position, so an operator can close it. The transaction failed before.
+- `quoteCreatePosition` counts only the bin arrays of the range, and the bitmap extension only when it does not exist.
+- `rentalCostLamports` of a simulated rebalance counts the lamports that the position already holds.
+- The Curve strategy leaves nothing in the last bin of the X side. One unit there could be too little liquidity for the program, which failed the deposit. The amounts of the other bins change slightly.
+- The BidAsk strategy can deposit into a single bin at any amount.
+- `toWeightDistribution` keeps its precision at very low prices.
+- A filled limit order stays `Fulfilled` when a later order is placed in the same bin. It went back to `PartialFilled` before.
+- `increaseOracleLength` can add more than 320 observations. It splits them over several instructions.
+- `createCustomizablePermissionlessLbPair` accepts a fee that needs a base fee power factor. It threw before.
+- `getPairPubkeyIfExists` no longer returns a limit order pair when `ConcreteFunctionType.LiquidityMining` is asked for.
+- `getEmissionRate` returns `undefined` for a reward from its end time on, not one second later.
+- `ADMIN.devnet` is the admin of the deployed program.
+
 ## @meteora-ag/dlmm [2.0.2] - [PR #346](https://github.com/MeteoraAg/dlmm-sdk/pull/346)
 
 ### Added
