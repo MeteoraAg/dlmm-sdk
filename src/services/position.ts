@@ -17,14 +17,11 @@ import {
   TransactionSigner,
 } from "@solana/kit";
 import {
-  BIN_ARRAY_BITMAP_FEE,
-  BIN_ARRAY_FEE,
   DEFAULT_ADDRESS,
   DEFAULT_BIN_PER_POSITION,
   LAMPORTS_PER_SOL,
   MAX_BINS_PER_POSITION,
   MAX_RESIZE_LENGTH,
-  POSITION_FEE,
   POSITION_MAX_LENGTH,
   SCALE_OFFSET,
 } from "../constants";
@@ -32,6 +29,8 @@ import type { DLMM } from "../dlmm";
 import {
   decodeBinArray,
   decodeLbPair,
+  getBinArrayBitmapExtensionSize,
+  getBinArraySize,
   getClosePosition2Instruction,
   getClosePositionIfEmptyInstruction,
   getDecreasePositionLengthInstruction,
@@ -51,11 +50,13 @@ import {
 } from "../helpers/accounts";
 import {
   binIdToBinArrayIndex,
+  deriveBinArrayBitmapExtension,
   isOverflowDefaultBinArrayBitmap,
 } from "../helpers/binArray";
 import { derivePosition } from "../helpers/derive";
 import { getTokenProgramId, isSupportLimitOrder } from "../helpers/lbPair";
 import {
+  calculatePositionSize,
   getBinArrayIndexesCoverage,
   getExtendedPositionBinCount,
   getPositionExpandRentExemption,
@@ -98,6 +99,7 @@ import {
 import {
   existingAccount,
   getEventAccounts,
+  getRentExemptions,
   withRemainingAccounts,
 } from "./common";
 
@@ -436,9 +438,10 @@ export async function quoteExtendPosition(
     await binArraysToBeCreate(dlmm, lowerBinArrayIndex, upperBinArrayIndex)
   ).length;
 
-  const binArrayCost = new Decimal(binArraysCount).mul(
-    new Decimal(BIN_ARRAY_FEE),
-  );
+  const [binArrayRent] = await getRentExemptions(dlmm.rpc, [getBinArraySize()]);
+  const binArrayCost = new Decimal(binArraysCount)
+    .mul(new Decimal(binArrayRent.toString()))
+    .div(new Decimal(LAMPORTS_PER_SOL));
 
   return {
     positionExtendCost: new Decimal(positionExtendCost.toString()).div(
@@ -460,64 +463,65 @@ export async function quoteCreatePosition(
     positionCount++;
   }
 
-  let positionReallocCost = 0;
+  const positionSizes = Array.from({ length: positionCount }, (_, i) =>
+    calculatePositionSize(
+      Math.min(
+        binCount - i * Number(MAX_BINS_PER_POSITION),
+        Number(MAX_BINS_PER_POSITION),
+      ),
+    ),
+  );
 
-  let nextLowerBinId = minBinId;
-  for (let i = 0; i < positionCount; i++) {
-    const lowerBinId = nextLowerBinId;
-    const upperBinId = Math.min(
-      maxBinId,
-      lowerBinId + Number(DEFAULT_BIN_PER_POSITION) - 1,
-    );
+  const binArrayIndexes = getBinArrayIndexesCoverage(minBinId, maxBinId);
+  const [bitmapExtension] = await deriveBinArrayBitmapExtension(
+    dlmm.pubkey,
+    dlmm.programAddress,
+  );
+  const needsBitmapExtension =
+    binArrayIndexes.some(isOverflowDefaultBinArrayBitmap) &&
+    !(await chunkedGetMultipleAccountInfos(dlmm.rpc, [bitmapExtension]))[0]
+      .exists;
 
-    const maxUpperBinId = Math.min(
-      maxBinId,
-      lowerBinId + Number(MAX_BINS_PER_POSITION) - 1,
-    );
+  const sizes = [
+    ...new Set([
+      calculatePositionSize(Number(DEFAULT_BIN_PER_POSITION)),
+      ...positionSizes,
+      getBinArraySize(),
+      getBinArrayBitmapExtensionSize(),
+    ]),
+  ];
+  const lamports = await getRentExemptions(dlmm.rpc, sizes);
+  const rent = (size: number) => Number(lamports[sizes.indexOf(size)]);
 
-    const binToExpand = maxUpperBinId - upperBinId;
-    const { positionExtendCost } = await dlmm.quoteExtendPosition(
-      lowerBinId,
-      upperBinId,
-      binToExpand,
-    );
-
-    positionReallocCost += positionExtendCost.toNumber();
-    nextLowerBinId = maxUpperBinId + 1;
-  }
-
-  const lowerBinArrayIndex = binIdToBinArrayIndex(minBinId);
-  const maxBinArrayIndex = binIdToBinArrayIndex(maxBinId);
-  const upperBinArrayIndex =
-    maxBinArrayIndex > lowerBinArrayIndex + 1n
-      ? maxBinArrayIndex
-      : lowerBinArrayIndex + 1n;
-
-  let bitmapExtensionCost = 0;
-  if (
-    isOverflowDefaultBinArrayBitmap(lowerBinArrayIndex) ||
-    isOverflowDefaultBinArrayBitmap(upperBinArrayIndex)
-  ) {
-    bitmapExtensionCost = BIN_ARRAY_BITMAP_FEE;
-  }
+  const baseRent = rent(
+    calculatePositionSize(Number(DEFAULT_BIN_PER_POSITION)),
+  );
+  const positionReallocLamports = positionSizes.reduce(
+    (total, size) => total + rent(size) - baseRent,
+    0,
+  );
 
   const binArraysCount = (
-    await binArraysToBeCreate(dlmm, lowerBinArrayIndex, upperBinArrayIndex)
+    await binArraysToBeCreate(
+      dlmm,
+      binArrayIndexes[0],
+      binArrayIndexes[binArrayIndexes.length - 1],
+    )
   ).length;
 
   const transactionCount = Math.ceil(
     (maxBinId - minBinId + 1) / Number(DEFAULT_BIN_PER_POSITION),
   );
 
-  const binArrayCost = binArraysCount * BIN_ARRAY_FEE;
-
   return {
     positionCount,
-    positionCost: positionCount * POSITION_FEE,
-    positionReallocCost,
-    bitmapExtensionCost,
+    positionCost: (positionCount * baseRent) / LAMPORTS_PER_SOL,
+    positionReallocCost: positionReallocLamports / LAMPORTS_PER_SOL,
+    bitmapExtensionCost: needsBitmapExtension
+      ? rent(getBinArrayBitmapExtensionSize()) / LAMPORTS_PER_SOL
+      : 0,
     binArraysCount,
-    binArrayCost,
+    binArrayCost: (binArraysCount * rent(getBinArraySize())) / LAMPORTS_PER_SOL,
     transactionCount,
   };
 }
@@ -595,7 +599,7 @@ async function getClosePositionAccounts(
   { owner, position }: ClosePositionParams,
 ) {
   return {
-    rentReceiver: owner.address,
+    rentReceiver: position.positionData.owner,
     position: position.publicKey,
     sender: owner,
     ...(await getEventAccounts(dlmm)),

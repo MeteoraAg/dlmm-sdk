@@ -15,14 +15,13 @@ import {
   TOKEN_PROGRAM_ADDRESS,
 } from "@solana-program/token-2022";
 import Decimal from "decimal.js";
-import type { LiteSVM } from "litesvm";
+import { Rent, type LiteSVM } from "litesvm";
 import { vi } from "vitest";
 import { DLMM } from "../src/dlmm";
 import { binArraysToBeCreate, getBins } from "../src/services/bins";
 import {
   ADMIN,
   BIN_ARRAY_DEFAULT_VERSION,
-  BIN_ARRAY_FEE,
   CollectFeeMode,
   ConcreteFunctionType,
   DEFAULT_BIN_PER_POSITION,
@@ -74,6 +73,7 @@ import {
   getBinArrayDecoder,
   getGoToABinInstruction,
   getInitializeBinArrayBitmapExtensionInstruction,
+  getLbPairDecoder,
   getLbPairEncoder,
   getPositionV2Decoder,
   getPositionV2Encoder,
@@ -230,6 +230,17 @@ function patchPosition(position: Address, patch: Partial<PositionV2>) {
     ...account,
     data: new Uint8Array(getPositionV2Encoder().encode({ ...state, ...patch })),
   });
+}
+
+/** Runs `run` at the rent rate of mainnet, which is half the default of LiteSVM. */
+async function withClusterRent(run: () => Promise<void>) {
+  const rent = svm.getRent();
+  svm.setRent(new Rent(2_575n, 1, 50));
+  try {
+    await run();
+  } finally {
+    svm.setRent(rent);
+  }
 }
 
 async function newPair(
@@ -816,6 +827,97 @@ describe("Bug fixes", () => {
       }
     });
 
+    it("addLiquidityByStrategyChunkable leaves out a missing bitmap extension that only the slippage reaches", async () => {
+      const user = await createAndFundWallet(svm);
+      const dlmm = await newPair(
+        user,
+        await generateKeyPairSigner(),
+        35800,
+        9,
+        1,
+      );
+      await sendTransaction(
+        svm,
+        await dlmm.initializeBinArrays([512n], user),
+        user,
+      );
+      const positionPubKey = await generateKeyPairSigner();
+      const createTx = await dlmm.createEmptyPosition({
+        positionPubKey,
+        minBinId: 35790,
+        maxBinId: 35815,
+        user,
+      });
+      await sendTransaction(svm, createTx.instructions, user);
+
+      const txs = await dlmm.addLiquidityByStrategyChunkable({
+        positionPubKey: positionPubKey.address,
+        totalXAmount: 1_000_000n,
+        totalYAmount: 1_000_000n,
+        strategy: {
+          minBinId: 35790,
+          maxBinId: 35815,
+          strategyType: StrategyType.Spot,
+        },
+        user,
+        slippage: 0.5,
+      });
+      for (const { instructions } of txs) {
+        await sendTransaction(svm, instructions, user);
+      }
+    });
+
+    it("rebalancePosition leaves out a missing bitmap extension that only the slippage reaches", async () => {
+      const user = await createAndFundWallet(svm);
+      const dlmm = await newPair(
+        user,
+        await generateKeyPairSigner(),
+        35800,
+        9,
+        1,
+      );
+      await sendTransaction(
+        svm,
+        await dlmm.initializeBinArrays([512n], user),
+        user,
+      );
+      const positionPubKey = await generateKeyPairSigner();
+      const createTx = await dlmm.createEmptyPosition({
+        positionPubKey,
+        minBinId: 35790,
+        maxBinId: 35815,
+        user,
+      });
+      await sendTransaction(svm, createTx.instructions, user);
+
+      const { positionData } = await dlmm.getPosition(positionPubKey.address);
+      const response = await dlmm.simulateRebalancePosition(
+        positionPubKey.address,
+        positionData,
+        true,
+        true,
+        [
+          {
+            minDeltaId: -10,
+            maxDeltaId: -1,
+            x0: 0n,
+            y0: 1_000_000n,
+            deltaX: 0n,
+            deltaY: 0n,
+            favorXInActiveBin: false,
+          },
+        ],
+        [],
+      );
+      const { initBinArrayInstructions, rebalancePositionInstruction } =
+        await dlmm.rebalancePosition(response, 50, user);
+      await sendTransaction(
+        svm,
+        [...initBinArrayInstructions, ...rebalancePositionInstruction],
+        user,
+      );
+    });
+
     it("reads a limit order cancelled after its processed cohort was replaced", async () => {
       const { user, dlmm } = await createPair();
       advanceTimeBy(svm, 2);
@@ -947,6 +1049,32 @@ describe("Bug fixes", () => {
         const closeTx = await dlmm[method]({ owner: user, position });
         await sendTransaction(svm, closeTx.instructions, user);
         expect(svm.getAccount(positionPubKey.address).exists).toBe(false);
+      }
+    });
+
+    it("closePosition and closePositionIfEmpty let an operator close the position of its owner", async () => {
+      const { user, dlmm } = await createPair();
+      const operator = await createAndFundWallet(svm);
+
+      for (const method of ["closePosition", "closePositionIfEmpty"] as const) {
+        const positionPubKey = await generateKeyPairSigner();
+        const tx = await dlmm.createEmptyPosition({
+          positionPubKey,
+          minBinId: 0,
+          maxBinId: 5,
+          user,
+        });
+        await sendTransaction(svm, tx.instructions, user);
+        patchPosition(positionPubKey.address, { operator: operator.address });
+
+        const { instructions } = await dlmm[method]({
+          owner: operator,
+          position: await dlmm.getPosition(positionPubKey.address),
+        });
+        await sendTransaction(svm, instructions, operator);
+        expect(
+          (await fetchEncodedAccount(rpc, positionPubKey.address)).exists,
+        ).toBe(false);
       }
     });
 
@@ -1144,6 +1272,34 @@ describe("Bug fixes", () => {
           expected?.amountY ?? 0n,
         ]);
       }
+    }
+  });
+
+  it("a Curve deposit leaves no dust in the last ask bin", async () => {
+    const user = await createAndFundWallet(svm);
+    const dlmm = await newPair(user, await generateKeyPairSigner(), -1610);
+    const position = await generateKeyPairSigner();
+    const createTx = await dlmm.createEmptyPosition({
+      positionPubKey: position,
+      minBinId: -1630,
+      maxBinId: -1590,
+      user,
+    });
+    await sendTransaction(svm, createTx.instructions, user);
+    const txs = await dlmm.addLiquidityByStrategyChunkable({
+      positionPubKey: position.address,
+      totalXAmount: 5_032_098_742n,
+      totalYAmount: 1_006_419_738n,
+      strategy: {
+        minBinId: -1630,
+        maxBinId: -1590,
+        strategyType: StrategyType.Curve,
+      },
+      user,
+      slippage: 0,
+    });
+    for (const { instructions } of txs) {
+      await sendTransaction(svm, instructions, user);
     }
   });
 
@@ -1565,7 +1721,11 @@ describe("Bug fixes", () => {
     const withinLastBinArray = await dlmm.quoteExtendPosition(0, 999, 1);
     expect(
       quote.binArrayCost.sub(withinLastBinArray.binArrayCost).toNumber(),
-    ).toBeCloseTo(BIN_ARRAY_FEE, 8);
+    ).toBeCloseTo(
+      Number(svm.minimumBalanceForRentExemption(10136n)) /
+        Number(LAMPORTS_PER_SOL),
+      8,
+    );
 
     const baseRent = svm.minimumBalanceForRentExemption(0n);
     const perPosition =
@@ -1584,7 +1744,169 @@ describe("Bug fixes", () => {
     );
   });
 
-  it("seedLiquidity initializes each bin array once", async () => {
+  it("quotes count only the accounts a new position creates", async () => {
+    const user = await createAndFundWallet(svm);
+    const dlmm = await newPair(user, await generateKeyPairSigner(), 0, 9, 1);
+    const quote = (minBinId: number, maxBinId: number) =>
+      dlmm.quoteCreatePosition({
+        strategy: { minBinId, maxBinId, strategyType: StrategyType.Spot },
+      });
+
+    for (const [minBinId, maxBinId] of [
+      [0, 9],
+      [35835, 35839],
+    ]) {
+      const { binArraysCount, bitmapExtensionCost } = await quote(
+        minBinId,
+        maxBinId,
+      );
+      expect(binArraysCount).toBe(1);
+      expect(bitmapExtensionCost).toBe(0);
+    }
+    expect((await quote(35895, 35905)).bitmapExtensionCost).toBeGreaterThan(0);
+
+    const [bitmap] = await deriveBinArrayBitmapExtension(
+      dlmm.pubkey,
+      programAddress,
+    );
+    await sendTransaction(
+      svm,
+      [
+        getInitializeBinArrayBitmapExtensionInstruction(
+          {
+            binArrayBitmapExtension: bitmap,
+            funder: user,
+            lbPair: dlmm.pubkey,
+          },
+          { programAddress },
+        ),
+      ],
+      user,
+    );
+    expect((await quote(35895, 35905)).bitmapExtensionCost).toBe(0);
+  });
+
+  it("rent quotes follow the rent of the cluster", async () => {
+    await withClusterRent(async () => {
+      const user = await createAndFundWallet(svm);
+      const dlmm = await newPair(user, await generateKeyPairSigner(), 0, 9, 1);
+      const sol = (lamports: bigint) =>
+        Number(lamports) / Number(LAMPORTS_PER_SOL);
+      const charged = (account: Address) => {
+        const state = svm.getAccount(account);
+        if (!state.exists) throw new Error("account not found");
+        return state.lamports;
+      };
+
+      const position = await generateKeyPairSigner();
+      const quote = await dlmm.quoteCreatePosition({
+        strategy: {
+          minBinId: 35900,
+          maxBinId: 35999,
+          strategyType: StrategyType.Spot,
+        },
+      });
+      const extend = await dlmm.quoteExtendPosition(35900, 35969, 30);
+      const limitOrderQuote = await dlmm.quoteCreateLimitOrder({
+        bins: [{ id: 35900 }],
+      });
+      const tx = await dlmm.createExtendedEmptyPosition(
+        35900,
+        35999,
+        position,
+        user,
+      );
+      const binArrayTx = await dlmm.initializeBinArrays([512n], user);
+      const [bitmap] = await deriveBinArrayBitmapExtension(
+        dlmm.pubkey,
+        programAddress,
+      );
+      await sendTransaction(
+        svm,
+        [
+          ...tx.instructions,
+          ...binArrayTx,
+          getInitializeBinArrayBitmapExtensionInstruction(
+            {
+              binArrayBitmapExtension: bitmap,
+              funder: user,
+              lbPair: dlmm.pubkey,
+            },
+            { programAddress },
+          ),
+        ],
+        user,
+      );
+      const [binArray] = await deriveBinArray(
+        dlmm.pubkey,
+        512n,
+        programAddress,
+      );
+
+      expect(quote.positionCost + quote.positionReallocCost).toBeCloseTo(
+        sol(charged(position.address)),
+        9,
+      );
+      for (const [cost, binArraysCount] of [
+        [quote.binArrayCost, quote.binArraysCount],
+        [limitOrderQuote.binArrayCost, limitOrderQuote.binArraysCount],
+        [extend.binArrayCost.toNumber(), 3],
+      ]) {
+        expect(cost / binArraysCount).toBeCloseTo(sol(charged(binArray)), 9);
+      }
+      expect(quote.bitmapExtensionCost).toBe(sol(charged(bitmap)));
+      expect(limitOrderQuote.bitmapExtensionCost).toBe(sol(charged(bitmap)));
+    });
+  });
+
+  it("seed liquidity costs follow the rent of the cluster", async () => {
+    await withClusterRent(async () => {
+      const { user, dlmm, minPrice, maxPrice } = await newLaunchPair();
+      const owner = (await generateKeyPairSigner()).address;
+      const lockReleasePoint = svm.getClock().slot + 86_400n * 31n;
+      const seed = await dlmm.seedLiquidity(
+        owner,
+        200_000_000_000n,
+        0.6,
+        minPrice,
+        maxPrice,
+        await generateKeyPairSigner(),
+        user,
+        owner,
+        user,
+        lockReleasePoint,
+        true,
+      );
+      const { costBreakdown } = await dlmm.seedLiquiditySingleBin(
+        user,
+        await generateKeyPairSigner(),
+        1_000_000n,
+        minPrice,
+        false,
+        owner,
+        owner,
+        user,
+        lockReleasePoint,
+        true,
+      );
+
+      const rent = (size: bigint) => svm.minimumBalanceForRentExemption(size);
+      expect(costBreakdown.totalBinArraysLamports).toBe(rent(10136n));
+      expect(costBreakdown.totalPositionLamports).toBe(rent(8120n));
+      expect(costBreakdown.tokenOwnerProveAssociatedTokenAccountLamports).toBe(
+        rent(165n),
+      );
+      expect(seed.costBreakdown.totalBinArraysLamports).toBe(
+        seed.costBreakdown.totalBinArraysCount * rent(10136n),
+      );
+      expect(seed.costBreakdown.totalPositionLamports).toBe(
+        seed.costBreakdown.totalPositionCount * rent(8120n),
+      );
+    });
+  });
+
+  /** A customizable pool before activation, where an operator can seed. */
+  async function newLaunchPair() {
     const user = await createAndFundWallet(svm);
     const mintX = await createMint(svm, LOCAL_ADMIN_KEYPAIR, 5);
     const mintY = await createMint(svm, LOCAL_ADMIN_KEYPAIR, 6);
@@ -1629,6 +1951,11 @@ describe("Bug fixes", () => {
       programAddress,
     );
     const dlmm = await DLMM.create(rpc, pairAddress, { cluster: "localhost" });
+    return { user, dlmm, minPrice, maxPrice };
+  }
+
+  it("seedLiquidity initializes each bin array once", async () => {
+    const { user, dlmm, minPrice, maxPrice } = await newLaunchPair();
 
     const seed = await dlmm.seedLiquidity(
       (await generateKeyPairSigner()).address,
@@ -2534,6 +2861,184 @@ describe("Bug fixes", () => {
       });
     }
 
+    it("addLiquidityByStrategyChunkable still fits when the active bin moves inside the slippage", async () => {
+      const user = await createAndFundWallet(svm);
+      const dlmm = await newPair(user, await generateKeyPairSigner(), 0, 9, 1);
+      const position = await generateKeyPairSigner();
+      const createTx = await dlmm.initializePositionAndAddLiquidityByStrategy({
+        positionPubKey: position,
+        totalXAmount: 1_000_000_000n,
+        totalYAmount: 0n,
+        strategy: {
+          strategyType: StrategyType.Spot,
+          minBinId: 0,
+          maxBinId: 69,
+        },
+        user,
+        slippage: 0,
+      });
+      await sendTransaction(svm, createTx.instructions, user);
+      await sendTransaction(
+        svm,
+        await dlmm.initializeBinArrays([-1n, 1n, 2n], user),
+        user,
+      );
+
+      const txs = await dlmm.addLiquidityByStrategyChunkable({
+        positionPubKey: position.address,
+        totalXAmount: 1_000_000_000n,
+        totalYAmount: 0n,
+        strategy: {
+          strategyType: StrategyType.Spot,
+          minBinId: 70,
+          maxBinId: 139,
+        },
+        user,
+        slippage: 0.5,
+      });
+      const pair = svm.getAccount(dlmm.pubkey);
+      assertAccountExists(pair);
+      svm.setAccount({
+        ...pair,
+        data: new Uint8Array(
+          getLbPairEncoder().encode({
+            ...getLbPairDecoder().decode(pair.data),
+            activeId: 31,
+          }),
+        ),
+      });
+      for (const { instructions } of txs) {
+        await sendTransaction(svm, instructions, user);
+      }
+
+      const { data } = await fetchPositionV2(rpc, position.address);
+      expect(data.upperBinId).toBe(170);
+    });
+
+    for (const [side, minBinId, maxBinId] of [
+      ["above", 1306, 1315],
+      ["below", -1309, -1300],
+    ] as const) {
+      it(`addLiquidityByStrategyChunkable fills a gap of 1300 bins ${side} the position within the compute limit`, async () => {
+        const { user, dlmm, position } = await openPosition();
+        const txs = await dlmm.addLiquidityByStrategyChunkable({
+          positionPubKey: position,
+          totalXAmount: side === "above" ? 1_000_000_000n : 0n,
+          totalYAmount: side === "above" ? 0n : 1_000_000_000n,
+          strategy: { strategyType: StrategyType.Spot, minBinId, maxBinId },
+          user,
+          slippage: 0,
+        });
+        for (const { instructions } of txs) {
+          const result = await sendTransaction(svm, instructions, user);
+          expect(Number(result.computeUnitsConsumed())).toBeLessThan(1_200_000);
+        }
+
+        const { data } = await fetchPositionV2(rpc, position);
+        expect(data.lowerBinId).toBe(Math.min(1, minBinId));
+        expect(data.upperBinId).toBe(Math.max(5, maxBinId));
+      });
+    }
+
+    it("rebalancePosition grows downward at the highest bin of the pair", async () => {
+      const user = await createAndFundWallet(svm);
+      const dlmm = await newPair(
+        user,
+        await generateKeyPairSigner(),
+        870,
+        9,
+        400,
+      );
+      const position = await generateKeyPairSigner();
+      const createTx = await dlmm.createEmptyPosition({
+        positionPubKey: position,
+        minBinId: 860,
+        maxBinId: 879,
+        user,
+      });
+      await sendTransaction(svm, createTx.instructions, user);
+
+      const { positionData } = await dlmm.getPosition(position.address);
+      const response = await dlmm.simulateRebalancePosition(
+        position.address,
+        positionData,
+        true,
+        true,
+        [
+          {
+            minDeltaId: -170,
+            maxDeltaId: -1,
+            x0: 0n,
+            y0: 1_000_000n,
+            deltaX: 0n,
+            deltaY: 0n,
+            favorXInActiveBin: false,
+          },
+        ],
+        [],
+      );
+      const { initBinArrayInstructions, rebalancePositionInstruction } =
+        await dlmm.rebalancePosition(response, 0, user);
+      await sendTransaction(
+        svm,
+        [...initBinArrayInstructions, ...rebalancePositionInstruction],
+        user,
+      );
+
+      const { data } = await fetchPositionV2(rpc, position.address);
+      expect(data.lowerBinId).toBe(700);
+      expect(data.upperBinId).toBe(869);
+    });
+
+    for (const [name, minDeltaId, maxDeltaId] of [
+      ["grows", 100, 151],
+      ["shrinks", 1, 5],
+    ] as const) {
+      it(`simulateRebalancePosition counts the lamports a position already holds when it ${name}`, async () => {
+        const { user, dlmm, position } = await openWidePosition(1, 80, [
+          [1, 5],
+        ]);
+        const account = svm.getAccount(position);
+        assertAccountExists(account);
+        svm.setAccount({
+          ...account,
+          lamports: lamports(account.lamports * 2n),
+        });
+        const before = svm.getBalance(position)!;
+
+        const { positionData } = await dlmm.getPosition(position);
+        const response = await dlmm.simulateRebalancePosition(
+          position,
+          positionData,
+          true,
+          true,
+          [
+            {
+              minDeltaId,
+              maxDeltaId,
+              x0: 1_000_000n,
+              y0: 0n,
+              deltaX: 0n,
+              deltaY: 0n,
+              favorXInActiveBin: false,
+            },
+          ],
+          [],
+        );
+        const { initBinArrayInstructions, rebalancePositionInstruction } =
+          await dlmm.rebalancePosition(response, 0, user);
+        await sendTransaction(
+          svm,
+          [...initBinArrayInstructions, ...rebalancePositionInstruction],
+          user,
+        );
+
+        expect(response.simulationResult.rentalCostLamports).toBe(
+          svm.getBalance(position)! - before,
+        );
+      });
+    }
+
     it("rebalancePosition grows a position by more bins than one instruction can add", async () => {
       const { user, dlmm, position } = await openPosition();
       const { positionData } = await dlmm.getPosition(position);
@@ -2799,6 +3304,68 @@ describe("Bug fixes", () => {
       }
     });
   }
+
+  it("addLiquidityByWeight2 creates every bin array of a chunk", async () => {
+    const user = await createAndFundWallet(svm);
+    const dlmm = await newPair(user, await generateKeyPairSigner());
+    const position = await generateKeyPairSigner();
+    const createTx = await dlmm.createExtendedEmptyPosition(
+      69,
+      148,
+      position,
+      user,
+    );
+    const binArrayIxs = createTx.instructions.filter(
+      (ix) => !containsBytes(ix.data!, INITIALIZE_BIN_ARRAY_DISCRIMINATOR, 0),
+    );
+    await sendTransaction(svm, binArrayIxs, user);
+
+    const txs = await dlmm.addLiquidityByWeight2(
+      {
+        positionPubKey: position.address,
+        totalXAmount: 1_000_000_000n,
+        totalYAmount: 0n,
+        xYAmountDistribution: calculateSpotDistribution(
+          0,
+          Array.from({ length: 80 }, (_, i) => i + 69),
+        ),
+        user,
+        slippage: 0,
+      },
+      80,
+    );
+    for (const { instructions } of txs) {
+      await sendTransaction(svm, instructions, user);
+    }
+  });
+
+  it("addLiquidityByWeight2 rejects a gap after bin id 0", async () => {
+    const user = await createAndFundWallet(svm);
+    const dlmm = await newPair(user, await generateKeyPairSigner());
+    const position = await generateKeyPairSigner();
+    const createTx = await dlmm.createExtendedEmptyPosition(
+      0,
+      139,
+      position,
+      user,
+    );
+    await sendTransaction(svm, createTx.instructions, user);
+
+    await expect(
+      dlmm.addLiquidityByWeight2({
+        positionPubKey: position.address,
+        totalXAmount: 1_000_000_000n,
+        totalYAmount: 0n,
+        xYAmountDistribution: [0, 100, 101].map((binId) => ({
+          binId,
+          xAmountBpsOfTotal: 3_000,
+          yAmountBpsOfTotal: 0,
+        })),
+        user,
+        slippage: 0,
+      }),
+    ).rejects.toThrow("Discontinuous Bin ID");
+  });
 
   it("addLiquidityByWeight2 adds to an active bin that holds only the deposited token", async () => {
     const user = await createAndFundWallet(svm);

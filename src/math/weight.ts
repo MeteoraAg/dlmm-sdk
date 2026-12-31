@@ -2,9 +2,9 @@ import gaussian from "gaussian";
 import { type Mint } from "@solana-program/token-2022";
 import { type Account } from "@solana/kit";
 import { Gaussian } from "gaussian";
-import { BASIS_POINT_MAX } from "../constants";
+import { BASIS_POINT_MAX, SCALE_OFFSET } from "../constants";
 import { BinAndAmount, Clock } from "../types";
-import { getPriceOfBinByBinId } from "./price";
+import { getQPriceFromId } from "./price";
 import {
   toAmountAskSide,
   toAmountBidSide,
@@ -123,15 +123,12 @@ export function toWeightDistribution(
   binStep: number,
 ): { binId: number; weight: number }[] {
   let totalQuote = 0n;
-  const precision = 1_000_000_000_000;
   const quoteDistributions = distributions.map((bin) => {
-    const price = BigInt(
-      getPriceOfBinByBinId(bin.binId, binStep).mul(precision).floor().toFixed(),
-    );
+    const price = getQPriceFromId(bin.binId, binStep);
     const quoteValue =
-      (amountX * BigInt(bin.xAmountBpsOfTotal) * price) /
-      BigInt(BASIS_POINT_MAX) /
-      BigInt(precision);
+      ((amountX * BigInt(bin.xAmountBpsOfTotal) * price) >>
+        BigInt(SCALE_OFFSET)) /
+      BigInt(BASIS_POINT_MAX);
     const quoteAmount =
       quoteValue +
       (amountY * BigInt(bin.yAmountBpsOfTotal)) / BigInt(BASIS_POINT_MAX);

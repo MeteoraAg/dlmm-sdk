@@ -43,27 +43,34 @@ export const MAX_FEE_RATE = 100_000_000n;
 // Layout version of the bin arrays the program creates
 export const BIN_ARRAY_DEFAULT_VERSION = 2;
 
-// https://solscan.io/tx/214YL6DULEBs6cURSXfb2DJT1shcv6Us2yXtU5bz1wpfc1EJxREiUBvHC8zCP5koFUcEg53RY5UwNMBv1p1mhjiS
-export const BIN_ARRAY_FEE = 0.05214112;
-// https://solscan.io/tx/5JYQFRB4R6SrF1DXBXKnkRf1qooCrMRpnSAv6D6MzMK98ih8gRtwToh3WRtNcDkvDw8pqtDvGZ9tyZrdXXZLJgd9
-export const POSITION_FEE = 0.04189984;
-export const TOKEN_ACCOUNT_FEE = 0.00148844;
-// https://solscan.io/tx/62bkPjKdoByqa5J65z8RQSTZ9tvyXi6x5GLEfkCuQbJgviCAMWqmsyXn5sbuRmkKZy2zkBzitSRUvKsxFxBbJdn4
-export const POOL_FEE = 0.00524256;
-export const BIN_ARRAY_BITMAP_FEE = 0.00865632;
+/** @deprecated The cluster sets the rent. Read it with `getMinimumBalanceForRentExemption`. */
+export const BIN_ARRAY_FEE = 0.0264298;
+/** @deprecated The cluster sets the rent. Read it with `getMinimumBalanceForRentExemption`. */
+export const POSITION_FEE = 0.0212386;
+/** @deprecated The cluster sets the rent. Read it with `getMinimumBalanceForRentExemption`. */
+export const TOKEN_ACCOUNT_FEE = 0.000754475;
+/** @deprecated The cluster sets the rent. Read it with `getMinimumBalanceForRentExemption`. */
+export const POOL_FEE = 0.0026574;
+/** @deprecated The cluster sets the rent. Read it with `getMinimumBalanceForRentExemption`. */
+export const BIN_ARRAY_BITMAP_FEE = 0.0043878;
 
+/** @deprecated The cluster sets the rent. Read it with `getMinimumBalanceForRentExemption`. */
 export const BIN_ARRAY_FEE_BN = BigInt(
   new Decimal(BIN_ARRAY_FEE).mul(LAMPORTS_PER_SOL).toFixed(),
 );
+/** @deprecated The cluster sets the rent. Read it with `getMinimumBalanceForRentExemption`. */
 export const POSITION_FEE_BN = BigInt(
   new Decimal(POSITION_FEE).mul(LAMPORTS_PER_SOL).toFixed(),
 );
+/** @deprecated The cluster sets the rent. Read it with `getMinimumBalanceForRentExemption`. */
 export const TOKEN_ACCOUNT_FEE_BN = BigInt(
   new Decimal(TOKEN_ACCOUNT_FEE).mul(LAMPORTS_PER_SOL).toFixed(),
 );
+/** @deprecated The cluster sets the rent. Read it with `getMinimumBalanceForRentExemption`. */
 export const POOL_FEE_BN = BigInt(
   new Decimal(POOL_FEE).mul(LAMPORTS_PER_SOL).toFixed(),
 );
+/** @deprecated The cluster sets the rent. Read it with `getMinimumBalanceForRentExemption`. */
 export const BIN_ARRAY_BITMAP_FEE_BN = BigInt(
   new Decimal(BIN_ARRAY_BITMAP_FEE).mul(LAMPORTS_PER_SOL).toFixed(),
 );

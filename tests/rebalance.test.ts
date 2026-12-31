@@ -13,9 +13,11 @@ import {
 import type { LiteSVM } from "litesvm";
 import {
   BASIS_POINT_MAX,
-  BIN_ARRAY_BITMAP_FEE,
   BIN_ARRAY_BITMAP_FEE_BN,
   BIN_ARRAY_FEE_BN,
+  POOL_FEE_BN,
+  POSITION_FEE_BN,
+  TOKEN_ACCOUNT_FEE_BN,
   ConcreteFunctionType,
   LBCLMM_PROGRAM_IDS,
   NATIVE_MINT,
@@ -1164,7 +1166,7 @@ describe("Rebalance", () => {
         [],
       );
     expect((await quoteBitmap()).bitmapExtensionCost).toBe(
-      BIN_ARRAY_BITMAP_FEE,
+      Number(svm.minimumBalanceForRentExemption(1576n)) / 1e9,
     );
 
     await sendTransaction(
@@ -1184,11 +1186,13 @@ describe("Rebalance", () => {
     expect((await quoteBitmap()).bitmapExtensionCost).toBe(0);
   });
 
-  it("Bin array and bitmap extension fee constants equal the rent of the accounts", () => {
-    expect(BIN_ARRAY_FEE_BN).toBe(svm.minimumBalanceForRentExemption(10136n));
-    expect(BIN_ARRAY_BITMAP_FEE_BN).toBe(
-      svm.minimumBalanceForRentExemption(1576n),
-    );
+  it("Rent fee constants equal the rent of the accounts on the clusters", () => {
+    const rent = (size: bigint) => (128n + size) * 2_575n;
+    expect(BIN_ARRAY_FEE_BN).toBe(rent(10136n));
+    expect(BIN_ARRAY_BITMAP_FEE_BN).toBe(rent(1576n));
+    expect(POSITION_FEE_BN).toBe(rent(8120n));
+    expect(TOKEN_ACCOUNT_FEE_BN).toBe(rent(165n));
+    expect(POOL_FEE_BN).toBe(rent(904n));
   });
 
   it("Rebalance a position with the pool reward claimed", async () => {

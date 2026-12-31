@@ -13,7 +13,10 @@ import {
   ShrinkMode,
   StrategyParameters,
 } from "../types";
-import { fetchBinArrayExistence } from "../helpers/accounts";
+import {
+  chunkedGetMultipleAccountInfos,
+  fetchBinArrayExistence,
+} from "../helpers/accounts";
 import {
   deriveBinArrayBitmapExtension,
   isOverflowDefaultBinArrayBitmap,
@@ -118,6 +121,11 @@ export async function chunkDepositWithRebalanceEndpoint(
     ).map((binArray) => [binArray.index, binArray]),
   );
 
+  // An extension that only the slippage reaches is passed if it exists
+  const hasBitmapExtension =
+    [...windowBinArrays.keys()].some(isOverflowDefaultBinArrayBitmap) &&
+    (await chunkedGetMultipleAccountInfos(dlmm.rpc, [bitmapPubkey]))[0].exists;
+
   for (let i = 0; i < chunkedBinRange.length; i++) {
     const chunkMinBinId = chunkedBinRange[i].lowerBinId;
     const chunkMaxBinId = chunkedBinRange[i].upperBinId;
@@ -169,9 +177,10 @@ export async function chunkDepositWithRebalanceEndpoint(
 
     const passBitmap =
       overflowDefaultBinArrayBitmap ||
-      passedBinArrays.some(({ index }) =>
-        isOverflowDefaultBinArrayBitmap(index),
-      );
+      (hasBitmapExtension &&
+        passedBinArrays.some(({ index }) =>
+          isOverflowDefaultBinArrayBitmap(index),
+        ));
 
     const minDeltaId = chunkMinBinId - dlmm.lbPair.activeId;
     const maxDeltaId = chunkMaxBinId - dlmm.lbPair.activeId;

@@ -703,3 +703,20 @@ describe("calculate_distribution", () => {
     });
   });
 });
+
+describe("toWeightDistribution", () => {
+  it("keeps equal shares equal at a very low price", () => {
+    const binIds = Array.from({ length: 20 }, (_, i) => i - 2699);
+    const weights = toWeightDistribution(
+      10n ** 18n,
+      0n,
+      calculateSpotDistribution(-2700, binIds),
+      100,
+    );
+
+    // The program divides each weight by the price of its bin
+    const amounts = weights.map(({ weight }, i) => weight / 1.01 ** i);
+    expect(amounts.length).toBe(20);
+    expect(Math.max(...amounts) / Math.min(...amounts)).toBeLessThan(1.01);
+  });
+});

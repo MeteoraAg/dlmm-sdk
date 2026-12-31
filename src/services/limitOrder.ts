@@ -17,8 +17,6 @@ import {
   unwrapOption,
 } from "@solana/kit";
 import {
-  BIN_ARRAY_BITMAP_FEE,
-  BIN_ARRAY_FEE,
   LAMPORTS_PER_SOL,
   MAX_BIN_PER_LIMIT_ORDER,
   NATIVE_MINT,
@@ -27,6 +25,8 @@ import type { DLMM } from "../dlmm";
 import {
   decodeBinArray,
   decodeLbPair,
+  getBinArrayBitmapExtensionSize,
+  getBinArraySize,
   getCancelLimitOrderInstruction,
   getCloseLimitOrderIfEmptyInstruction,
   getPlaceLimitOrderInstruction,
@@ -70,6 +70,7 @@ import {
 import {
   existingAccount,
   getEventAccounts,
+  getRentExemptions,
   getTokenAccounts,
   initializeBinArrayInstruction,
   initializeBitmapExtensionInstruction,
@@ -396,9 +397,12 @@ export async function quoteCreateLimitOrder(
 
   const limitOrderAccountSize =
     8 + LIMIT_ORDER_MIN_SIZE + binCount * LIMIT_ORDER_BIN_DATA_SIZE;
-  const limitOrderCost = await dlmm.rpc
-    .getMinimumBalanceForRentExemption(BigInt(limitOrderAccountSize))
-    .send();
+  const [limitOrderCost, binArrayRent, bitmapExtensionRent] =
+    await getRentExemptions(dlmm.rpc, [
+      limitOrderAccountSize,
+      getBinArraySize(),
+      getBinArrayBitmapExtensionSize(),
+    ]);
 
   const binArrayPubkeys = binArrayAccountMetas.map((acc) => acc.address);
   const accountsToFetch = [...binArrayPubkeys];
@@ -420,10 +424,11 @@ export async function quoteCreateLimitOrder(
     binArrayBitmapExtension !== null &&
     !accounts[binArrayPubkeys.length].exists
   ) {
-    bitmapExtensionCost = BIN_ARRAY_BITMAP_FEE;
+    bitmapExtensionCost = Number(bitmapExtensionRent) / LAMPORTS_PER_SOL;
   }
 
-  const binArrayCost = uninitializedBinArrayCount * BIN_ARRAY_FEE;
+  const binArrayCost =
+    (uninitializedBinArrayCount * Number(binArrayRent)) / LAMPORTS_PER_SOL;
 
   return {
     limitOrderCost: Number(limitOrderCost) / LAMPORTS_PER_SOL,

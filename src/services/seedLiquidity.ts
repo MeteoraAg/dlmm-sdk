@@ -3,17 +3,14 @@ import {
   decodeToken,
   findAssociatedTokenPda,
   getCreateAssociatedTokenIdempotentInstruction,
+  getTokenSize,
   getTransferCheckedInstruction,
 } from "@solana-program/token-2022";
 import { Address, Instruction, TransactionSigner } from "@solana/kit";
 import {
   BASIS_POINT_MAX,
-  BIN_ARRAY_BITMAP_FEE_BN,
-  BIN_ARRAY_FEE_BN,
   DEFAULT_BIN_PER_POSITION,
   MINIMUM_LIQUIDITY,
-  POSITION_FEE_BN,
-  TOKEN_ACCOUNT_FEE_BN,
   U64_MAX,
 } from "../constants";
 import type { DLMM } from "../dlmm";
@@ -21,7 +18,10 @@ import {
   decodePositionV2,
   getAddLiquidity2Instruction,
   getAddLiquidityOneSidePrecise2Instruction,
+  getBinArrayBitmapExtensionSize,
+  getBinArraySize,
   getInitializePositionByOperatorInstruction,
+  getPositionV2Size,
 } from "../generated";
 import { chunkedGetMultipleAccountInfos } from "../helpers/accounts";
 import {
@@ -60,6 +60,7 @@ import {
 } from "../types";
 import {
   getEventAccounts,
+  getRentExemptions,
   getTokenAccounts,
   initializeBinArrayInstruction,
   initializeBitmapExtensionInstruction,
@@ -77,6 +78,18 @@ function emptyCostBreakdown(): SeedLiquidityCostBreakdown {
     totalPositionLamports: 0n,
     binArrayBitmapLamports: 0n,
   };
+}
+
+/** The rent-exempt minimum of the accounts that seeding can create. */
+async function getSeedRents(dlmm: DLMM) {
+  const [binArray, position, tokenAccount, bitmapExtension] =
+    await getRentExemptions(dlmm.rpc, [
+      getBinArraySize(),
+      getPositionV2Size(),
+      getTokenSize(),
+      getBinArrayBitmapExtensionSize(),
+    ]);
+  return { binArray, position, tokenAccount, bitmapExtension };
 }
 
 /** Sends the smallest amount of token X to the position owner, which proves that the operator controls it. */
@@ -288,6 +301,7 @@ export async function seedLiquidity(
   }
 
   const positionCount = getPositionCount(minBinId, maxBinId - 1);
+  const rents = await getSeedRents(dlmm);
 
   const [seederTokenX] = await findAssociatedTokenPda({
     mint: dlmm.lbPair.tokenXMint,
@@ -333,7 +347,7 @@ export async function seedLiquidity(
     if (requireTokenProve) {
       if (!positionOwnerTokenX.exists) {
         costBreakdown.tokenOwnerProveAssociatedTokenAccountLamports +=
-          TOKEN_ACCOUNT_FEE_BN;
+          rents.tokenAccount;
       }
 
       sendPositionOwnerTokenProveIxs.push(
@@ -404,7 +418,7 @@ export async function seedLiquidity(
 
       if (!accounts[j].exists && !appendedInitBinArrayIx.has(pubkey)) {
         costBreakdown.totalBinArraysCount += 1n;
-        costBreakdown.totalBinArraysLamports += BIN_ARRAY_FEE_BN;
+        costBreakdown.totalBinArraysLamports += rents.binArray;
 
         instructions.push(
           initializeBinArrayInstruction(
@@ -420,7 +434,7 @@ export async function seedLiquidity(
     const positionAccount = accounts[binArrayAccountMetas.length];
     if (!positionAccount.exists) {
       costBreakdown.totalPositionCount += 1n;
-      costBreakdown.totalPositionLamports += POSITION_FEE_BN;
+      costBreakdown.totalPositionLamports += rents.position;
 
       instructions.push(
         getInitializePositionByOperatorInstruction(
@@ -474,7 +488,7 @@ export async function seedLiquidity(
         ]);
 
         appendedInitBinArrayBitmap = true;
-        costBreakdown.binArrayBitmapLamports += BIN_ARRAY_BITMAP_FEE_BN;
+        costBreakdown.binArrayBitmapLamports += rents.bitmapExtension;
       }
       const positionBitmapExtension = overflowDefaultBinArrayBitmap
         ? binArrayBitmapExtension
@@ -583,6 +597,7 @@ export async function seedLiquiditySingleBin(
   shouldSeedPositionOwner: boolean = false,
 ): Promise<SeedLiquiditySingleBinResponse> {
   const costBreakdown = emptyCostBreakdown();
+  const rents = await getSeedRents(dlmm);
 
   const pricePerLamport = getPricePerLamport(
     dlmm.tokenX.mint.data.decimals,
@@ -644,7 +659,7 @@ export async function seedLiquiditySingleBin(
       ),
     );
 
-    costBreakdown.binArrayBitmapLamports += BIN_ARRAY_BITMAP_FEE_BN;
+    costBreakdown.binArrayBitmapLamports += rents.bitmapExtension;
   }
 
   const [positionOwnerTokenX] = await findAssociatedTokenPda({
@@ -670,7 +685,7 @@ export async function seedLiquiditySingleBin(
         }),
       );
       costBreakdown.tokenOwnerProveAssociatedTokenAccountLamports +=
-        TOKEN_ACCOUNT_FEE_BN;
+        rents.tokenAccount;
     }
 
     if (
@@ -699,7 +714,7 @@ export async function seedLiquiditySingleBin(
     );
 
     costBreakdown.totalBinArraysCount += 1n;
-    costBreakdown.totalBinArraysLamports += BIN_ARRAY_FEE_BN;
+    costBreakdown.totalBinArraysLamports += rents.binArray;
   }
 
   if (!positionAccount.exists) {
@@ -725,7 +740,7 @@ export async function seedLiquiditySingleBin(
     );
 
     costBreakdown.totalPositionCount += 1n;
-    costBreakdown.totalPositionLamports += POSITION_FEE_BN;
+    costBreakdown.totalPositionLamports += rents.position;
   }
 
   const depositLiquidityIx = await getDepositTokenXInstruction(dlmm, {

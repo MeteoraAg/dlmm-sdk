@@ -1,8 +1,10 @@
 import Decimal from "decimal.js";
 import {
   type Address,
+  assertAccountExists,
   assertAccountsExist,
   containsBytes,
+  fetchEncodedAccount,
   fetchEncodedAccounts,
 } from "@solana/kit";
 import {
@@ -33,7 +35,6 @@ import {
   ClockLayout,
   DlmmRpc,
   LbPair,
-  POSITION_BIN_DATA_SIZE,
   PositionData,
   RebalanceAddLiquidityParam,
   RebalanceRemoveLiquidityParam,
@@ -47,6 +48,7 @@ import {
   getBinFromBinArray,
   isOverflowDefaultBinArrayBitmap,
 } from "./binArray";
+import { getPositionRentExemption } from "./position";
 import { deriveBinArray } from "./derive";
 
 export function buildBitFlagAndNegateStrategyParameters(
@@ -559,6 +561,8 @@ export class RebalancePosition {
   public programAddress: Address;
   /** Width of the position before the simulated rebalance. */
   public readonly initialWidth: number;
+  /** Highest bin of the position before the simulated rebalance. */
+  public readonly initialUpperBinId: number;
   /** Bins the simulated rebalance adds to the position. */
   public expandedBinRanges: [number, number][] = [];
 
@@ -578,6 +582,7 @@ export class RebalancePosition {
     this.lowerBinId = positionData.lowerBinId;
     this.upperBinId = positionData.upperBinId;
     this.initialWidth = positionData.upperBinId - positionData.lowerBinId + 1;
+    this.initialUpperBinId = positionData.upperBinId;
     this.lbPair = lbPair;
     this.shouldClaimFee = shouldClaimFee;
     this.shouldClaimReward = shouldClaimReward;
@@ -1052,19 +1057,18 @@ export class RebalancePosition {
     let rentalCostLamports = 0n;
 
     if (widthDelta != 0) {
-      const sizeChanges = Math.abs(widthDelta) * POSITION_BIN_DATA_SIZE;
-      const [minimumLamports, rentExemptionLamports] = await Promise.all([
-        rpc.getMinimumBalanceForRentExemption(0n).send(),
-        rpc.getMinimumBalanceForRentExemption(BigInt(sizeChanges)).send(),
+      const [positionAccount, newRent] = await Promise.all([
+        fetchEncodedAccount(rpc, this.address),
+        getPositionRentExemption(
+          rpc,
+          getPositionWidthWithMinWidth(this.lowerBinId, this.upperBinId),
+        ),
       ]);
+      assertAccountExists(positionAccount);
 
-      const lamportChanges = rentExemptionLamports - minimumLamports;
-
-      if (widthDelta > 0) {
-        rentalCostLamports = rentalCostLamports + lamportChanges;
-      } else {
-        rentalCostLamports = rentalCostLamports - lamportChanges;
-      }
+      // A position keeps the lamports of a higher rent, which pay for growth first
+      const difference = newRent - positionAccount.lamports;
+      rentalCostLamports = widthDelta > 0 && difference < 0n ? 0n : difference;
     }
 
     return {

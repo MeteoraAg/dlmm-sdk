@@ -49,7 +49,11 @@ import {
 import { type IPosition, wrapPosition } from "../helpers/positionWrapper";
 import { getAndCapMaxActiveBinSlippage } from "../helpers/slippage";
 import { unwrapSOLInstruction, wrapSOLInstruction } from "../helpers/token";
-import { getBinCount, getPositionCountByBinCount } from "../helpers/utils";
+import {
+  chunks,
+  getBinCount,
+  getPositionCountByBinCount,
+} from "../helpers/utils";
 import {
   buildLiquidityStrategyParameters,
   getLiquidityStrategyParameterBuilder,
@@ -94,6 +98,10 @@ export interface RemoveLiquidityParams {
   shouldClaimAndClose?: boolean;
   skipUnwrapSOL?: boolean;
 }
+
+// Growing below moves the bins of the position, so its compute limits how many instructions fit with and without a deposit
+const MAX_GROW_BELOW_IXS_WITH_DEPOSIT = 4;
+const MAX_GROW_BELOW_IXS = 9;
 
 function getMaxActiveBinSlippage(dlmm: DLMM, slippage?: number) {
   return getAndCapMaxActiveBinSlippage(
@@ -396,6 +404,53 @@ function getHeldBinIds(position: IPosition): number[] {
   });
 }
 
+/**
+ * The bins to add on each side before the deposit. The first chunk outside the position can only add MAX_RESIZE_LENGTH
+ * bins, fewer when the active bin moves, and needs the bin array of each one.
+ */
+function getGrowthForDeposit(
+  dlmm: DLMM,
+  position: IPosition,
+  chunkRanges: { lowerBinId: number; upperBinId: number }[],
+  maxActiveBinSlippage: number,
+  maxGrowth: number,
+) {
+  const lower = position.lowerBinId();
+  const upper = position.upperBinId();
+  const getGrowth = (gap: number, chunkBins: number) => {
+    const excess = chunkBins + maxActiveBinSlippage - Number(MAX_RESIZE_LENGTH);
+    return Math.max(gap, 0) + Math.min(Math.max(excess, 0), chunkBins);
+  };
+
+  const chunkBelow = chunkRanges.findLast(
+    ({ lowerBinId }) => lowerBinId < lower,
+  );
+  const growBelow = chunkBelow
+    ? Math.min(
+        getGrowth(
+          lower - chunkBelow.upperBinId - 1,
+          Math.min(lower, chunkBelow.upperBinId + 1) - chunkBelow.lowerBinId,
+        ),
+        lower - dlmm.lbPair.parameters.minBinId,
+        maxGrowth,
+      )
+    : 0;
+
+  const chunkAbove = chunkRanges.find(({ upperBinId }) => upperBinId > upper);
+  const growAbove = chunkAbove
+    ? Math.min(
+        getGrowth(
+          chunkAbove.lowerBinId - upper - 1,
+          chunkAbove.upperBinId - Math.max(upper, chunkAbove.lowerBinId - 1),
+        ),
+        dlmm.lbPair.parameters.maxBinId - upper,
+        maxGrowth - growBelow,
+      )
+    : 0;
+
+  return { growBelow, growAbove };
+}
+
 export async function addLiquidityByStrategyChunkable(
   dlmm: DLMM,
   {
@@ -448,28 +503,13 @@ export async function addLiquidityByStrategyChunkable(
 
   if (position) {
     // Each chunk below the position continues from the one above it
-    const chunksBelow = chunkBinRange(minBinId, maxBinId).filter(
+    const chunkedBinRange = chunkBinRange(minBinId, maxBinId);
+    const chunksBelow = chunkedBinRange.filter(
       ({ lowerBinId }) => lowerBinId < position.lowerBinId(),
     ).length;
     chunkedAddLiquidityIx.unshift(
       ...chunkedAddLiquidityIx.splice(0, chunksBelow).reverse(),
     );
-
-    if (keepsBins) {
-      const gapAbove = minBinId - position.upperBinId() - 1;
-      const gapBelow = position.lowerBinId() - maxBinId - 1;
-      // The deposit can only add MAX_RESIZE_LENGTH bins, and needs the bin array of each one
-      const growPositionIxs = await increasePositionLengthIxs(
-        dlmm,
-        positionPubKey,
-        gapAbove > 0 ? ResizeSide.Upper : ResizeSide.Lower,
-        Math.max(gapAbove, gapBelow, 0),
-        user,
-        user,
-        false,
-      );
-      chunkedAddLiquidityIx[0].unshift(...growPositionIxs.flat());
-    }
 
     const extendsBelow = minBinId < position.lowerBinId();
     const emptyBins = extendsBelow
@@ -481,9 +521,45 @@ export async function addLiquidityByStrategyChunkable(
         Math.min(minBinId, position.lowerBinId()),
         Math.max(maxBinId, position.upperBinId()),
       ) - Number(POSITION_MAX_LENGTH);
-    const binsToRemove = Math.min(emptyBins, excessBins);
+    const binsToRemove =
+      keepsBins || (extendsBelow && !movesDown)
+        ? Math.max(Math.min(emptyBins, excessBins), 0)
+        : 0;
+
+    if (keepsBins) {
+      const { growBelow, growAbove } = getGrowthForDeposit(
+        dlmm,
+        position,
+        chunkedBinRange,
+        maxActiveBinSlippage,
+        Number(POSITION_MAX_LENGTH) - position.width() + binsToRemove,
+      );
+      const getGrowIxs = async (side: ResizeSide, length: number) => {
+        const ixs = await increasePositionLengthIxs(
+          dlmm,
+          positionPubKey,
+          side,
+          length,
+          user,
+          user,
+          false,
+        );
+        return ixs.flat();
+      };
+      const growBelowIxs = await getGrowIxs(ResizeSide.Lower, growBelow);
+      const growAboveIxs = await getGrowIxs(ResizeSide.Upper, growAbove);
+      if (growBelowIxs.length > MAX_GROW_BELOW_IXS_WITH_DEPOSIT) {
+        chunkedAddLiquidityIx.unshift(
+          ...chunks(growBelowIxs, MAX_GROW_BELOW_IXS),
+        );
+        chunkedAddLiquidityIx[0].push(...growAboveIxs);
+      } else {
+        chunkedAddLiquidityIx[0].unshift(...growBelowIxs, ...growAboveIxs);
+      }
+    }
+
     // The position cannot pass POSITION_MAX_LENGTH, so empty bins on the other side are removed before it grows
-    if ((keepsBins || (extendsBelow && !movesDown)) && binsToRemove > 0) {
+    if (binsToRemove > 0) {
       const shrinkPositionTxs = await decreasePositionLength(
         dlmm,
         positionPubKey,
@@ -937,7 +1013,7 @@ export async function addLiquidityByWeight2(
 
     const createBinArrayIxs = await createBinArraysIfNeeded(
       dlmm,
-      [binIdToBinArrayIndex(lowerBinId), binIdToBinArrayIndex(upperBinId)],
+      getBinArrayIndexesCoverage(lowerBinId, upperBinId),
       user,
     );
     const preInstructions = [
@@ -1261,7 +1337,7 @@ export function processXYAmountDistribution(
   const binIds: number[] = [];
 
   for (const { binId } of xYAmountDistribution) {
-    if (currentBinId && binId !== currentBinId + 1) {
+    if (currentBinId !== null && binId !== currentBinId + 1) {
       throw new Error("Discontinuous Bin ID");
     }
     currentBinId = binId;

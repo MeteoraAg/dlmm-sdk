@@ -5,6 +5,7 @@ import {
   assertAccountExists,
   type EncodedAccount,
   Instruction,
+  type Lamports,
   type MaybeEncodedAccount,
   TransactionSigner,
 } from "@solana/kit";
@@ -29,7 +30,7 @@ import {
   unwrapSOLInstruction,
   wrapSOLInstruction,
 } from "../helpers/token";
-import type { TokenReserve } from "../types";
+import type { DlmmRpc, TokenReserve } from "../types";
 
 export function getTokenAccounts({ lbPair, tokenX, tokenY }: DLMM) {
   return {
@@ -124,6 +125,18 @@ export async function prepareUserTokens(
   }
 
   return { userTokens, preInstructions, postInstructions };
+}
+
+/** The rent-exempt minimum of an account of each size, in lamports. */
+export function getRentExemptions(
+  rpc: DlmmRpc,
+  sizes: number[],
+): Promise<Lamports[]> {
+  return Promise.all(
+    sizes.map((size) =>
+      rpc.getMinimumBalanceForRentExemption(BigInt(size)).send(),
+    ),
+  );
 }
 
 export function existingAccount(account: MaybeEncodedAccount): EncodedAccount {

@@ -40,7 +40,10 @@ function assertBinDepositResult(
       expect(amountY > 0n).toBeTruthy();
       expect(amountX === 0n).toBeTruthy();
     } else if (binId > activeId) {
-      expect(amountX > 0n).toBeTruthy();
+      // The last ask bin of the Curve is zero
+      expect(
+        amountX > 0n || (binId === maxBinId && amountX === 0n),
+      ).toBeTruthy();
       expect(amountY === 0n).toBeTruthy();
     } else {
       if (favorXInActiveBin) {
@@ -1026,7 +1029,7 @@ describe("Rebalance liquidity parameter builder", () => {
         amountInBins,
         amountX,
         amountY,
-        50n,
+        1000n,
       );
     });
 
@@ -1087,7 +1090,7 @@ describe("Rebalance liquidity parameter builder", () => {
         amountInBins,
         amountX,
         amountY,
-        50n,
+        1000n,
       );
     });
 
@@ -1171,7 +1174,7 @@ describe("Rebalance liquidity parameter builder", () => {
         amountInBins,
         amountX,
         amountY,
-        50n,
+        1000n,
       );
     });
 
@@ -1720,5 +1723,28 @@ describe("Rebalance liquidity parameter builder", () => {
         1000n,
       );
     });
+  });
+});
+
+describe("BidAsk into one bin", () => {
+  const builder = getLiquidityStrategyParameterBuilder(StrategyType.BidAsk);
+  const curve = getLiquidityStrategyParameterBuilder(StrategyType.Curve);
+  const amount = 2n * 10n ** 17n;
+
+  it("deposits the amount without a delta, as Curve does", () => {
+    expect(builder.findYParameters(amount, -200, -200, 0)).toEqual({
+      base: amount,
+      delta: 0n,
+    });
+    expect(builder.findXParameters(amount, 200, 200, 10, 0)).toEqual(
+      curve.findXParameters(amount, 200, 200, 10, 0),
+    );
+    expect(
+      builder.suggestBalancedXParametersFromY(0, 10, false, 200, 200, amount)
+        .delta,
+    ).toBe(0n);
+    expect(
+      builder.suggestBalancedYParametersFromX(0, 10, false, -200, -200, amount),
+    ).toEqual({ base: amount, delta: 0n, amountY: amount });
   });
 });

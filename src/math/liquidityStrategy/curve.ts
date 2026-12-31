@@ -137,28 +137,30 @@ function findX0AndDeltaX(
   }
 
   let baseX0 = findBaseX0(amountX, minDeltaId, maxDeltaId, binStep, activeId);
-  const deltaX =
-    maxDeltaId === 0 || minDeltaId === maxDeltaId
-      ? 0n
-      : -baseX0 / BigInt(maxDeltaId);
-
   while (true) {
+    const deltaX =
+      maxDeltaId === 0 || minDeltaId === maxDeltaId
+        ? 0n
+        : -baseX0 / BigInt(maxDeltaId);
+    // A remainder in the last bin can be too little liquidity for the program
+    const x0 = deltaX === 0n ? baseX0 : -deltaX * BigInt(maxDeltaId);
+
     const amountInBins = getAmountInBinsAskSide(
       activeId,
       binStep,
       minDeltaId,
       maxDeltaId,
       deltaX,
-      baseX0,
+      x0,
     );
 
     const totalAmountX = sumAmountX(amountInBins);
 
     if (totalAmountX > amountX) {
-      baseX0 = baseX0 - 1n;
+      baseX0 = x0 - 1n;
     } else {
       return {
-        base: baseX0,
+        base: x0,
         delta: deltaX,
       };
     }

@@ -7,6 +7,7 @@ import {
 import { getQPriceBaseFactor } from "../price";
 import { pow } from "../u64x64";
 import { sumAmountX, sumAmountY } from "./sum";
+import { CurveStrategyParameterBuilder } from "./curve";
 import { BidAskParameters, LiquidityStrategyParameterBuilder } from "./index";
 
 function findBaseDeltaY(
@@ -29,9 +30,6 @@ function findBaseDeltaY(
   // delta_y = sum(amounts) / A
   if (minDeltaId > maxDeltaId || amountY <= 0n) {
     return 0n;
-  }
-  if (minDeltaId === maxDeltaId) {
-    return amountY;
   }
   const m1 = -minDeltaId;
   const m2 = -maxDeltaId;
@@ -196,6 +194,16 @@ export class BidAskStrategyParameterBuilder implements LiquidityStrategyParamete
     binStep: number,
     activeId: number,
   ): BidAskParameters {
+    // One bin has no slope, and base and delta that cancel out can overflow u64
+    if (minDeltaId === maxDeltaId) {
+      return new CurveStrategyParameterBuilder().findXParameters(
+        amountX,
+        minDeltaId,
+        maxDeltaId,
+        binStep,
+        activeId,
+      );
+    }
     return findX0AndDeltaX(amountX, minDeltaId, maxDeltaId, binStep, activeId);
   }
 
@@ -205,6 +213,14 @@ export class BidAskStrategyParameterBuilder implements LiquidityStrategyParamete
     maxDeltaId: number,
     activeId: number,
   ): BidAskParameters {
+    if (minDeltaId === maxDeltaId) {
+      return new CurveStrategyParameterBuilder().findYParameters(
+        amountY,
+        minDeltaId,
+        maxDeltaId,
+        activeId,
+      );
+    }
     return findY0AndDeltaY(amountY, minDeltaId, maxDeltaId, activeId);
   }
 
@@ -229,9 +245,13 @@ export class BidAskStrategyParameterBuilder implements LiquidityStrategyParamete
       return { base: 0n, delta: 0n, amountX: 0n };
     }
 
-    const deltaX = amountY / BigInt((askBinCount * (askBinCount + 1)) / 2);
+    const deltaX =
+      askBinCount === 1
+        ? 0n
+        : amountY / BigInt((askBinCount * (askBinCount + 1)) / 2);
 
-    const x0 = BigInt(1 - askStartDeltaId) * deltaX;
+    const x0 =
+      askBinCount === 1 ? amountY : BigInt(1 - askStartDeltaId) * deltaX;
 
     const totalAmountX = sumAmountX(
       toAmountIntoBins(
@@ -268,8 +288,11 @@ export class BidAskStrategyParameterBuilder implements LiquidityStrategyParamete
     // delta_y = total_quote / (n * (n + 1) / 2)
     const binCount = maxDeltaId - minDeltaId + 1;
     const deltaY =
-      amountXInQuoteValue / BigInt((binCount * (binCount + 1)) / 2);
-    const y0 = BigInt(1 + maxDeltaId) * deltaY;
+      binCount === 1
+        ? 0n
+        : amountXInQuoteValue / BigInt((binCount * (binCount + 1)) / 2);
+    const y0 =
+      binCount === 1 ? amountXInQuoteValue : BigInt(1 + maxDeltaId) * deltaY;
 
     const amountY = sumAmountY(
       toAmountIntoBins(

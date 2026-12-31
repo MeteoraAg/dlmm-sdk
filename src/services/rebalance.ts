@@ -10,17 +10,20 @@ import {
   TransactionSigner,
 } from "@solana/kit";
 import {
-  BIN_ARRAY_BITMAP_FEE,
-  BIN_ARRAY_FEE,
   DEFAULT_ADDRESS,
   DEFAULT_BIN_PER_POSITION,
+  LAMPORTS_PER_SOL,
   MAX_RESIZE_LENGTH,
   NATIVE_MINT,
   POSITION_MAX_LENGTH,
   U64_MAX,
 } from "../constants";
 import type { DLMM } from "../dlmm";
-import { getRebalanceLiquidityInstruction } from "../generated";
+import {
+  getBinArrayBitmapExtensionSize,
+  getBinArraySize,
+  getRebalanceLiquidityInstruction,
+} from "../generated";
 import {
   chunkedGetMultipleAccountInfos,
   fetchBinArrayExistence,
@@ -66,6 +69,7 @@ import {
 } from "../types";
 import {
   getEventAccounts,
+  getRentExemptions,
   getTokenAccounts,
   initializeBinArrayInstruction,
   initializeBitmapExtensionInstruction,
@@ -212,13 +216,18 @@ export async function quoteBinArrayAccountsRentalCost(
     }
   });
 
+  const [binArrayRent, bitmapExtensionRent] = await getRentExemptions(
+    dlmm.rpc,
+    [getBinArraySize(), getBinArrayBitmapExtensionSize()],
+  );
+
   let bitmapExtensionCost = 0;
   if (binArrayBitmap !== null && !accounts[binArrayPublicKeys.length].exists) {
-    bitmapExtensionCost = BIN_ARRAY_BITMAP_FEE;
+    bitmapExtensionCost = Number(bitmapExtensionRent) / LAMPORTS_PER_SOL;
   }
 
   return {
-    binArrayCost: binArrayCount * BIN_ARRAY_FEE,
+    binArrayCost: (binArrayCount * Number(binArrayRent)) / LAMPORTS_PER_SOL,
     binArrayCount,
     binArrayExistence: binArraySet,
     bitmapExtensionCost,
@@ -287,11 +296,18 @@ export async function rebalancePosition(
     requiredWidth >
     Math.max(rebalancePosition.initialWidth, Number(DEFAULT_BIN_PER_POSITION))
   ) {
+    const lengthToAdd = requiredWidth - rebalancePosition.initialWidth;
+    // Growing below costs far more compute, so only a position near the highest bin of the pair does it
+    const side =
+      rebalancePosition.initialUpperBinId + lengthToAdd >
+      lbPair.parameters.maxBinId
+        ? ResizeSide.Lower
+        : ResizeSide.Upper;
     const growPositionIxs = await increasePositionLengthIxs(
       dlmm,
       address,
-      ResizeSide.Upper,
-      requiredWidth - rebalancePosition.initialWidth,
+      side,
+      lengthToAdd,
       funder,
       owner,
       false,
@@ -384,23 +400,26 @@ export async function rebalancePosition(
     .filter(({ exists }) => !exists)
     .map((binArray) => initializeBinArrayInstruction(dlmm, binArray, funder));
 
-  if (binArrayBitmap !== null) {
+  // An extension that only the slippage reaches is passed if it exists
+  const needsWindowBitmap = passedBinArrays.some(({ index }) =>
+    isOverflowDefaultBinArrayBitmap(index),
+  );
+  let passedBinArrayBitmap = binArrayBitmap ?? undefined;
+
+  if (binArrayBitmap !== null || needsWindowBitmap) {
+    const bitmap = (binArrayBitmap ?? windowBinArrayBitmap)!;
     const [bitmapAccount] = await chunkedGetMultipleAccountInfos(dlmm.rpc, [
-      binArrayBitmap,
+      bitmap,
     ]);
 
-    if (!bitmapAccount.exists) {
+    if (bitmapAccount.exists) {
+      passedBinArrayBitmap = bitmap;
+    } else if (binArrayBitmap !== null) {
       preInstructions.push(
         initializeBitmapExtensionInstruction(dlmm, binArrayBitmap, funder),
       );
     }
   }
-
-  const passedBinArrayBitmap = passedBinArrays.some(({ index }) =>
-    isOverflowDefaultBinArrayBitmap(index),
-  )
-    ? (windowBinArrayBitmap ?? undefined)
-    : undefined;
 
   const {
     userTokens: [userTokenX, userTokenY],
