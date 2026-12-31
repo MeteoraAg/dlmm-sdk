@@ -75,16 +75,16 @@ ignore = [
     #"a-crate-that-is-yanked@0.1.1", # you can also ignore yanked crate versions if you wish
     #{ crate = "a-crate-that-is-yanked@0.1.1", reason = "you can specify why you are ignoring the yanked crate" },
     { id = "RUSTSEC-2021-0139", reason = "ansi_term is unmaintained, no fix. Dev only, pulled in by litesvm for the commons tests" },
-    { id = "RUSTSEC-2024-0375", reason = "atty is unmaintained, no fix. Pulled in by env_logger 0.9, which market_making uses and solana-logger 2.2 depends on" },
+    { id = "RUSTSEC-2024-0375", reason = "atty is unmaintained, no fix. Pulled in by env_logger 0.9, which solana-logger 2.2 depends on" },
     { id = "RUSTSEC-2025-0141", reason = "bincode is unmaintained, no fix. Pulled in by anchor-lang. cli and commons also use it directly, to decode the Clock sysvar" },
     { id = "RUSTSEC-2026-0247", reason = "bitmaps is unmaintained, no fix. Dev only, pulled in by solana-program-test > solana-runtime > im for the commons tests" },
-    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, no fix. Pulled in by solana-sdk 2.2 through solana-genesis-config, and by solana-account-decoder 2.2 through solana-config-program. market_making declares it but doesn't use it" },
-    { id = "RUSTSEC-2024-0344", reason = "curve25519-dalek 3 timing variability, only fixed in 4. Pulled in by solana-keypair 2.2 > ed25519-dalek-bip32 > ed25519-dalek 1. Nothing here runs on-chain; cli and market_making sign with the operator's local keypair, so the timing has to be measured on the operator's machine" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, no fix. Pulled in by solana-sdk 2.2 through solana-genesis-config, and by solana-account-decoder 2.2 through solana-config-program" },
+    { id = "RUSTSEC-2024-0344", reason = "curve25519-dalek 3 timing variability, only fixed in 4. Pulled in by solana-keypair 2.2 > ed25519-dalek-bip32 > ed25519-dalek 1. Nothing here runs on-chain; the cli signs with the operator's local keypair, so the timing has to be measured on the operator's machine" },
     { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek AVX-512 backend scalar multiplication, only fixed in 5.1. 3.2 is pulled in by solana-keypair 2.2 > ed25519-dalek 1 with the u64 backend, and 4.1 by solana-pubkey, solana-curve25519 and solana-zk-sdk 2.2. The AVX-512 backend needs nightly in 4.1 and the nightly-only simd_backend feature in 3.2, and the workspace builds with stable 1.85 (rust-toolchain.toml)" },
     { id = "RUSTSEC-2024-0388", reason = "derivative is unmaintained, no fix. Proc macro pulled in by solana-sdk 2.2 through solana-bn254's arkworks 0.4 crates" },
-    { id = "RUSTSEC-2022-0093", reason = "ed25519-dalek 1 signing oracle, only fixed in 2. Pulled in by solana-keypair 2.2 > ed25519-dalek-bip32 and solana-ed25519-program. solana-keypair's Keypair keeps the secret and public key together, so cli and market_making can't sign with a mismatched public key" },
-    { id = "RUSTSEC-2026-0258", reason = "h2 0.3 empty DATA frames, low severity, only fixed in 0.4 (hyper 1). Pulled in by hyper 0.14: solana-rpc-client 2.2's reqwest 0.11 to the RPC URL the operator picks, and market_making's routerify 3 server, which listens on 0.0.0.0:8080 with HTTP/2 enabled. Keep that port away from untrusted clients" },
-    { id = "RUSTSEC-2026-0542", reason = "humantime is unmaintained, no fix. Pulled in by env_logger 0.9, which market_making uses and solana-logger 2.2 depends on, and by solana-program-test's tarpc for the commons tests" },
+    { id = "RUSTSEC-2022-0093", reason = "ed25519-dalek 1 signing oracle, only fixed in 2. Pulled in by solana-keypair 2.2 > ed25519-dalek-bip32 and solana-ed25519-program. solana-keypair's Keypair keeps the secret and public key together, so the cli can't sign with a mismatched public key" },
+    { id = "RUSTSEC-2026-0258", reason = "h2 0.3 empty DATA frames, low severity, only fixed in 0.4 (hyper 1). Pulled in by hyper 0.14 through solana-rpc-client 2.2's reqwest 0.11, for RPC calls to the URL the operator picks" },
+    { id = "RUSTSEC-2026-0542", reason = "humantime is unmaintained, no fix. Pulled in by env_logger 0.9, which solana-logger 2.2 depends on, and by solana-program-test's tarpc for the commons tests" },
     { id = "RUSTSEC-2026-0248", reason = "im is unmaintained, no fix. Dev only, pulled in by solana-program-test > solana-runtime for the commons tests" },
     { id = "RUSTSEC-2025-0161", reason = "libsecp256k1 is unmaintained, no fix. Pulled in by solana-sdk 2.2 through solana-precompiles > solana-secp256k1-program, the validator's secp256k1 precompile" },
     { id = "RUSTSEC-2025-0119", reason = "number_prefix is unmaintained, no fix. Pulled in by solana-client 2.2 through indicatif" },
@@ -101,7 +101,7 @@ ignore = [
     { id = "RUSTSEC-2026-0382", reason = "rustls-webpki 0.101, only fixed in 0.103. Pulled in by rustls 0.21 through solana-rpc-client 2.2's reqwest 0.11, for RPC calls to the URL the operator picks" },
     { id = "RUSTSEC-2026-0251", reason = "sized-chunks is unmaintained, no fix. Dev only, pulled in by solana-program-test > solana-runtime > im for the commons tests" },
     { id = "RUSTSEC-2026-0009", reason = "time RFC 2822 stack exhaustion, the fix in 0.3.47 needs Rust 1.88 and the workspace builds with 1.85 (rust-toolchain.toml). Pulled in by x509-parser for the QUIC client's certificates (solana-streamer and solana-tls-utils 2.2), which parses ASN.1 times, never RFC 2822" },
-    { id = "RUSTSEC-2026-0381", reason = "webpki-roots 0.24, 0.25 and 0.26 bundle distrusted emSign roots, only fixed in 1.0. Pulled in by solana-rpc-client 2.2's reqwest 0.11, solana-pubsub-client 2.2's tungstenite 0.20 (nothing here opens a websocket), and market_making's ureq 2, which it declares but doesn't call" },
+    { id = "RUSTSEC-2026-0381", reason = "webpki-roots 0.24, 0.25 and 0.26 bundle distrusted emSign roots, only fixed in 1.0. Pulled in by solana-rpc-client 2.2's reqwest 0.11 and solana-pubsub-client 2.2's tungstenite 0.20 (nothing here opens a websocket)" },
 ]
 # If this is true, then cargo deny will use the git executable to fetch advisory database.
 # If this is false, then it uses a built-in git library.
@@ -141,11 +141,11 @@ exceptions = [
     # Each entry is the crate and version constraint, and its specific allow
     # list
     #{ allow = ["Zlib"], crate = "adler32" },
-    # pulled in by shellexpand > dirs, which cli and market_making use
+    # pulled in by shellexpand > dirs, which the cli uses
     { allow = ["MPL-2.0"], crate = "option-ext" },
     # pulled in by solana-client 2.2 through quinn-proto > rustls-platform-verifier
     { allow = ["CDLA-Permissive-2.0"], crate = "webpki-root-certs" },
-    # pulled in by solana-client 2.2 through reqwest 0.11 and tungstenite 0.20, and by market_making's ureq 2
+    # pulled in by solana-client 2.2 through reqwest 0.11 and tungstenite 0.20
     { allow = ["MPL-2.0"], crate = "webpki-roots" },
 ]
 

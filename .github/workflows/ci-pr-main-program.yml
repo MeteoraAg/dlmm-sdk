@@ -2,8 +2,6 @@ name: DLMM Commons
 
 on:
   pull_request:
-    branches:
-      - main
 
 jobs:
   common_changed_files:

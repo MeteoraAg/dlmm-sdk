@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- `python-client`, and the HTTP server in `ts-client` that it needs. It was never published to PyPI.
+- The `market_making` example. It could not send a transaction.
+- The scripts in `command_list` and the TypeScript examples in `ts-client/src/examples`. The commands are in the CLI's `--help`, and the TypeScript examples in the [docs](https://docs.meteora.ag/developer-guides/dlmm/typescript-sdk/examples).
+
 ### Fixed
 
 ### Security

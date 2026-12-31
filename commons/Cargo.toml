@@ -6,10 +6,6 @@ publish = false
 description = "Common libraries for DLMM"
 authors = ["tian <tian@racoons.dev>"]
 
-[features]
-
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
-
 [dependencies]
 anchor-lang = { workspace = true }
 anchor-client = { workspace = true, features = ["async"] }
