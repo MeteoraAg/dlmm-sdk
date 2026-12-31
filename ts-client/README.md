@@ -1,31 +1,22 @@
 # DLMM SDK
 
-<p align="center">
-<img align="center" src="https://app.meteora.ag/icons/logo.svg" width="180" height="180" />
-</p>
-<br>
+TypeScript SDK for the Meteora DLMM program.
 
-## Getting started
+The repository README is at [github.com/MeteoraAg/dlmm-sdk](https://github.com/MeteoraAg/dlmm-sdk).
 
-NPM: https://www.npmjs.com/package/@meteora-ag/dlmm
+## Installation
 
-SDK: https://github.com/MeteoraAg/dlmm-sdk
-
-<!-- Docs: https://docs.mercurial.finance/mercurial-dynamic-yield-infra/ -->
-
-Discord: https://discord.com/channels/841152225564950528/864859354335412224
-
-## Install
-
-1. Install deps
-
-```
-npm i @meteora-ag/dlmm @solana/kit
+```bash
+pnpm add @meteora-ag/dlmm @solana/kit
+# or
+npm install @meteora-ag/dlmm @solana/kit
 ```
 
-`@solana/kit` is a peer dependency. `@coral-xyz/anchor` and `@solana/web3.js` are no longer needed.
+The SDK is built on [`@solana/kit`](https://github.com/anza-xyz/kit), a peer
+dependency. Releases up to 1.9.16 are built on `@solana/web3.js` 1.x; the
+changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
-2. Initialize DLMM instance
+## Client
 
 ```ts
 import DLMM from '@meteora-ag/dlmm'
@@ -41,7 +32,7 @@ const dlmmPool = await DLMM.createMultiple(rpc, [USDC_USDT_POOL, ...]);
 
 ```
 
-3. Sending a transaction
+## Sending a transaction
 
 The SDK builds instructions and leaves the transaction to the caller. The builders return `{ instructions }` (or an array of them), and the signers a builder takes ride on its instructions. This helper puts the instructions in a version 0 transaction message, signs with the fee payer and with every signer the instructions carry, and sends it. The examples below use it as `send`, for instance `await send(tx.instructions, user)` with the `tx` returned by a builder.
 
@@ -137,7 +128,7 @@ Notes
 - A version 1 transaction holds up to 4,096 bytes and 64 accounts, and cannot use address lookup tables.
 - A wallet that does not support version 1 rejects the signing request. `getTransaction` returns a version 1 transaction only when `maxSupportedTransactionVersion` is `1`.
 
-4. To interact with the AmmImpl
+## Usage
 
 - Get Active Bin
 
