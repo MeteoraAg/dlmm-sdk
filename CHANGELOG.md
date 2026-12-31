@@ -36,6 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `removeLiquidity` with `shouldClaimAndClose` closes a position that has no liquidity, fees or rewards. It threw a `TypeError` before.
 - `addLiquidityByStrategyChunkable` and `initializeMultiplePositionAndAddLiquidityByStrategy2` keep every bin of the deposit range in whatever order their transactions land. The last one could shrink the position before. The transactions of `addLiquidityByStrategyChunkable` have to land in the returned order when the deposit reaches bins outside the position.
 - `addLiquidityByStrategyChunkable` and `rebalancePosition` can add more bins to a position than one instruction can. The transaction failed before.
+- `addLiquidityByStrategyChunkable` removes empty bins on the other side of the position when the deposit would take it past 1400 bins. The transaction failed before, although the final range fits.
+- `rebalancePosition` works on a position close to 1400 bins with any `maxActiveBinSlippage`. The transaction failed before when the bins and the slippage added up to more than 1491.
 - A `slippage` of 0 allows no movement of the active bin in the deposit methods and in `getAndCapMaxActiveBinSlippage`. It allowed 3 bins before, which is now only the default when `slippage` is left out.
 - `addLiquidityByStrategyChunkable` works without a `slippage`. It threw `Cannot convert NaN to a BigInt` before.
 - `getLimitOrder` and the other limit order reads return every amount in plain decimals. An amount below `0.000001` came back as `1e-7` before.

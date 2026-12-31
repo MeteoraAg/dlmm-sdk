@@ -489,10 +489,9 @@ describe("Bug fixes", () => {
       const rebalanceIx = chunk.instructions.find((ix) =>
         containsBytes(ix.data!, REBALANCE_LIQUIDITY_DISCRIMINATOR, 0),
       );
-      const { params } =
-        getRebalanceLiquidityInstructionDataDecoder().decode(
-          rebalanceIx!.data!,
-        );
+      const { params } = getRebalanceLiquidityInstructionDataDecoder().decode(
+        rebalanceIx!.data!,
+      );
       expect(params.maxActiveBinSlippage).toBe(bins);
     }
   });
@@ -1714,6 +1713,12 @@ describe("Bug fixes", () => {
     ]) {
       await sendTransaction(svm, instructions, user);
     }
+    // A last deposit that also creates the account does not fit in a legacy transaction
+    expect(
+      seed.addLiquidityIxs
+        .flat()
+        .every((ix) => ix.programAddress === programAddress),
+    ).toBe(true);
 
     const { userPositions } = await dlmm.getPositionsByUserAndLbPair(owner);
     const deposited = userPositions.reduce(
@@ -2554,6 +2559,136 @@ describe("Bug fixes", () => {
       const { data } = await fetchPositionV2(rpc, position);
       expect(data.lowerBinId).toBe(1);
       expect(data.upperBinId).toBe(200);
+    });
+
+    async function openWidePosition(
+      minBinId: number,
+      maxBinId: number,
+      heldRanges: readonly (readonly [number, number])[],
+    ) {
+      const user = await createAndFundWallet(svm);
+      const dlmm = await newPair(user, await generateKeyPairSigner());
+      const position = await generateKeyPairSigner();
+      const createTx = await dlmm.createExtendedEmptyPosition(
+        minBinId,
+        maxBinId,
+        position,
+        user,
+      );
+      await sendTransaction(svm, createTx.instructions, user);
+      for (const [min, max] of heldRanges) {
+        await deposit(user, dlmm, position.address, min, max);
+      }
+      return { user, dlmm, position: position.address };
+    }
+
+    async function deposit(
+      user: KeyPairSigner,
+      dlmm: DLMM,
+      positionPubKey: Address,
+      minBinId: number,
+      maxBinId: number,
+    ) {
+      const txs = await dlmm.addLiquidityByStrategyChunkable({
+        positionPubKey,
+        totalXAmount: maxBinId > 0 ? 1_000_000_000n : 0n,
+        totalYAmount: minBinId < 0 ? 1_000_000_000n : 0n,
+        strategy: { strategyType: StrategyType.Spot, minBinId, maxBinId },
+        user,
+        slippage: 0,
+      });
+      for (const { instructions } of txs) {
+        await sendTransaction(svm, instructions, user);
+      }
+    }
+
+    for (const [name, heldRanges, minBinId, maxBinId, lower, upper] of [
+      [
+        "above",
+        [
+          [31, 40],
+          [1391, 1400],
+        ],
+        1402,
+        1410,
+        31,
+        1410,
+      ],
+      ["far above", [[1001, 1010]], 1700, 1710, 1001, 1710],
+      [
+        "below",
+        [
+          [2, 10],
+          [1361, 1370],
+        ],
+        -10,
+        -2,
+        -10,
+        1389,
+      ],
+      ["far below", [[401, 410]], -300, -290, -300, 1099],
+      ["partly below", [], -10, 20, -10, 1389],
+    ] as const) {
+      it(`addLiquidityByStrategyChunkable drops empty bins for a deposit ${name} a position of the maximum length`, async () => {
+        const { user, dlmm, position } = await openWidePosition(1, 1400, [
+          [1, 1],
+          ...heldRanges,
+        ]);
+        advanceTimeBy(svm, 10);
+        await dlmm.refetchStates();
+        const removeTxs = await dlmm.removeLiquidity({
+          user,
+          position,
+          fromBinId: 1,
+          toBinId: 1,
+          bps: 10_000,
+        });
+        for (const { instructions } of removeTxs) {
+          await sendTransaction(svm, instructions, user);
+        }
+        await deposit(user, dlmm, position, minBinId, maxBinId);
+
+        const { data } = await fetchPositionV2(rpc, position);
+        expect(data.lowerBinId).toBe(lower);
+        expect(data.upperBinId).toBe(upper);
+      });
+    }
+
+    it("rebalancePosition takes any slippage on a position of the maximum length", async () => {
+      const { user, dlmm, position } = await openWidePosition(-700, 699, [
+        [-700, -695],
+        [694, 699],
+      ]);
+      const { positionData } = await dlmm.getPosition(position);
+      const response = await dlmm.simulateRebalancePosition(
+        position,
+        positionData,
+        true,
+        true,
+        [
+          {
+            minDeltaId: 1,
+            maxDeltaId: 5,
+            x0: 1_000_000n,
+            y0: 0n,
+            deltaX: 0n,
+            deltaY: 0n,
+            favorXInActiveBin: false,
+          },
+        ],
+        [],
+      );
+      const { initBinArrayInstructions, rebalancePositionInstruction } =
+        await dlmm.rebalancePosition(response, 100, user);
+      await sendTransaction(
+        svm,
+        [...initBinArrayInstructions, ...rebalancePositionInstruction],
+        user,
+      );
+
+      const { data } = await fetchPositionV2(rpc, position);
+      expect(data.lowerBinId).toBe(-700);
+      expect(data.upperBinId).toBe(699);
     });
 
     it("addLiquidityByStrategyChunkable moves an empty position without creating the bin arrays in between", async () => {

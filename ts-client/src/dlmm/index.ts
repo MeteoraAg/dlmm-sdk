@@ -3738,20 +3738,24 @@ export class DLMM {
     const position = positionAccount.exists
       ? wrapPosition(positionPubKey, positionAccount)
       : null;
-    const keepsBins =
-      position !== null &&
-      [
-        ...position.liquidityShares(),
-        ...position
-          .feeInfos()
-          .flatMap(({ feeXPending, feeYPending }) => [
-            feeXPending,
-            feeYPending,
-          ]),
-        ...position
-          .rewardInfos()
-          .flatMap(({ rewardPendings }) => rewardPendings),
-      ].some((amount) => amount > 0n);
+    const heldBinIds: number[] = [];
+    if (position) {
+      const feeInfos = position.feeInfos();
+      const rewardInfos = position.rewardInfos();
+      position.liquidityShares().forEach((share, index) => {
+        const { feeXPending, feeYPending } = feeInfos[index];
+        const amounts = [
+          share,
+          feeXPending,
+          feeYPending,
+          ...rewardInfos[index].rewardPendings,
+        ];
+        if (amounts.some((amount) => amount > 0n)) {
+          heldBinIds.push(position.lowerBinId() + index);
+        }
+      });
+    }
+    const keepsBins = heldBinIds.length > 0;
     // An empty position moves to the deposit, so it drops the bins on the side it comes from
     const movesDown =
       position !== null && !keepsBins && maxBinId < position.lowerBinId();
@@ -3794,6 +3798,31 @@ export class DLMM {
           false,
         );
         chunkedAddLiquidityIx[0].unshift(...growPositionIxs.flat());
+      }
+
+      const extendsBelow = minBinId < position.lowerBinId();
+      const emptyBins = extendsBelow
+        ? position.upperBinId() -
+          Math.max(maxBinId, heldBinIds.at(-1) ?? maxBinId)
+        : Math.min(minBinId, heldBinIds[0] ?? minBinId) - position.lowerBinId();
+      const excessBins =
+        getBinCount(
+          Math.min(minBinId, position.lowerBinId()),
+          Math.max(maxBinId, position.upperBinId()),
+        ) - Number(POSITION_MAX_LENGTH);
+      const binsToRemove = Math.min(emptyBins, excessBins);
+      // The position cannot pass POSITION_MAX_LENGTH, so empty bins on the other side are removed before it grows
+      if ((keepsBins || (extendsBelow && !movesDown)) && binsToRemove > 0) {
+        const shrinkPositionTxs = await this.decreasePositionLength(
+          positionPubKey,
+          extendsBelow ? ResizeSide.Upper : ResizeSide.Lower,
+          binsToRemove,
+          user,
+          false,
+        );
+        chunkedAddLiquidityIx.unshift(
+          shrinkPositionTxs.flatMap(({ instructions }) => instructions),
+        );
       }
     }
 
@@ -6860,7 +6889,8 @@ export class DLMM {
             this.tokenY.owner,
             payer,
           );
-          createSeederTokenYIx && instructions.push(createSeederTokenYIx);
+          createSeederTokenYIx &&
+            initializeBinArraysAndPositionIxs.push([createSeederTokenYIx]);
 
           const finalLossIncludesTransferFee =
             calculateTransferFeeIncludedAmount(
@@ -8090,7 +8120,8 @@ export class DLMM {
       rebalancePosition.upperBinId,
     );
     const requiredWidth =
-      width + maxActiveBinSlippage - Number(MAX_RESIZE_LENGTH);
+      Math.min(width + maxActiveBinSlippage, Number(POSITION_MAX_LENGTH)) -
+      Number(MAX_RESIZE_LENGTH);
     if (
       requiredWidth >
       Math.max(rebalancePosition.initialWidth, Number(DEFAULT_BIN_PER_POSITION))
