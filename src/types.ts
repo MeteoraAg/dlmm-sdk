@@ -656,6 +656,7 @@ export enum PositionPermission {
   ClaimFee,
 }
 
+/** The program's status of an order in a bin. A `PartialFilled` order can have nothing left unfilled. */
 export enum LimitOrderStatus {
   NotFilled,
   PartialFilled,

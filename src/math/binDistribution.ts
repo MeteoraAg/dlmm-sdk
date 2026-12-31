@@ -75,23 +75,24 @@ export function getPositionCount(minBinId: number, maxBinId: number) {
   return positionCount + 1;
 }
 
+/**
+ * The smallest power of ten with which every bin amount fits the program's u32.
+ * @param _tokenDecimal Unused.
+ */
 export function findOptimumDecompressMultiplier(
   binAmount: Map<number, bigint>,
-  tokenDecimal: number,
+  _tokenDecimal?: number,
 ) {
-  let multiplier = 10n ** BigInt(tokenDecimal);
+  const u32Max = BigInt(2 ** 32 - 1);
+  let multiplier = 1n;
 
-  while (multiplier !== 0n) {
-    const fitsEveryBin = [...binAmount.values()].every(
-      (amount) => amount / multiplier !== 0n,
-    );
-    if (fitsEveryBin) {
-      return multiplier;
-    }
-    multiplier = multiplier / 10n;
+  while (
+    [...binAmount.values()].some((amount) => amount / multiplier > u32Max)
+  ) {
+    multiplier = multiplier * 10n;
   }
 
-  throw "Couldn't find optimum multiplier";
+  return multiplier;
 }
 
 export function compressBinAmount(

@@ -50,6 +50,7 @@ import {
 import {
   calculateSpotDistribution,
   fromWeightDistributionToAmount,
+  generateAmountForBinRange,
   getPriceOfBinByBinId,
   getQPriceFromId,
   toAmountsBothSideByStrategy,
@@ -1986,81 +1987,103 @@ describe("Bug fixes", () => {
     );
   });
 
-  it("seedLiquidity deposits for an operator without a quote token account", async () => {
-    const user = await createAndFundWallet(svm);
-    const operator = await generateKeyPairSigner();
-    const mintX = await createMint(svm, LOCAL_ADMIN_KEYPAIR, 6);
-    for (const holder of [user, operator]) {
-      await getOrCreateAssociatedTokenAccount(svm, user, mintX, holder.address);
-      await mintTo(
-        svm,
-        LOCAL_ADMIN_KEYPAIR,
+  it.each([1_000_000n, 900_000_000_003n])(
+    "seedLiquidity deposits %s along the curve for an operator without a quote token account",
+    async (seedAmount) => {
+      const user = await createAndFundWallet(svm);
+      const operator = await generateKeyPairSigner();
+      const mintX = await createMint(svm, LOCAL_ADMIN_KEYPAIR, 6);
+      for (const holder of [user, operator]) {
+        await getOrCreateAssociatedTokenAccount(
+          svm,
+          user,
+          mintX,
+          holder.address,
+        );
+        await mintTo(
+          svm,
+          LOCAL_ADMIN_KEYPAIR,
+          mintX,
+          LOCAL_ADMIN_KEYPAIR,
+          holder.address,
+          10n ** 12n,
+        );
+      }
+      const createTx = await DLMM.createCustomizablePermissionlessLbPair(
+        rpc,
+        100,
         mintX,
-        LOCAL_ADMIN_KEYPAIR,
-        holder.address,
-        10n ** 12n,
+        NATIVE_MINT,
+        DLMM.getBinIdFromPrice(new Decimal(100), 100, false),
+        500,
+        ActivationType.Slot,
+        false,
+        user,
+        svm.getClock().slot + 100n,
+        false,
+        undefined,
+        undefined,
+        { cluster: "localhost" },
       );
-    }
-    const createTx = await DLMM.createCustomizablePermissionlessLbPair(
-      rpc,
-      100,
-      mintX,
-      NATIVE_MINT,
-      DLMM.getBinIdFromPrice(new Decimal(100), 100, false),
-      500,
-      ActivationType.Slot,
-      false,
-      user,
-      svm.getClock().slot + 100n,
-      false,
-      undefined,
-      undefined,
-      { cluster: "localhost" },
-    );
-    await sendTransaction(svm, createTx.instructions, user);
-    const [pairAddress] = await deriveCustomizablePermissionlessLbPair(
-      mintX,
-      NATIVE_MINT,
-      programAddress,
-    );
-    const dlmm = await DLMM.create(rpc, pairAddress, { cluster: "localhost" });
+      await sendTransaction(svm, createTx.instructions, user);
+      const [pairAddress] = await deriveCustomizablePermissionlessLbPair(
+        mintX,
+        NATIVE_MINT,
+        programAddress,
+      );
+      const dlmm = await DLMM.create(rpc, pairAddress, {
+        cluster: "localhost",
+      });
 
-    const owner = (await generateKeyPairSigner()).address;
-    const seedAmount = 200_000_000_003n;
-    const seed = await dlmm.seedLiquidity(
-      owner,
-      seedAmount,
-      0.6,
-      0.12,
-      0.3,
-      await generateKeyPairSigner(),
-      user,
-      owner,
-      operator,
-      0n,
-      true,
-    );
-    for (const instructions of [
-      seed.sendPositionOwnerTokenProveIxs,
-      ...seed.initializeBinArraysAndPositionIxs,
-      ...seed.addLiquidityIxs,
-    ]) {
-      await sendTransaction(svm, instructions, user);
-    }
-    // A last deposit that also creates the account does not fit in a legacy transaction
-    expect(
-      seed.addLiquidityIxs
-        .flat()
-        .every((ix) => ix.programAddress === programAddress),
-    ).toBe(true);
+      const owner = (await generateKeyPairSigner()).address;
+      const seed = await dlmm.seedLiquidity(
+        owner,
+        seedAmount,
+        0.6,
+        0.12,
+        0.3,
+        await generateKeyPairSigner(),
+        user,
+        owner,
+        operator,
+        0n,
+        true,
+      );
+      for (const instructions of [
+        seed.sendPositionOwnerTokenProveIxs,
+        ...seed.initializeBinArraysAndPositionIxs,
+        ...seed.addLiquidityIxs,
+      ]) {
+        await sendTransaction(svm, instructions, user);
+      }
+      // A last deposit that also creates the account does not fit in a legacy transaction
+      expect(
+        seed.addLiquidityIxs
+          .flat()
+          .every((ix) => ix.programAddress === programAddress),
+      ).toBe(true);
 
-    const { userPositions } = await dlmm.getPositionsByUserAndLbPair(owner);
-    const deposited = userPositions.reduce(
-      (total, { positionData }) => total + BigInt(positionData.totalXAmount),
-      0n,
-    );
-    expect(seedAmount - deposited <= 100n).toBe(true);
-  });
+      const { userPositions } = await dlmm.getPositionsByUserAndLbPair(owner);
+      const deposits = userPositions
+        .flatMap(({ positionData }) => positionData.positionBinData)
+        .map((bin) => [bin.binId, BigInt(bin.positionXAmount)] as const)
+        .filter(([, amount]) => amount > 0n);
+      const curve = generateAmountForBinRange(
+        seedAmount,
+        100,
+        6,
+        9,
+        Math.min(...deposits.map(([binId]) => binId)),
+        Math.max(...deposits.map(([binId]) => binId)) + 1,
+        1 / 0.6,
+      );
+      expect(deposits.length).toBe(curve.size);
+      for (const [binId, amount] of deposits) {
+        const difference = Number(amount - curve.get(binId)!);
+        expect(Math.abs(difference)).toBeLessThan(1_000);
+      }
+    },
+  );
 
   it("addLiquidityByWeight2 leaves the distribution it is given untouched", async () => {
     const user = await createAndFundWallet(svm);
@@ -2221,6 +2244,12 @@ describe("Bug fixes", () => {
       existingType: ConcreteFunctionType.LiquidityMining,
       collectFeeMode: CollectFeeMode.InputOnly,
     },
+    {
+      difference: "address",
+      functionType: FunctionType.LimitOrder,
+      existingType: ConcreteFunctionType.LimitOrder,
+      collectFeeMode: CollectFeeMode.InputOnly,
+    },
   ]) {
     it(`createLbPair2 creates a pair whose ${difference} differs from an existing pair`, async () => {
       const user = await createAndFundWallet(svm);
@@ -2273,16 +2302,13 @@ describe("Bug fixes", () => {
         ),
       });
 
-      const { instructions } = await DLMM.createLbPair2(
-        rpc,
-        user,
-        tokenX,
-        tokenY,
-        presetParameter,
-        0,
-        { cluster: "localhost" },
-      );
+      const createPair = () =>
+        DLMM.createLbPair2(rpc, user, tokenX, tokenY, presetParameter, 0, {
+          cluster: "localhost",
+        });
+      const { instructions } = await createPair();
       await sendTransaction(svm, instructions, user);
+      await expect(createPair()).rejects.toThrow("Pool already exists");
 
       const findPair = (type: ConcreteFunctionType, feeMode: CollectFeeMode) =>
         DLMM.getPairPubkeyIfExists(
@@ -2307,7 +2333,7 @@ describe("Bug fixes", () => {
       );
       expect(
         await findPair(ConcreteFunctionType.LimitOrder, collectFeeMode),
-      ).toBe(createdPair);
+      ).toBe(difference === "address" ? existingPair : createdPair);
     });
   }
 
@@ -3706,7 +3732,7 @@ describe("Bug fixes", () => {
       expect((await dlmm.getOracle()).metadata.length).toBe(500n);
     });
 
-    it("a filled limit order stays fulfilled after a later order in its bin", async () => {
+    it("a filled limit order is fulfilled once a later order in its bin is processed", async () => {
       const { user, dlmm } = await createPair();
       const place = async (amount: bigint) => {
         const limitOrder = await generateKeyPairSigner();
@@ -3724,15 +3750,24 @@ describe("Bug fixes", () => {
         await sendTransaction(svm, instructions, user);
         return limitOrder.address;
       };
-      const statusOf = async (limitOrder: Address) =>
-        (await dlmm.getLimitOrder(limitOrder)).limitOrderData
-          .limitOrderBinData[0].status;
+      const expectFilled = async (
+        limitOrder: Address,
+        expectedStatus: LimitOrderStatus,
+      ) => {
+        const { status, unfilledAmountY } = (
+          await dlmm.getLimitOrder(limitOrder)
+        ).limitOrderData.limitOrderBinData[0];
+        expect(status).toBe(expectedStatus);
+        expect(unfilledAmountY).toBe("0");
+      };
 
       const first = await place(1_000_000n);
       await swap(svm, true, 10_000_000n, dlmm, user);
-      expect(await statusOf(first)).toBe(LimitOrderStatus.Fulfilled);
-      await place(5n);
-      expect(await statusOf(first)).toBe(LimitOrderStatus.Fulfilled);
+      await expectFilled(first, LimitOrderStatus.PartialFilled);
+      await place(1_000_000n);
+      await expectFilled(first, LimitOrderStatus.PartialFilled);
+      await swap(svm, true, 1_000n, dlmm, user);
+      await expectFilled(first, LimitOrderStatus.Fulfilled);
     });
 
     it("createCustomizablePermissionlessLbPair accepts a fee that needs a power factor", async () => {

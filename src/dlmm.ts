@@ -393,7 +393,7 @@ export class DLMM {
   /**
    * Creates a pool from a preset parameter for SPL Token mints.
    * @param activeId The bin ID of the starting price.
-   * @throws If the pool already exists.
+   * @throws If the pool already exists at the address the program gives it.
    */
   static createLbPair(
     rpc: DlmmRpc,
@@ -422,7 +422,7 @@ export class DLMM {
   /**
    * Creates a pool from a preset parameter for SPL Token or Token 2022 mints.
    * @param activeId The bin ID of the starting price.
-   * @throws If the pool already exists.
+   * @throws If the pool already exists at the address the program gives it.
    */
   static createLbPair2(
     rpc: DlmmRpc,

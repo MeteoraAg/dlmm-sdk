@@ -398,7 +398,7 @@ describe("Limit order, collect fee mode", () => {
       ).toBe(loData.totalFilledAmountY);
       assertBinStatus(loData, id1, LimitOrderStatus.PartialFilled);
 
-      // Fulfils the active bin, partial fill of the next one
+      // Fills the active bin, partial fill of the next one
       const swap2 = await executeSwap(
         pair,
         true,
@@ -421,7 +421,7 @@ describe("Limit order, collect fee mode", () => {
           .add(cumulative.fee)
           .toString(),
       ).toBe(loData.totalFilledAmountY);
-      assertBinStatus(loData, id1, LimitOrderStatus.Fulfilled);
+      assertBinStatus(loData, id1, LimitOrderStatus.PartialFilled);
       assertBinStatus(loData, id0, LimitOrderStatus.PartialFilled);
 
       const { userXAta, userYAta } = await getUserAtas(
@@ -509,7 +509,7 @@ describe("Limit order, collect fee mode", () => {
       ).toBeTruthy();
       assertBinStatus(loData, id0, LimitOrderStatus.PartialFilled);
 
-      // Fulfils the active bin, partial fill of the next one
+      // Fills the active bin, partial fill of the next one
       const swap2 = await executeSwap(
         pair,
         false,
@@ -531,7 +531,7 @@ describe("Limit order, collect fee mode", () => {
       expect(
         cumulative.outAmount.lt(new Decimal(loData.totalFilledAmountX)),
       ).toBeTruthy();
-      assertBinStatus(loData, id0, LimitOrderStatus.Fulfilled);
+      assertBinStatus(loData, id0, LimitOrderStatus.PartialFilled);
       assertBinStatus(loData, id1, LimitOrderStatus.PartialFilled);
 
       const { userXAta, userYAta } = await getUserAtas(

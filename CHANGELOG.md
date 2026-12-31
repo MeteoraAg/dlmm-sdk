@@ -39,6 +39,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The quotes and cost breakdowns read the rent from the cluster: `quoteCreatePosition`, `quoteExtendPosition`, `quoteCreateLimitOrder`, `seedLiquidity`, `seedLiquiditySingleBin` and the simulated rebalances. They used fixed amounts before, about twice the current rent.
 - `BIN_ARRAY_FEE`, `POSITION_FEE`, `TOKEN_ACCOUNT_FEE`, `POOL_FEE`, `BIN_ARRAY_BITMAP_FEE` and their `_BN` versions have the current rent.
 - `BIN_ARRAY_DEFAULT_VERSION` is 2, the version of the bin arrays that the program creates. It was 3 before.
+- The `status` of a limit order bin is the program's. A filled order stays `PartialFilled` until a later order in its bin is processed, and was `Fulfilled` before. To find filled orders, check that `unfilledAmountX` and `unfilledAmountY` are `"0"`.
+- `createLbPair` and `createLbPair2` throw "Pool already exists" only when the pool exists at the address the program gives it. They also threw for a pool with the same parameters at another address before.
+- `findOptimumDecompressMultiplier` returns the smallest multiplier with which every amount fits the program's u32, and ignores the token decimals.
 
 ### Deprecated
 
@@ -58,8 +61,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `rentalCostLamports` of a simulated rebalance counts the lamports that the position already holds.
 - The Curve strategy leaves nothing in the last bin of the X side. One unit there could be too little liquidity for the program, which failed the deposit. The amounts of the other bins change slightly.
 - The BidAsk strategy can deposit into a single bin at any amount.
+- `seedLiquidity` follows the curve in every bin. A small seed left up to a third of its amount in the last bin before.
 - `toWeightDistribution` keeps its precision at very low prices.
-- A filled limit order stays `Fulfilled` when a later order is placed in the same bin. It went back to `PartialFilled` before.
 - `increaseOracleLength` can add more than 320 observations. It splits them over several instructions.
 - `createCustomizablePermissionlessLbPair` accepts a fee that needs a base fee power factor. It threw before.
 - `getPairPubkeyIfExists` no longer returns a limit order pair when `ConcreteFunctionType.LiquidityMining` is asked for.
@@ -119,6 +122,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The seed commands work on a pair that already has a bitmap extension, and `seed-liquidity-single-bin-by-operator` with a Token 2022 token.
 - `initialize-customizable-permissionless-lb-pair` accepts a fee that needs a base fee power factor, and both customizable pair commands wrap SOL as the required balance.
 - `place-limit-order` and `cancel-limit-order` take negative bin ids, in any order.
+- `seed-liquidity-by-operator` follows the curve in every bin, also for small amounts.
 - `swap-exact-out` works with Token 2022 tokens, and both swap commands with very large amounts.
 - `add-liquidity` and `remove-liquidity` pass every bin array of a wide position, and round the percentages to the nearest basis point.
 - The commands that create bin arrays set a compute limit that is high enough.

@@ -249,10 +249,8 @@ export async function seedLiquidity(
     k,
   );
 
-  const decompressMultiplier = findOptimumDecompressMultiplier(
-    binDepositAmount,
-    dlmm.tokenX.mint.data.decimals,
-  );
+  const decompressMultiplier =
+    findOptimumDecompressMultiplier(binDepositAmount);
 
   const { compressedBinAmount, compressionLoss } = compressBinAmount(
     binDepositAmount,

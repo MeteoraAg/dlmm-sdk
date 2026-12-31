@@ -77,21 +77,18 @@ pub fn get_number_of_position_required_to_cover_range(
     Ok(position_required)
 }
 
-fn find_optimum_decompress_multiplier(
-    bins_amount: &HashMap<i32, u64>,
-    decimals: u8,
-) -> Result<u64> {
-    let mut multiplier = 10u64.pow(decimals.into());
+/// The smallest power of ten with which every bin amount fits the program's u32.
+fn find_optimum_decompress_multiplier(bins_amount: &HashMap<i32, u64>) -> u64 {
+    let mut multiplier = 1;
 
-    while multiplier != 0 {
-        if bins_amount.values().all(|amount| *amount >= multiplier) {
-            return Ok(multiplier);
-        }
-
-        multiplier /= 10;
+    while bins_amount
+        .values()
+        .any(|amount| amount / multiplier > u32::MAX.into())
+    {
+        multiplier *= 10;
     }
 
-    Err(anyhow!("Couldn't find optimum multiplier"))
+    multiplier
 }
 
 fn get_bin_liquidity(amount: u64, bin_id: i32, bin_step: u16) -> Result<u128> {
@@ -286,8 +283,7 @@ pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> +
         .map(|(bin_id, amount_x)| (*bin_id, *amount_x))
         .collect();
 
-    let decompress_multiplier =
-        find_optimum_decompress_multiplier(&bins_amount_map, token_mint_base.decimals)?;
+    let decompress_multiplier = find_optimum_decompress_multiplier(&bins_amount_map);
 
     let CompressionResult {
         mut compressed_bin_amount,
@@ -901,4 +897,18 @@ pub fn generate_amount_for_bins(
     );
 
     bin_amounts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_multiplier_keeps_what_fits_a_u32() {
+        let u32_max = u64::from(u32::MAX);
+        for (amount, multiplier) in [(u32_max, 1), (u32_max + 1, 10), (u64::MAX, 10_000_000_000)] {
+            let bins_amount = HashMap::from([(0, 1), (1, amount)]);
+            assert_eq!(find_optimum_decompress_multiplier(&bins_amount), multiplier);
+        }
+    }
 }

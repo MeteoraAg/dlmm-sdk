@@ -24,7 +24,6 @@ import {
 import type { DLMM } from "../dlmm";
 import {
   decodeLbPair,
-  decodePresetParameter2,
   fetchMaybeLbPair,
   getInitializeCustomizablePermissionlessLbPair2Instruction,
   getInitializeCustomizablePermissionlessLbPairInstruction,
@@ -641,6 +640,17 @@ export async function createCustomizablePermissionlessLbPair(
   return { instructions: [...preInstructions, ix, ...postInstructions] };
 }
 
+async function assertPoolDoesNotExist(
+  rpc: DlmmRpc,
+  lbPair: Address,
+  programAddress: Address,
+) {
+  const account = await fetchEncodedAccount(rpc, lbPair);
+  if (account.exists && account.programAddress === programAddress) {
+    throw new Error("Pool already exists");
+  }
+}
+
 export async function createLbPair(
   rpc: DlmmRpc,
   funder: TransactionSigner,
@@ -654,22 +664,6 @@ export async function createLbPair(
 ): Promise<{ instructions: Instruction[] }> {
   const programAddress = getProgramAddress(opt);
 
-  const existsPool = await getPairPubkeyIfExists(
-    rpc,
-    tokenX,
-    tokenY,
-    binStep,
-    baseFactor,
-    0,
-    undefined,
-    undefined,
-    opt,
-  );
-
-  if (existsPool) {
-    throw new Error("Pool already exists");
-  }
-
   const [lbPair] = await deriveLbPair2(
     tokenX,
     tokenY,
@@ -677,6 +671,7 @@ export async function createLbPair(
     baseFactor,
     programAddress,
   );
+  await assertPoolDoesNotExist(rpc, lbPair, programAddress);
 
   const pairAccounts = await getNewPairAccounts(
     lbPair,
@@ -735,25 +730,6 @@ export async function createLbPair2(
   ) {
     throw new Error(`Preset parameter account ${presetParameter} not found`);
   }
-  const presetParameterState = decodePresetParameter2(
-    presetParameterAccount,
-  ).data;
-
-  const existsPool = await getPairPubkeyIfExists(
-    rpc,
-    tokenX,
-    tokenY,
-    presetParameterState.binStep,
-    presetParameterState.baseFactor,
-    presetParameterState.baseFeePowerFactor,
-    presetParameterState.concreteFunctionType,
-    presetParameterState.collectFeeMode,
-    opt,
-  );
-
-  if (existsPool) {
-    throw new Error("Pool already exists");
-  }
 
   const [lbPair] = await deriveLbPairWithPresetParamWithIndexKey(
     presetParameter,
@@ -761,6 +737,7 @@ export async function createLbPair2(
     tokenY,
     programAddress,
   );
+  await assertPoolDoesNotExist(rpc, lbPair, programAddress);
 
   const pairAccounts = await getNewPairAccounts(
     lbPair,
