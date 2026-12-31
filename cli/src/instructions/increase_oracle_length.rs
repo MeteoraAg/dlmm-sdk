@@ -2,7 +2,9 @@ use crate::*;
 
 #[derive(Debug, Parser)]
 pub struct IncreaseOracleLengthParams {
+    /// Address of the pool.
     pub lb_pair: Pubkey,
+    /// Number of observation slots to add.
     pub length_to_add: u64,
 }
 

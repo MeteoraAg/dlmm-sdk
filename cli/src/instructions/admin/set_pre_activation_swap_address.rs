@@ -2,7 +2,9 @@ use crate::*;
 
 #[derive(Debug, Parser)]
 pub struct SetPreactivationSwapAddressParam {
+    /// Address of the permissioned pool.
     pub lb_pair: Pubkey,
+    /// Wallet that can trade before activation.
     pub pre_activation_swap_address: Pubkey,
 }
 

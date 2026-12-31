@@ -2,7 +2,7 @@ use crate::*;
 
 #[derive(Debug, Parser)]
 pub struct CloseTokenBadgeParams {
-    /// Token mint address
+    /// Mint whose token badge to close.
     #[clap(long)]
     pub mint: Pubkey,
 }

@@ -2,8 +2,11 @@ use crate::*;
 
 #[derive(Debug, Parser)]
 pub struct UpdateRewardFunderParams {
+    /// Address of the pool.
     pub lb_pair: Pubkey,
+    /// Index of the reward: 0 or 1.
     pub reward_index: u64,
+    /// New funder of the reward.
     pub funder: Pubkey,
 }
 
@@ -49,7 +52,7 @@ pub async fn execute_update_reward_funder<C: Deref<Target = impl Signer> + Clone
         .send_with_spinner_and_config(transaction_config)
         .await;
 
-    println!("Fund reward. Signature: {:#?}", signature);
+    println!("Update reward funder. Signature: {:#?}", signature);
 
     signature?;
 

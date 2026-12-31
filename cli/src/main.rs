@@ -121,9 +121,6 @@ async fn main() -> Result<()> {
             execute_claim_reward(params, &program, transaction_config, compute_unit_price_ix)
                 .await?;
         }
-        DLMMCommand::UpdateRewardFunder(params) => {
-            execute_update_reward_funder(params, &program, transaction_config).await?;
-        }
         DLMMCommand::ClosePosition(params) => {
             execute_close_position(params, &program, transaction_config).await?;
         }
@@ -216,6 +213,25 @@ async fn main() -> Result<()> {
         DLMMCommand::GetLimitOrders(params) => {
             execute_get_limit_orders(params, &program).await?;
         }
+        DLMMCommand::SetActivationPoint(params) => {
+            execute_set_activation_point(params, &program, transaction_config).await?;
+        }
+        DLMMCommand::SetPreActivationSwapAddress(params) => {
+            execute_set_pre_activation_swap_address(params, &program, transaction_config).await?;
+        }
+        DLMMCommand::SetPreActivationDuration(params) => {
+            execute_set_pre_activation_duration(params, &program, transaction_config).await?;
+        }
+        DLMMCommand::ShowOperatorAccount(params) => {
+            execute_show_operator_account(params, &program).await?;
+        }
+        DLMMCommand::InitializeBinArrayBitmapExtension(params) => {
+            execute_initialize_bin_array_bitmap_extension(params, &program, transaction_config)
+                .await?;
+        }
+        DLMMCommand::WithdrawIneligibleReward(params) => {
+            execute_withdraw_ineligible_reward(params, &program, transaction_config).await?;
+        }
         DLMMCommand::Admin(command) => match command {
             AdminCommand::InitializePermissionPair(params) => {
                 execute_initialize_permission_lb_pair(params, &program, transaction_config).await?;
@@ -232,28 +248,17 @@ async fn main() -> Result<()> {
                 )
                 .await?;
             }
-            AdminCommand::SetActivationPoint(params) => {
-                execute_set_activation_point(params, &program, transaction_config).await?;
-            }
             AdminCommand::ClosePresetParameter(params) => {
                 execute_close_preset_parameter(params, &program, transaction_config).await?;
             }
             AdminCommand::InitializePresetParameter(params) => {
                 execute_initialize_preset_parameter(params, &program, transaction_config).await?;
             }
-            AdminCommand::SetPreActivationSwapAddress(params) => {
-                execute_set_pre_activation_swap_address(params, &program, transaction_config)
-                    .await?;
-            }
-            AdminCommand::SetPreActivationDuration(params) => {
-                execute_set_pre_activation_duration(params, &program, transaction_config).await?;
-            }
             AdminCommand::InitializeTokenBadge(params) => {
                 execute_initialize_token_badge(params, &program, transaction_config).await?;
             }
-            AdminCommand::CreateClaimProtocolFeeOperator(params) => {
-                execute_create_claim_protocol_fee_operator(params, &program, transaction_config)
-                    .await?;
+            AdminCommand::CreateOperatorAccount(params) => {
+                execute_create_operator_account(params, &program, transaction_config).await?;
             }
             AdminCommand::CloseClaimProtocolFeeOperator(params) => {
                 execute_close_claim_protocol_fee_operator(params, &program, transaction_config)
@@ -261,6 +266,12 @@ async fn main() -> Result<()> {
             }
             AdminCommand::UpdateBaseFee(params) => {
                 execute_update_base_fee(params, &program, transaction_config).await?;
+            }
+            AdminCommand::UpdateDynamicFeeParameters(params) => {
+                execute_update_dynamic_fee_parameters(params, &program, transaction_config).await?;
+            }
+            AdminCommand::UpdateRewardFunder(params) => {
+                execute_update_reward_funder(params, &program, transaction_config).await?;
             }
             AdminCommand::CloseOperatorAccount(params) => {
                 execute_close_operator_account(params, &program, transaction_config).await?;

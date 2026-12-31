@@ -1306,6 +1306,7 @@ dependencies = [
  "anchor-spl",
  "anyhow",
  "bincode",
+ "bs58",
  "bytemuck",
  "clap",
  "dlmm-commons",

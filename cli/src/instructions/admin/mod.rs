@@ -1,8 +1,11 @@
 pub mod close_preset_parameter;
 pub use close_preset_parameter::*;
 
-pub mod create_claim_protocol_fee_operator;
-pub use create_claim_protocol_fee_operator::*;
+pub mod admin_transaction;
+pub use admin_transaction::*;
+
+pub mod create_operator_account;
+pub use create_operator_account::*;
 
 pub mod close_claim_protocol_fee_operator;
 pub use close_claim_protocol_fee_operator::*;

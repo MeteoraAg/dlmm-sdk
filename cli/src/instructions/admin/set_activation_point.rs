@@ -2,9 +2,9 @@ use crate::*;
 
 #[derive(Debug, Parser)]
 pub struct SetActivationPointParam {
-    /// Address of the pair
+    /// Address of the permissioned pool.
     pub lb_pair: Pubkey,
-    /// Activation point
+    /// Slot or unix timestamp at which trading starts, following the pool's activation type.
     pub activation_point: u64,
 }
 

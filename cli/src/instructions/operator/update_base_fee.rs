@@ -2,7 +2,9 @@ use crate::*;
 
 #[derive(Debug, Parser)]
 pub struct UpdateBaseFeeParams {
+    /// Address of the pool.
     pub lb_pair: Pubkey,
+    /// Base fee in bps.
     pub base_fee_bps: u16,
 }
 

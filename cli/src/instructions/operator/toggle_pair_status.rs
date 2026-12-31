@@ -2,9 +2,9 @@ use crate::*;
 
 #[derive(Debug, Parser)]
 pub struct SetPairStatusParams {
-    /// Address of the pair
+    /// Address of the pool.
     pub lb_pair: Pubkey,
-    /// Pair status. 0 is enabled, 1 is disabled
+    /// Status of the pool: 0 is enabled, 1 is disabled.
     pub pair_status: u8,
 }
 

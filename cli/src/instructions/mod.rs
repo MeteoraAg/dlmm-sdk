@@ -98,3 +98,12 @@ pub use set_permissionless_operation_bits::*;
 
 pub mod get_limit_orders;
 pub use get_limit_orders::*;
+
+pub mod show_operator_account;
+pub use show_operator_account::*;
+
+pub mod initialize_bin_array_bitmap_extension;
+pub use initialize_bin_array_bitmap_extension::*;
+
+pub mod withdraw_ineligible_reward;
+pub use withdraw_ineligible_reward::*;

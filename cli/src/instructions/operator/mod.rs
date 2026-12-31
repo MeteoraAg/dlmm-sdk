@@ -1,6 +1,9 @@
 pub mod update_base_fee;
 pub use update_base_fee::*;
 
+pub mod update_dynamic_fee_parameters;
+pub use update_dynamic_fee_parameters::*;
+
 pub mod initialize_permission_lb_pair;
 pub use initialize_permission_lb_pair::*;
 

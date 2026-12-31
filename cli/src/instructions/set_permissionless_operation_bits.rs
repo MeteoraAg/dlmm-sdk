@@ -2,10 +2,10 @@ use crate::*;
 
 #[derive(Debug, Parser)]
 pub struct SetPermissionlessOperationBitsParams {
-    /// Address of the position
+    /// Address of the position.
     #[clap(long)]
     pub position: Pubkey,
-    /// Operation bits to set
+    /// 0 allows nothing, 1 lets anyone claim the position's fees for its owner or fee owner.
     #[clap(long)]
     pub bits: u8,
 }

@@ -6,6 +6,15 @@ use solana_rpc_client_api::{
 
 use crate::*;
 
+fn base_fee_pct(bin_step: u16, base_factor: u16, base_fee_power_factor: u8) -> f64 {
+    let fee_rate = u128::from(bin_step)
+        * u128::from(base_factor)
+        * 10
+        * 10u128.pow(base_fee_power_factor.into());
+
+    (fee_rate * 100) as f64 / FEE_DENOMINATOR as f64
+}
+
 pub async fn execute_list_all_bin_step<C: Deref<Target = impl Signer> + Clone>(
     program: &Program<C>,
 ) -> Result<()> {
@@ -76,10 +85,7 @@ pub async fn execute_list_all_bin_step<C: Deref<Target = impl Signer> + Clone>(
                         continue;
                     };
 
-                let base_fee = (u128::from(bin_step)
-                    * u128::from(base_factor).pow(base_fee_power_factor.into())
-                    * 1000) as f64
-                    / FEE_DENOMINATOR as f64;
+                let base_fee = base_fee_pct(bin_step, base_factor, base_fee_power_factor);
 
                 println!(
                     "Preset Pubkey: {}. Bin step {}. Base fee: {}%",
@@ -90,4 +96,15 @@ pub async fn execute_list_all_bin_step<C: Deref<Target = impl Signer> + Clone>(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base_fee_pct_follows_the_program_formula() {
+        assert_eq!(base_fee_pct(100, 10_000, 0), 1.0);
+        assert_eq!(base_fee_pct(1, 10_000, 1), 0.1);
+    }
 }

@@ -2,6 +2,7 @@ use crate::*;
 
 #[derive(Debug, Parser)]
 pub struct CloseClaimFeeOperatorParams {
+    /// Wallet the claim protocol fee operator account was created for.
     #[clap(long)]
     pub operator: Pubkey,
 }
@@ -15,10 +16,12 @@ pub async fn execute_close_claim_protocol_fee_operator<C: Deref<Target = impl Si
 
     let claim_fee_operator = derive_claim_protocol_fee_operator_pda(operator);
 
+    let admin = admin_for_wallet(program.payer());
+
     let accounts = dlmm::client::accounts::CloseClaimFeeOperatorAccount {
         claim_fee_operator,
-        rent_receiver: program.payer(),
-        signer: program.payer(),
+        rent_receiver: admin,
+        signer: admin,
     }
     .to_account_metas(None);
 
@@ -30,15 +33,12 @@ pub async fn execute_close_claim_protocol_fee_operator<C: Deref<Target = impl Si
         data,
     };
 
-    let request_builder = program.request();
-    let signature = request_builder
-        .instruction(instruction)
-        .send_with_spinner_and_config(transaction_config)
-        .await;
-
-    println!("Close claim protocol fee operator. Signature: {signature:#?}");
-
-    signature?;
-
-    Ok(())
+    send_or_print_instruction(
+        program,
+        instruction,
+        admin,
+        transaction_config,
+        &format!("Close claim protocol fee operator {claim_fee_operator}"),
+    )
+    .await
 }

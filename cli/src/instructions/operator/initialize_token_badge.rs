@@ -3,7 +3,7 @@ use anchor_lang::system_program;
 
 #[derive(Debug, Parser)]
 pub struct InitializeTokenBadgeParams {
-    /// Token mint address
+    /// Mint to create a token badge for.
     pub mint: Pubkey,
 }
 

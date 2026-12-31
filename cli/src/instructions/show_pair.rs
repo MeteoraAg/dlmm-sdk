@@ -15,6 +15,7 @@ fn fee_rate_to_fee_pct(fee_rate: u128) -> Option<Decimal> {
 
 #[derive(Debug, Parser)]
 pub struct ShowPairParams {
+    /// Address of the pool.
     pub lb_pair: Pubkey,
 }
 
@@ -31,7 +32,7 @@ pub async fn execute_show_pair<C: Deref<Target = impl Signer> + Clone>(
         })
         .await?;
 
-    let lb_pair_filter = RpcFilterType::Memcmp(Memcmp::new_base58_encoded(16, &lb_pair.to_bytes()));
+    let lb_pair_filter = RpcFilterType::Memcmp(Memcmp::new_base58_encoded(24, &lb_pair.to_bytes()));
     let account_config = RpcAccountInfoConfig {
         encoding: Some(UiAccountEncoding::Base64),
         ..Default::default()
@@ -93,10 +94,10 @@ pub async fn execute_show_pair<C: Deref<Target = impl Signer> + Clone>(
     )
     .context("price_per_lamport_to_price_per_token overflow")?;
 
-    let base_fee_rate = fee_rate_to_fee_pct(lb_pair_state.get_total_fee()?)
-        .context("get_total_fee convert to percentage overflow")?;
+    let base_fee_rate = fee_rate_to_fee_pct(lb_pair_state.get_base_fee()?)
+        .context("get_base_fee convert to percentage overflow")?;
     let variable_fee_rate = fee_rate_to_fee_pct(lb_pair_state.get_variable_fee()?)
-        .context("get_total_fee convert to percentage overflow")?;
+        .context("get_variable_fee convert to percentage overflow")?;
     let current_fee_rate = fee_rate_to_fee_pct(lb_pair_state.get_total_fee()?)
         .context("get_total_fee convert to percentage overflow")?;
 

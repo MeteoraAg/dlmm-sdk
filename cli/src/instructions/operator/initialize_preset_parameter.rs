@@ -8,24 +8,35 @@ use crate::*;
 
 #[derive(Debug, Parser)]
 pub struct InitPresetParameters {
-    /// Bin step. Represent the price increment / decrement.
+    /// Price step between two bins, in bps.
     pub bin_step: u16,
-    /// Used for base fee calculation. base_fee_rate = base_factor * bin_step
+    /// The base fee rate is base_factor * bin_step * 10 * 10^base_fee_power_factor, out of 10^9.
     pub base_factor: u16,
-    /// Filter period determine high frequency trading time window.
+    /// Seconds after a swap during which the volatility reference is kept.
     pub filter_period: u16,
-    /// Decay period determine when the volatile fee start decay / decrease.
+    /// Seconds after a swap after which the volatility reference resets to zero.
     pub decay_period: u16,
-    /// Reduction factor controls the volatile fee rate decrement rate.
+    /// Share of the volatility accumulator kept between the filter and decay periods, in bps.
     pub reduction_factor: u16,
-    /// Used to scale the variable fee component depending on the dynamic of the market
+    /// Scale of the variable fee.
     pub variable_fee_control: u32,
-    /// Maximum number of bin crossed can be accumulated. Used to cap volatile fee rate.
+    /// Cap of the volatility accumulator, which bounds the variable fee.
     pub max_volatility_accumulator: u32,
-    /// Portion of swap fees retained by the protocol by controlling protocol_share parameter. protocol_swap_fee = protocol_share * total_swap_fee
+    /// Share of the swap fee that the protocol keeps, in bps.
     pub protocol_share: u16,
-    /// Base fee power factor  
+    /// Power of ten that multiplies the base fee.
     pub base_fee_power_factor: u8,
+    /// Token the pool collects fees in: 0 is the input token, 1 is token Y only.
+    #[clap(long, default_value_t = 0, value_parser = value_parser!(u8).range(0..=1))]
+    pub collect_fee_mode: u8,
+}
+
+/// The index after the highest one in use, because closed presets leave gaps.
+fn next_preset_index(indexes: impl Iterator<Item = u16>) -> Result<u16> {
+    match indexes.max() {
+        Some(index) => index.checked_add(1).context("no preset index left"),
+        None => Ok(0),
+    }
 }
 
 pub async fn execute_initialize_preset_parameter<C: Deref<Target = impl Signer> + Clone>(
@@ -43,11 +54,12 @@ pub async fn execute_initialize_preset_parameter<C: Deref<Target = impl Signer> 
         reduction_factor,
         variable_fee_control,
         base_fee_power_factor,
+        collect_fee_mode,
     } = params;
 
     let rpc_client = program.rpc();
 
-    let preset_parameter_v2_count = fetch_program_accounts(
+    let preset_indexes = fetch_program_accounts(
         &rpc_client,
         RpcProgramAccountsConfig {
             filters: Some(vec![RpcFilterType::Memcmp(Memcmp::new_base58_encoded(
@@ -56,21 +68,19 @@ pub async fn execute_initialize_preset_parameter<C: Deref<Target = impl Signer> 
             ))]),
             account_config: RpcAccountInfoConfig {
                 encoding: Some(UiAccountEncoding::Base64),
-                data_slice: Some(UiDataSliceConfig {
-                    offset: 0,
-                    length: 0,
-                }),
                 ..Default::default()
             },
             ..Default::default()
         },
     )
     .await?
-    .len();
+    .into_iter()
+    .map(|(_, data)| Ok(pod_read_unaligned_skip_disc::<PresetParameter2>(&data)?.index))
+    .collect::<Result<Vec<_>>>()?;
 
-    let index = preset_parameter_v2_count as u16;
+    let index = next_preset_index(preset_indexes.into_iter())?;
 
-    let preset_parameter = derive_preset_parameter_pda_v2(preset_parameter_v2_count as u16);
+    let preset_parameter = derive_preset_parameter_pda_v2(index);
 
     let operator = derive_operator_pda(program.payer());
 
@@ -96,7 +106,7 @@ pub async fn execute_initialize_preset_parameter<C: Deref<Target = impl Signer> 
             protocol_share,
             base_fee_power_factor,
             concrete_function_type: 0,
-            collect_fee_mode: 0,
+            collect_fee_mode,
         },
     }
     .data();
@@ -121,4 +131,15 @@ pub async fn execute_initialize_preset_parameter<C: Deref<Target = impl Signer> 
     signature?;
 
     Ok(preset_parameter)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn next_preset_index_skips_the_gap_of_a_closed_preset() {
+        assert_eq!(next_preset_index([0, 2].into_iter()).unwrap(), 3);
+        assert_eq!(next_preset_index([].into_iter()).unwrap(), 0);
+    }
 }

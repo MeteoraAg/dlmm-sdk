@@ -3,7 +3,9 @@ use anchor_spl::token_interface::Mint;
 
 #[derive(Debug, Parser)]
 pub struct SyncPriceParams {
+    /// Address of the pool.
     pub lb_pair: Pubkey,
+    /// New price, in token Y per token X.
     pub price: f64,
 }
 
@@ -25,17 +27,21 @@ pub async fn execute_sync_price<C: Deref<Target = impl Signer> + Clone>(
         })
         .await?;
 
+    let operator = derive_operator_pda(program.payer());
+
     let mut accounts = rpc_client
         .get_multiple_accounts(&[
             lb_pair_state.token_x_mint,
             lb_pair_state.token_y_mint,
             bin_array_bitmap_extension,
+            operator,
         ])
         .await?;
 
     let token_mint_base_account = accounts[0].take().context("token_mint_base not found")?;
     let token_mint_quote_account = accounts[1].take().context("token_mint_quote not found")?;
     let bin_array_bitmap_extension_account = accounts[2].take();
+    let operator_account = accounts[3].take();
 
     let token_mint_base = Mint::try_deserialize(&mut token_mint_base_account.data.as_ref())?;
     let token_mint_quote = Mint::try_deserialize(&mut token_mint_quote_account.data.as_ref())?;
@@ -68,7 +74,7 @@ pub async fn execute_sync_price<C: Deref<Target = impl Signer> + Clone>(
 
     let event_authority = derive_event_authority_pda();
 
-    let accounts = dlmm::client::accounts::GoToABin {
+    let mut accounts = dlmm::client::accounts::GoToABin {
         lb_pair,
         bin_array_bitmap_extension: bin_array_bitmap_extension_account
             .map(|_| bin_array_bitmap_extension)
@@ -83,6 +89,15 @@ pub async fn execute_sync_price<C: Deref<Target = impl Signer> + Clone>(
         program: dlmm::ID,
     }
     .to_account_metas(None);
+
+    // An operator with the permission can also move a pool that is disabled or not yet active.
+    if let Some(account) = operator_account {
+        let operator_state: Operator = pod_read_unaligned_skip_disc(&account.data)?;
+        if operator_state.permission & OperatorPermission::GoToABin.mask() != 0 {
+            accounts.push(AccountMeta::new_readonly(operator, false));
+            accounts.push(AccountMeta::new_readonly(program.payer(), true));
+        }
+    }
 
     let ix = Instruction {
         program_id: dlmm::ID,

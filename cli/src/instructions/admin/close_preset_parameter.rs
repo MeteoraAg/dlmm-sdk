@@ -3,7 +3,7 @@ use anchor_lang::Discriminator;
 
 #[derive(Debug, Parser)]
 pub struct ClosePresetAccountParams {
-    /// Preset parameter pubkey. Get from ListAllBinStep
+    /// Preset parameter account, as listed by list-all-bin-step.
     pub preset_parameter: Pubkey,
 }
 
