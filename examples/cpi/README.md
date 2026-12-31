@@ -17,7 +17,8 @@ An [Anchor](https://www.anchor-lang.com) program with one instruction for each D
 | Positions | [`initialize_position2`](./src/instructions/initialize_position2.rs) | Creates an empty position at a new address. |
 |  | [`initialize_position_pda`](./src/instructions/initialize_position_pda.rs) | Creates an empty position at an address derived from a base key. |
 |  | [`initialize_position_by_operator`](./src/instructions/initialize_position_by_operator.rs) | Opens a position for another wallet before activation. Any wallet can be its operator. |
-|  | [`increase_position_length2`](./src/instructions/increase_position_length2.rs) | Extends a position upwards. |
+|  | [`increase_position_length`](./src/instructions/increase_position_length.rs) | Adds bins to one side of a position. |
+|  | [`increase_position_length2`](./src/instructions/increase_position_length2.rs) | Extends a position upwards to at least the given bin. |
 |  | [`decrease_position_length`](./src/instructions/decrease_position_length.rs) | Removes empty bins from one side of a position. |
 |  | [`update_position_operator`](./src/instructions/update_position_operator.rs) | Lets a wallet the owner picks manage the position. It is not an operator of DLMM. |
 |  | [`set_permissionless_operation_bits`](./src/instructions/set_permissionless_operation_bits.rs) | Chooses what anyone can do with the position, such as claiming its fees to the owner. |
@@ -70,7 +71,7 @@ Keep these properties when you change the code:
 - **Host fee:** a swap with `host_fee_in` pays the host fee in a transfer of its own. When the token of that fee has a transfer hook, pass its hook accounts once more and describe them as a `TransferHookReferral` slice. DLMM reads the hook accounts in the order of the slices.
 - **Bitmap extension:** pass `bin_array_bitmap_extension` when the swap or position reaches bin arrays outside indexes -512 to 511. Otherwise leave it out.
 - **Compute units:** the default limit of 200,000 is too low for some calls. In the tests, adding to a position of 69 bins takes more than 400,000 and removing from it more than 250,000, so request a higher limit.
-- **Positions:** a new position holds at most 70 bins, and `increase_position_length2` extends it. It closes only with no liquidity, fees or rewards left, so claim after the last removal.
+- **Positions:** a new position holds at most 70 bins. `increase_position_length` extends it by up to 91 bins at a time, on the lower side with `side` 0 and on the upper side with 1. It closes only with no liquidity, fees or rewards left, so claim after the last removal.
 - **Rewards:** liquidity mining is deprecated. `fund_reward` fails with `Deprecated`, so it is left out, and `claim_reward2` and `withdraw_ineligible_reward` are for pools that already have a reward.
 
 The [CPI guide](https://docs.meteora.ag/developer-guides/dlmm/rust-integration/cpi) explains CPI into DLMM. This program is an example and has not been audited.

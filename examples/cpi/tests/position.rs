@@ -10,6 +10,9 @@ use cpi_example::{
 use solana_keypair::Keypair;
 use solana_signer::Signer;
 
+const LOWER_SIDE: u8 = 0;
+const UPPER_SIDE: u8 = 1;
+
 #[test]
 fn creates_resizes_configures_and_closes_a_position() {
     let mut market = Market::new();
@@ -68,25 +71,50 @@ fn creates_resizes_configures_and_closes_a_position() {
     );
     assert!(market.svm.get_account(&position).unwrap().data.len() > size);
 
-    let decrease_length = cpi(
-        accounts::DecreasePositionLength {
-            rent_receiver: owner.pubkey(),
+    let extend_downwards = cpi(
+        accounts::IncreasePositionLength {
+            funder: owner.pubkey(),
+            lb_pair: market.lb_pair,
             position,
             owner: owner.pubkey(),
             system_program: System::id(),
             dlmm_event_authority: event_authority(),
             dlmm_program: dlmm::ID,
         },
-        instruction::DecreasePositionLength {
-            length_to_remove: 20,
-            side: 1,
+        instruction::IncreasePositionLength {
+            length_to_add: 10,
+            side: LOWER_SIDE,
         },
         Vec::new(),
     );
-    market.send(decrease_length, &[&owner]).unwrap();
+    market.send(extend_downwards, &[&owner]).unwrap();
     assert_eq!(
-        market.read::<PositionV2>(&position).upper_bin_id,
-        upper_bin_id
+        market.read::<PositionV2>(&position).lower_bin_id,
+        LOWER_BIN_ID - 10
+    );
+
+    for (side, length_to_remove) in [(LOWER_SIDE, 10), (UPPER_SIDE, 20)] {
+        let decrease_length = cpi(
+            accounts::DecreasePositionLength {
+                rent_receiver: owner.pubkey(),
+                position,
+                owner: owner.pubkey(),
+                system_program: System::id(),
+                dlmm_event_authority: event_authority(),
+                dlmm_program: dlmm::ID,
+            },
+            instruction::DecreasePositionLength {
+                length_to_remove,
+                side,
+            },
+            Vec::new(),
+        );
+        market.send(decrease_length, &[&owner]).unwrap();
+    }
+    let resized = market.read::<PositionV2>(&position);
+    assert_eq!(
+        (resized.lower_bin_id, resized.upper_bin_id),
+        (LOWER_BIN_ID, upper_bin_id)
     );
     assert_eq!(market.svm.get_account(&position).unwrap().data.len(), size);
 
