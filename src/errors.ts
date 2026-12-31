@@ -34,7 +34,9 @@ export class DLMMError extends Error {
 }
 
 type ErrorName =
-  "SWAP_QUOTE_INSUFFICIENT_LIQUIDITY" | "INVALID_MAX_EXTRA_BIN_ARRAYS";
+  | "SWAP_QUOTE_INSUFFICIENT_LIQUIDITY"
+  | "SWAP_QUOTE_ZERO_OUTPUT"
+  | "INVALID_MAX_EXTRA_BIN_ARRAYS";
 
 export class DlmmSdkError extends Error {
   name: ErrorName;

@@ -551,7 +551,7 @@ export class DLMM {
     const now = Number(this.clock.unixTimestamp);
     const [rewardOneEmissionRate, rewardTwoEmissionRate] =
       this.lbPair.rewardInfos.map(({ rewardRate, rewardDurationEnd }) =>
-        now > Number(rewardDurationEnd) ? undefined : rewardRate,
+        now >= Number(rewardDurationEnd) ? undefined : rewardRate,
       );
 
     return {

@@ -323,7 +323,9 @@ export async function getBins(
         return bins.map((b, i) => [lowerBinId + i, b] as [number, Bin]);
       }),
   );
-  const version = binArrays.find((binArray) => binArray != null)?.version ?? 1;
+  const version =
+    binArrays.find((binArray) => binArray != null)?.version ??
+    BIN_ARRAY_DEFAULT_VERSION;
 
   return Array.from(
     enumerateBins(

@@ -16,9 +16,12 @@ import {
 } from "@solana-program/token-2022";
 import Decimal from "decimal.js";
 import type { LiteSVM } from "litesvm";
+import { vi } from "vitest";
 import { DLMM } from "../src/dlmm";
 import { binArraysToBeCreate, getBins } from "../src/services/bins";
 import {
+  ADMIN,
+  BIN_ARRAY_DEFAULT_VERSION,
   BIN_ARRAY_FEE,
   CollectFeeMode,
   ConcreteFunctionType,
@@ -57,6 +60,7 @@ import { pow } from "../src/math/u64x64";
 import {
   ActivationType,
   type BinLiquidity,
+  LimitOrderStatus,
   PositionPermission,
   ResizeSide,
   StrategyType,
@@ -2966,6 +2970,318 @@ describe("Bug fixes", () => {
       }
       const { positionData } = await dlmm.getPosition(position);
       expect([positionData.feeX, positionData.feeY]).toEqual([0n, 0n]);
+    });
+  });
+
+  describe("quotes, orders, pools and oracle", () => {
+    async function createPair({
+      binStep = 10,
+      activeId = 0,
+      collectFeeMode = CollectFeeMode.InputOnly,
+      feeBps = 100,
+    } = {}) {
+      const user = await createAndFundWallet(svm);
+      const mints = [
+        await generateKeyPairSigner(),
+        await generateKeyPairSigner(),
+      ];
+      for (const mint of mints) {
+        await createMint(svm, user, 9, mint);
+        await mintTo(svm, user, mint.address, user, user.address, 10n ** 12n);
+      }
+      const [tokenX, tokenY] = mints.map((mint) => mint.address);
+      const createTx = await DLMM.createCustomizablePermissionlessLbPair2(
+        rpc,
+        binStep,
+        tokenX,
+        tokenY,
+        activeId,
+        feeBps,
+        ActivationType.Timestamp,
+        false,
+        user,
+        undefined,
+        undefined,
+        ConcreteFunctionType.LimitOrder,
+        collectFeeMode,
+        { cluster: "localhost" },
+      );
+      await sendTransaction(svm, createTx.instructions, user);
+      const [pairAddress] = await deriveCustomizablePermissionlessLbPair(
+        tokenX,
+        tokenY,
+        programAddress,
+      );
+      const dlmm = await DLMM.create(rpc, pairAddress, {
+        cluster: "localhost",
+      });
+      advanceTimeBy(svm, 2);
+      await dlmm.refetchStates();
+      return { user, dlmm, tokenX, tokenY };
+    }
+
+    async function deposit(
+      dlmm: DLMM,
+      user: KeyPairSigner,
+      minBinId: number,
+      maxBinId: number,
+      totalXAmount: bigint,
+      totalYAmount: bigint,
+    ) {
+      const { instructions } =
+        await dlmm.initializePositionAndAddLiquidityByStrategy({
+          positionPubKey: await generateKeyPairSigner(),
+          totalXAmount,
+          totalYAmount,
+          strategy: { strategyType: StrategyType.Spot, minBinId, maxBinId },
+          user,
+          slippage: 0,
+        });
+      await sendTransaction(svm, instructions, user);
+      await dlmm.refetchStates();
+    }
+
+    it("swapQuote throws when the output amount is 0", async () => {
+      const { user, dlmm } = await createPair({
+        binStep: 25,
+        activeId: -2000,
+      });
+      await deposit(dlmm, user, -2000, -2000, 0n, 1_000_000n);
+      const binArrays = await dlmm.getBinArrayForSwap(true);
+      expect(() => dlmm.swapQuote(100n, true, 0, binArrays)).toThrow(
+        "output amount is 0",
+      );
+    });
+
+    it("swapQuote takes the fee from the output in the price impact", async () => {
+      const { user, dlmm } = await createPair({
+        binStep: 25,
+        activeId: 2000,
+        collectFeeMode: CollectFeeMode.OnlyY,
+        feeBps: 10,
+      });
+      await deposit(dlmm, user, 2000, 2000, 0n, 1_000_000n);
+      const binArrays = await dlmm.getBinArrayForSwap(true);
+      for (const inAmount of [1n, 10n, 150n]) {
+        const quote = dlmm.swapQuote(inAmount, true, 0, binArrays);
+        expect(quote.priceImpact.toNumber()).toBe(0);
+      }
+    });
+
+    it("swap quotes jump over a wide gap without liquidity", async () => {
+      const { user, dlmm, tokenX, tokenY } = await createPair({ binStep: 5 });
+      await deposit(dlmm, user, -9, -1, 0n, 1_000n);
+      await deposit(dlmm, user, 1, 9, 1_000n, 0n);
+      await deposit(dlmm, user, -38_000, -37_991, 0n, 1_000n);
+      await deposit(dlmm, user, 37_991, 38_000, 1_000n, 0n);
+
+      for (const swapForY of [true, false]) {
+        await dlmm.refetchStates();
+        const [inToken, outToken] = swapForY
+          ? [tokenX, tokenY]
+          : [tokenY, tokenX];
+        const binArrays = await dlmm.getBinArrayForSwap(swapForY, 10);
+        const searches = vi.spyOn(binArrays, "find");
+
+        const quote = dlmm.swapQuote(50_000_000_000n, swapForY, 0, binArrays);
+        const exactOut = dlmm.swapQuoteExactOut(
+          quote.outAmount,
+          swapForY,
+          0,
+          binArrays,
+        );
+
+        expect(searches.mock.calls.length).toBeLessThan(500);
+        expect(quote.binArraysPubkey).toEqual(
+          binArrays.map((binArray) => binArray.publicKey),
+        );
+        expect(exactOut.binArraysPubkey).toEqual(quote.binArraysPubkey);
+
+        const [userTokenOut] = await findAssociatedTokenPda({
+          mint: outToken,
+          owner: user.address,
+          tokenProgram: TOKEN_PROGRAM_ADDRESS,
+        });
+        const before = getBalance(svm, userTokenOut);
+        const tx = await dlmm.swapExactOut({
+          inToken,
+          outToken,
+          outAmount: quote.outAmount,
+          maxInAmount: exactOut.maxInAmount,
+          lbPair: dlmm.pubkey,
+          user,
+          binArraysPubkey: exactOut.binArraysPubkey,
+        });
+        await sendTransaction(svm, tx.instructions, user);
+        expect(getBalance(svm, userTokenOut) - before).toBe(quote.outAmount);
+      }
+    });
+
+    it("getBins reports the bin array version the program writes", async () => {
+      const { user, dlmm } = await createPair();
+      const readVersion = async () =>
+        (await dlmm.getBinsBetweenLowerAndUpperBound(0, 0)).bins[0].version;
+      const versionBefore = await readVersion();
+      await sendTransaction(
+        svm,
+        await dlmm.initializeBinArrays([0n], user),
+        user,
+      );
+      expect(await readVersion()).toBe(2);
+      expect(versionBefore).toBe(2);
+      expect(BIN_ARRAY_DEFAULT_VERSION).toBe(2);
+    });
+
+    it("increaseOracleLength reaches the maximum length in one transaction", async () => {
+      const { user, dlmm } = await createPair();
+      const { instructions } = await dlmm.increaseOracleLength(400n, user);
+      await sendTransaction(svm, instructions, user);
+      expect((await dlmm.getOracle()).metadata.length).toBe(500n);
+    });
+
+    it("a filled limit order stays fulfilled after a later order in its bin", async () => {
+      const { user, dlmm } = await createPair();
+      const place = async (amount: bigint) => {
+        const limitOrder = await generateKeyPairSigner();
+        const { instructions } = await dlmm.placeLimitOrder({
+          owner: user.address,
+          sender: user,
+          payer: user,
+          limitOrder,
+          params: {
+            isAskSide: false,
+            relativeBin: null,
+            bins: [{ id: 0, amount }],
+          },
+        });
+        await sendTransaction(svm, instructions, user);
+        return limitOrder.address;
+      };
+      const statusOf = async (limitOrder: Address) =>
+        (await dlmm.getLimitOrder(limitOrder)).limitOrderData
+          .limitOrderBinData[0].status;
+
+      const first = await place(1_000_000n);
+      await swap(svm, true, 10_000_000n, dlmm, user);
+      expect(await statusOf(first)).toBe(LimitOrderStatus.Fulfilled);
+      await place(5n);
+      expect(await statusOf(first)).toBe(LimitOrderStatus.Fulfilled);
+    });
+
+    it("createCustomizablePermissionlessLbPair accepts a fee that needs a power factor", async () => {
+      const user = await createAndFundWallet(svm);
+      const mints = [
+        await generateKeyPairSigner(),
+        await generateKeyPairSigner(),
+      ];
+      for (const mint of mints) {
+        await createMint(svm, user, 9, mint);
+        await mintTo(svm, user, mint.address, user, user.address, 1_000n);
+      }
+      const [tokenX, tokenY] = mints.map((mint) => mint.address);
+      const { instructions } =
+        await DLMM.createCustomizablePermissionlessLbPair(
+          rpc,
+          10,
+          tokenX,
+          tokenY,
+          0,
+          100,
+          ActivationType.Timestamp,
+          false,
+          user,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          { cluster: "localhost" },
+        );
+      await sendTransaction(svm, instructions, user);
+      const [pairAddress] = await deriveCustomizablePermissionlessLbPair(
+        tokenX,
+        tokenY,
+        programAddress,
+      );
+      const { parameters } = (await fetchLbPair(rpc, pairAddress)).data;
+      expect([parameters.baseFactor, parameters.baseFeePowerFactor]).toEqual([
+        10_000, 1,
+      ]);
+    });
+
+    it("getPairPubkeyIfExists returns no limit order pair for liquidity mining", async () => {
+      const { dlmm, tokenX, tokenY } = await createPair();
+      const { binStep, parameters } = dlmm.lbPair;
+      const [pairKey] = await deriveLbPair2(
+        tokenX,
+        tokenY,
+        binStep,
+        parameters.baseFactor,
+        programAddress,
+      );
+      const pairAccount = svm.getAccount(dlmm.pubkey);
+      assertAccountExists(pairAccount);
+      svm.setAccount({ ...pairAccount, address: pairKey });
+
+      const find = (type?: ConcreteFunctionType) =>
+        DLMM.getPairPubkeyIfExists(
+          rpc,
+          tokenX,
+          tokenY,
+          binStep,
+          parameters.baseFactor,
+          parameters.baseFeePowerFactor,
+          type,
+          undefined,
+          { cluster: "localhost" },
+        );
+      expect(await find(ConcreteFunctionType.LiquidityMining)).toBeNull();
+      expect(await find(ConcreteFunctionType.LimitOrder)).toBe(pairKey);
+      expect(await find()).toBe(pairKey);
+    });
+
+    it("placeLimitOrder leaves out a bitmap extension that does not exist", async () => {
+      const { user, dlmm } = await createPair({ binStep: 8, activeId: 35_800 });
+      await sendTransaction(
+        svm,
+        await dlmm.initializeBinArrays([512n], user),
+        user,
+      );
+      const { instructions } = await dlmm.placeLimitOrder({
+        owner: user.address,
+        sender: user,
+        payer: user,
+        limitOrder: await generateKeyPairSigner(),
+        params: {
+          isAskSide: true,
+          relativeBin: { activeId: 35_800, maxActiveBinSlippage: 60 },
+          bins: [{ id: 5, amount: 1_000_000n }],
+        },
+      });
+      await sendTransaction(svm, instructions, user);
+      expect(
+        (await dlmm.getLimitOrderByUserAndLbPair(user.address)).length,
+      ).toBe(1);
+    });
+
+    it("getEmissionRate reports a reward as ended at its end time", async () => {
+      const { dlmm } = await createPair();
+      const rewardDurationEnd = dlmm.clock.unixTimestamp;
+      dlmm.lbPair = {
+        ...dlmm.lbPair,
+        rewardInfos: dlmm.lbPair.rewardInfos.map((rewardInfo) => ({
+          ...rewardInfo,
+          rewardRate: 1n << 64n,
+          rewardDurationEnd,
+        })),
+      };
+      expect(dlmm.getEmissionRate()).toEqual({
+        rewardOne: undefined,
+        rewardTwo: undefined,
+      });
+    });
+
+    it("ADMIN names the admin of the deployed program on devnet", () => {
+      expect(ADMIN.devnet).toBe("3YyYuJDv6nxq94DLioHnh6dizBDy5vjhnbipUTNU4z6r");
     });
   });
 });

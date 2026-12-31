@@ -22,7 +22,7 @@ export const ALT_ADDRESS = {
 };
 
 export const ADMIN = {
-  devnet: "6WaLrrRfReGKBYUSkmx2K6AuT21ida4j8at2SUiZdXu8",
+  devnet: "3YyYuJDv6nxq94DLioHnh6dizBDy5vjhnbipUTNU4z6r",
   localhost: "bossj3JvwiNK7pvjr149DqdtJxf2gdygbcmEPTkb2F1",
 };
 
@@ -40,8 +40,8 @@ export const SCALE = 1n << BigInt(SCALE_OFFSET);
 export const FEE_PRECISION = 1_000_000_000n;
 export const MAX_FEE_RATE = 100_000_000n;
 
-// Bin array version 3 is release_0.11.0 which support limit order.
-export const BIN_ARRAY_DEFAULT_VERSION = 3;
+// Layout version of the bin arrays the program creates
+export const BIN_ARRAY_DEFAULT_VERSION = 2;
 
 // https://solscan.io/tx/214YL6DULEBs6cURSXfb2DJT1shcv6Us2yXtU5bz1wpfc1EJxREiUBvHC8zCP5koFUcEg53RY5UwNMBv1p1mhjiS
 export const BIN_ARRAY_FEE = 0.05214112;

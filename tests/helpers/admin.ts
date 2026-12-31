@@ -34,6 +34,7 @@ export enum OperatorPermission {
   ResetTombstoneFields,
   ClaimProtocolFee,
   ZapProtocolFee,
+  GoToABin,
 }
 
 export function encodeOperatorPermissions(

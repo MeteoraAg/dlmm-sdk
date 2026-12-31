@@ -487,11 +487,11 @@ export async function placeLimitOrder(
       slippageWindow.binArrayIndexes,
     )
   ).filter(({ index, exists }) => exists || requiredBinArrayIndexes.has(index));
-  const binArrayBitmapExtension = passedBinArrays.some(({ index }) =>
-    isOverflowDefaultBinArrayBitmap(index),
-  )
-    ? (slippageWindow.binArrayBitmapExtension ?? undefined)
-    : undefined;
+  const binArrayBitmapExtension =
+    required.binArrayBitmapExtension ??
+    (passedBinArrays.some(({ index }) => isOverflowDefaultBinArrayBitmap(index))
+      ? dlmm.binArrayBitmapExtension?.publicKey
+      : undefined);
 
   const preInstructions: Instruction[] = passedBinArrays
     .filter(({ exists }) => !exists)

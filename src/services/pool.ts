@@ -150,8 +150,9 @@ export async function getPairPubkeyIfExists(
   const programAddress = getProgramAddress(opt);
   const matchesRequest = (lbPair: LbPair) =>
     lbPair.parameters.baseFeePowerFactor === baseFeePowerFactor &&
-    (concreteFunctionType !== ConcreteFunctionType.LimitOrder ||
-      isSupportLimitOrder(lbPair)) &&
+    (concreteFunctionType === undefined ||
+      isSupportLimitOrder(lbPair) ===
+        (concreteFunctionType === ConcreteFunctionType.LimitOrder)) &&
     (collectFeeMode === undefined ||
       lbPair.parameters.collectFeeMode === collectFeeMode);
 
@@ -614,9 +615,6 @@ export async function createCustomizablePermissionlessLbPair(
     concreteFunctionType,
     collectFeeMode,
   });
-  if (params.baseFeePowerFactor !== 0) {
-    throw "base factor for the give fee bps overflow u16";
-  }
 
   const { userTokenX, userTokenY, preInstructions, postInstructions } =
     await prepareCreatorTokens(

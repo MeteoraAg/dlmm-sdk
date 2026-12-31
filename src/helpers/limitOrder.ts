@@ -438,10 +438,8 @@ function getLimitOrderStatus(
   if (limitOrderBinData.age() == bin.orderAge) {
     return LimitOrderStatus.NotFilled;
   } else if (limitOrderBinData.age() + 1 == bin.orderAge) {
-    if (
-      bin.openOrderAmount === 0n &&
-      bin.processedOrderRemainingAmount === 0n
-    ) {
+    // The open amount belongs to later orders
+    if (bin.processedOrderRemainingAmount === 0n) {
       return LimitOrderStatus.Fulfilled;
     } else {
       return LimitOrderStatus.PartialFilled;

@@ -7,7 +7,6 @@ import {
   findNextBinArrayWithLiquidity,
   getBinArrayLowerUpperBinId,
   getBinFromBinArray,
-  isBinIdWithinBinArray,
 } from "../helpers/binArray";
 import { getFeeMode, isSupportLimitOrder } from "../helpers/lbPair";
 import {
@@ -157,33 +156,38 @@ export function swapQuoteExactOut(
 
     binArraysForSwap.add(binArrayAccountToSwap.publicKey);
 
-    if (isBinIdWithinBinArray(activeId, binArrayAccountToSwap.account.index)) {
-      const bin = getBinFromBinArray(activeId, binArrayAccountToSwap.account);
+    const [lowerBinId, upperBinId] = getBinArrayLowerUpperBinId(
+      binArrayAccountToSwap.account.index,
+    );
+    // The bins up to the array with liquidity are empty
+    if (activeId < lowerBinId || activeId > upperBinId) {
+      activeId = swapForY ? upperBinId : lowerBinId;
+    }
 
-      const maxOutAmount = getBinMaxAmountOut(bin, swapForY, supportLimitOrder);
+    const bin = getBinFromBinArray(activeId, binArrayAccountToSwap.account);
 
-      if (maxOutAmount !== 0n) {
-        updateVolatilityAccumulator(vParameterClone, sParameters, activeId);
+    const maxOutAmount = getBinMaxAmountOut(bin, swapForY, supportLimitOrder);
 
-        const { amountIn, amountOut, fee, protocolFee } =
-          swapExactOutQuoteAtBin(
-            bin,
-            binStep,
-            sParameters,
-            vParameterClone,
-            outAmountLeft,
-            swapForY,
-            supportLimitOrder,
-            feeOnInput,
-          );
+    if (maxOutAmount !== 0n) {
+      updateVolatilityAccumulator(vParameterClone, sParameters, activeId);
 
-        if (amountIn !== 0n) {
-          outAmountLeft = outAmountLeft - amountOut;
-          actualInAmount = actualInAmount + amountIn;
-          feeAmount = feeAmount + fee;
-          protocolFeeAmount = protocolFeeAmount + protocolFee;
-          startBinId ??= activeId;
-        }
+      const { amountIn, amountOut, fee, protocolFee } = swapExactOutQuoteAtBin(
+        bin,
+        binStep,
+        sParameters,
+        vParameterClone,
+        outAmountLeft,
+        swapForY,
+        supportLimitOrder,
+        feeOnInput,
+      );
+
+      if (amountIn !== 0n) {
+        outAmountLeft = outAmountLeft - amountOut;
+        actualInAmount = actualInAmount + amountIn;
+        feeAmount = feeAmount + fee;
+        protocolFeeAmount = protocolFeeAmount + protocolFee;
+        startBinId ??= activeId;
       }
     }
 
@@ -294,37 +298,43 @@ export function swapQuote(
 
     binArraysForSwap.add(binArrayAccountToSwap.publicKey);
 
-    if (isBinIdWithinBinArray(activeId, binArrayAccountToSwap.account.index)) {
-      const bin = getBinFromBinArray(activeId, binArrayAccountToSwap.account);
+    const [lowerBinId, upperBinId] = getBinArrayLowerUpperBinId(
+      binArrayAccountToSwap.account.index,
+    );
+    // The bins up to the array with liquidity are empty
+    if (activeId < lowerBinId || activeId > upperBinId) {
+      activeId = swapForY ? upperBinId : lowerBinId;
+    }
 
-      const maxAmountOut = getBinMaxAmountOut(bin, swapForY, supportLimitOrder);
+    const bin = getBinFromBinArray(activeId, binArrayAccountToSwap.account);
 
-      if (maxAmountOut !== 0n) {
-        updateVolatilityAccumulator(vParameterClone, sParameters, activeId);
+    const maxAmountOut = getBinMaxAmountOut(bin, swapForY, supportLimitOrder);
 
-        const { amountIn, amountOut, fee, protocolFee } = swapExactInQuoteAtBin(
-          bin,
-          binStep,
-          sParameters,
-          vParameterClone,
-          inAmountLeft,
-          swapForY,
-          supportLimitOrder,
-          feeOnInput,
-        );
+    if (maxAmountOut !== 0n) {
+      updateVolatilityAccumulator(vParameterClone, sParameters, activeId);
 
-        if (amountIn !== 0n) {
-          inAmountLeft = inAmountLeft - amountIn;
-          totalOutAmount = totalOutAmount + amountOut;
-          feeAmount = feeAmount + fee;
-          protocolFeeAmount = protocolFeeAmount + protocolFee;
+      const { amountIn, amountOut, fee, protocolFee } = swapExactInQuoteAtBin(
+        bin,
+        binStep,
+        sParameters,
+        vParameterClone,
+        inAmountLeft,
+        swapForY,
+        supportLimitOrder,
+        feeOnInput,
+      );
 
-          if (!startBin) {
-            startBin = bin;
-          }
+      if (amountIn !== 0n) {
+        inAmountLeft = inAmountLeft - amountIn;
+        totalOutAmount = totalOutAmount + amountOut;
+        feeAmount = feeAmount + fee;
+        protocolFeeAmount = protocolFeeAmount + protocolFee;
 
-          lastFilledActiveBinId = activeId;
+        if (!startBin) {
+          startBin = bin;
         }
+
+        lastFilledActiveBinId = activeId;
       }
     }
 
@@ -353,17 +363,22 @@ export function swapQuote(
       ? inAmount
       : transferFeeIncludedInAmount;
 
-  const outAmountWithoutSlippage = getAmountOut(
-    startBin,
-    actualInAmount -
-      computeFeeFromAmount(
-        binStep,
-        sParameters,
-        vParameterClone,
-        actualInAmount,
-      ),
-    swapForY,
-  );
+  const transferFeeExcludedAmountOut = calculateTransferFeeExcludedAmount(
+    totalOutAmount,
+    outMint,
+    dlmm.clock.epoch,
+  ).amount;
+
+  if (transferFeeExcludedAmountOut === 0n) {
+    throw new DlmmSdkError("SWAP_QUOTE_ZERO_OUTPUT", "The output amount is 0");
+  }
+
+  const excludeFee = (amount: bigint) =>
+    amount -
+    computeFeeFromAmount(binStep, sParameters, vParameterClone, amount);
+  const outAmountWithoutSlippage = feeOnInput
+    ? getAmountOut(startBin, excludeFee(actualInAmount), swapForY)
+    : excludeFee(getAmountOut(startBin, actualInAmount, swapForY));
 
   const priceImpact = new Decimal(totalOutAmount.toString())
     .sub(new Decimal(outAmountWithoutSlippage.toString()))
@@ -386,12 +401,6 @@ export function swapQuote(
   );
 
   const binArraysPubkey = Array.from(binArraysForSwap);
-  const transferFeeExcludedAmountOut = calculateTransferFeeExcludedAmount(
-    totalOutAmount,
-    outMint,
-    dlmm.clock.epoch,
-  ).amount;
-
   const minOutAmount =
     (transferFeeExcludedAmountOut *
       BigInt(BASIS_POINT_MAX - Math.trunc(allowedSlippage))) /
