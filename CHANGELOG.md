@@ -14,21 +14,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The TypeScript package is at the root of the repository, in `src` and `tests`. `ts-client` is gone. The published package is the same.
 - The IDL is in `src/idl/dlmm.json`, with a copy for the Rust crate in `commons/idls`. `idls` is gone.
 - The program binaries and accounts the tests load are in `tests/fixtures`. `artifacts` and `keys` are gone.
-- **Breaking:** the Rust crate `commons` is `dlmm-commons` 0.4.0, on Anchor 1.2.1 and Solana 3 or 4, with Rust 1.97.1. `quote_exact_in` and `quote_exact_out` take a params struct and raw mint data, errors are the program's, and the PDA helpers return the address alone.
-- The CLI is on `dlmm-commons`, with Anchor 1.2.1 and Solana 3.
 
 ### Deprecated
 
 ### Removed
 
-- The RPC client extension and account filters of `commons`.
 - `python-client`, and the HTTP server in `ts-client` that it needs. It was never published to PyPI.
 - The `market_making` example. It could not send a transaction.
 - The scripts in `command_list` and the TypeScript examples in `ts-client/src/examples`. The commands are in the CLI's `--help`, and the TypeScript examples in the [docs](https://docs.meteora.ag/developer-guides/dlmm/typescript-sdk/examples).
 
 ### Fixed
-
-- `commons` quotes and helpers match the program: the pre-activation swap address, host fees, rewards of the active bin, every bin array of a position that spans more than two, transfer hook accounts of the real transfer, `MAX_RESIZE_LENGTH` and the bin id range.
 
 ### Security
 
@@ -70,6 +65,66 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `getPairPubkeyIfExists` no longer returns a limit order pair when `ConcreteFunctionType.LiquidityMining` is asked for.
 - `getEmissionRate` returns `undefined` for a reward from its end time on, not one second later.
 - `ADMIN.devnet` is the admin of the deployed program.
+
+## dlmm-commons [0.4.0] - [PR #347](https://github.com/MeteoraAg/dlmm-sdk/pull/347)
+
+### Changed
+
+- **Breaking:** the crate is named `dlmm-commons`. It was `commons` before.
+- **Breaking:** it is on Anchor 1.2.1 and Rust 1.97.1. The features `solana-v3` (default) and `solana-v4` select the Solana crates.
+- **Breaking:** `quote_exact_in` and `quote_exact_out` take a params struct and the raw data of the mints. The errors are the program's, and the PDA helpers return the address alone.
+
+### Removed
+
+- **Breaking:** the RPC client extension and the account filters. The crate has no RPC client.
+
+### Fixed
+
+- The quotes honor the pre-activation swap address and count the host fee.
+- `DynamicPosition` gives the rewards of the active bin that the program pays.
+- A position that spans more than two bin arrays gets all of them.
+- The transfer hook accounts are resolved with the source, destination, authority and amount of the transfer.
+- `MAX_RESIZE_LENGTH` is 91, and the bin id range depends on the bin step.
+
+## cli [0.6.0] - [PR #347](https://github.com/MeteoraAg/dlmm-sdk/pull/347)
+
+### Added
+
+- `create-operator-account`, `show-operator-account`, `update-dynamic-fee-parameters`, `initialize-bin-array-bitmap-extension` and `withdraw-ineligible-reward`.
+- `--slippage-bps` for `swap-exact-in` and `swap-exact-out`. The default is the 1% they used before.
+- `--collect-fee-mode` for `initialize-preset-parameter`, `initialize-permission-pair` and both customizable pair commands.
+
+### Changed
+
+- It uses `dlmm-commons` 0.4.0 and Anchor 1.2.1.
+- `--priority-fee` applies to every transaction. Most commands ignored it before.
+- The commands that the program admin signs print the unsigned transaction message when the wallet is not the admin.
+- `sync-price` can move a disabled or not yet active pair when the wallet has the operator permission.
+- The commands that create a pair print the address of a pair that already exists.
+- `seed-liquidity-by-operator` exits with an error after its last retry. It exited with 0 before.
+
+### Removed
+
+- `create-claim-protocol-fee-operator`. The program rejects it. Use `create-operator-account`.
+
+### Fixed
+
+- `set-pair-status-permissionless --enable` enables the pair. It disabled it before.
+- `remove-liquidity-by-price-range` sends its transactions. It only printed the positions before.
+- `initialize-bin-array-with-price-range` and `initialize-position-with-price-range` use the token decimals.
+- A price that is exactly on a bin gives that bin, not the next one.
+- `list-all-bin-step` and `show-pair` show the base fee that the program charges, and `show-pair` lists the bins.
+- `claim-fee`, `claim-reward`, `remove-liquidity` and `close-position` work for an operator of the position. The tokens and the rent go to its owner.
+- The pair commands create the bitmap extension when the first bin needs it.
+- The seed commands work on a pair that already has a bitmap extension, and `seed-liquidity-single-bin-by-operator` with a Token 2022 token.
+- `initialize-customizable-permissionless-lb-pair` accepts a fee that needs a base fee power factor, and both customizable pair commands wrap SOL as the required balance.
+- `place-limit-order` and `cancel-limit-order` take negative bin ids, in any order.
+- `swap-exact-out` works with Token 2022 tokens, and both swap commands with very large amounts.
+- `add-liquidity` and `remove-liquidity` pass every bin array of a wide position, and round the percentages to the nearest basis point.
+- The commands that create bin arrays set a compute limit that is high enough.
+- `get-all-positions-for-an-owner` works for an owner with a limit order on the pair.
+- `initialize-preset-parameter` works after a preset was closed.
+- `set-pre-activation-duration` takes values above 65,535.
 
 ## @meteora-ag/dlmm [2.0.2] - [PR #346](https://github.com/MeteoraAg/dlmm-sdk/pull/346)
 

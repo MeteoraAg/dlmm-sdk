@@ -22,25 +22,17 @@ mod args;
 mod instructions;
 mod math;
 mod rpc;
+mod transaction;
 
 use args::*;
 use instructions::*;
 use math::*;
 use rpc::*;
-
-fn get_set_compute_unit_price_ix(micro_lamports: u64) -> Option<Instruction> {
-    if micro_lamports > 0 {
-        Some(ComputeBudgetInstruction::set_compute_unit_price(
-            micro_lamports,
-        ))
-    } else {
-        None
-    }
-}
+use transaction::*;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let cli = Cli::parse();
+    let cli = Cli::parse_from(escape_negative_bins(std::env::args()));
 
     let payer =
         read_keypair_file(cli.config_override.wallet).expect("Wallet keypair file not found");
@@ -64,15 +56,16 @@ async fn main() -> Result<()> {
 
     let program = client.program(program_id)?;
 
-    let transaction_config: RpcSendTransactionConfig = RpcSendTransactionConfig {
-        skip_preflight: false,
-        preflight_commitment: Some(commitment_config.commitment),
-        encoding: None,
-        max_retries: None,
-        min_context_slot: None,
+    let transaction_config = TransactionConfig {
+        rpc: RpcSendTransactionConfig {
+            skip_preflight: false,
+            preflight_commitment: Some(commitment_config.commitment),
+            encoding: None,
+            max_retries: None,
+            min_context_slot: None,
+        },
+        priority_fee: cli.config_override.priority_fee,
     };
-
-    let compute_unit_price_ix = get_set_compute_unit_price_ix(cli.config_override.priority_fee);
 
     match cli.command {
         DLMMCommand::InitializePair2(params) => {
@@ -100,12 +93,10 @@ async fn main() -> Result<()> {
             execute_initialize_position(params, &program, transaction_config).await?;
         }
         DLMMCommand::AddLiquidity(params) => {
-            execute_add_liquidity(params, &program, transaction_config, compute_unit_price_ix)
-                .await?;
+            execute_add_liquidity(params, &program, transaction_config).await?;
         }
         DLMMCommand::RemoveLiquidity(params) => {
-            execute_remove_liquidity(params, &program, transaction_config, compute_unit_price_ix)
-                .await?;
+            execute_remove_liquidity(params, &program, transaction_config).await?;
         }
         DLMMCommand::SwapExactIn(params) => {
             execute_swap(params, &program, transaction_config).await?;
@@ -118,14 +109,13 @@ async fn main() -> Result<()> {
             execute_show_position(params, &program).await?;
         }
         DLMMCommand::ClaimReward(params) => {
-            execute_claim_reward(params, &program, transaction_config, compute_unit_price_ix)
-                .await?;
+            execute_claim_reward(params, &program, transaction_config).await?;
         }
         DLMMCommand::ClosePosition(params) => {
             execute_close_position(params, &program, transaction_config).await?;
         }
         DLMMCommand::ClaimFee(params) => {
-            execute_claim_fee(params, &program, transaction_config, compute_unit_price_ix).await?;
+            execute_claim_fee(params, &program, transaction_config).await?;
         }
         DLMMCommand::IncreaseOracleLength(params) => {
             execute_increase_oracle_length(params, &program, transaction_config).await?;
@@ -148,7 +138,6 @@ async fn main() -> Result<()> {
                 params,
                 &program,
                 transaction_config,
-                compute_unit_price_ix,
             )
             .await?;
         }
@@ -157,37 +146,27 @@ async fn main() -> Result<()> {
                 params,
                 &program,
                 transaction_config,
-                compute_unit_price_ix,
             )
             .await?;
         }
         DLMMCommand::SeedLiquidityByOperator(params) => {
             let mut retry_count = 0;
-            while let Err(err) = execute_seed_liquidity_by_operator(
-                params.clone(),
-                &program,
-                transaction_config,
-                compute_unit_price_ix.clone(),
-            )
-            .await
+            while let Err(err) =
+                execute_seed_liquidity_by_operator(params.clone(), &program, transaction_config)
+                    .await
             {
                 println!("Error: {}", err);
                 retry_count += 1;
                 if retry_count >= params.max_retries {
                     println!("Exceeded max retries {}", params.max_retries);
-                    break;
+                    return Err(err);
                 }
                 tokio::time::sleep(Duration::from_secs(16)).await;
             }
         }
         DLMMCommand::SeedLiquiditySingleBinByOperator(params) => {
-            execute_seed_liquidity_single_bin_by_operator(
-                params,
-                &program,
-                transaction_config,
-                compute_unit_price_ix,
-            )
-            .await?;
+            execute_seed_liquidity_single_bin_by_operator(params, &program, transaction_config)
+                .await?;
         }
         DLMMCommand::GetAllPositionsForAnOwner(params) => {
             execute_get_all_positions(&program, params).await?;
@@ -196,7 +175,7 @@ async fn main() -> Result<()> {
             execute_set_pair_status_permissionless(params, &program, transaction_config).await?;
         }
         DLMMCommand::SyncPrice(params) => {
-            execute_sync_price(params, &program, transaction_config, compute_unit_price_ix).await?;
+            execute_sync_price(params, &program, transaction_config).await?;
         }
         DLMMCommand::PlaceLimitOrder(params) => {
             execute_place_limit_order(params, &program, transaction_config).await?;
@@ -240,13 +219,8 @@ async fn main() -> Result<()> {
                 execute_set_pair_status(params, &program, transaction_config).await?;
             }
             AdminCommand::RemoveLiquidityByPriceRange(params) => {
-                execute_remove_liquidity_by_price_range(
-                    params,
-                    &program,
-                    transaction_config,
-                    compute_unit_price_ix,
-                )
-                .await?;
+                execute_remove_liquidity_by_price_range(params, &program, transaction_config)
+                    .await?;
             }
             AdminCommand::ClosePresetParameter(params) => {
                 execute_close_preset_parameter(params, &program, transaction_config).await?;

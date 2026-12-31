@@ -28,15 +28,17 @@ pub struct PlaceLimitOrderCliParams {
 pub async fn execute_place_limit_order<C: Deref<Target = impl Signer> + Clone>(
     params: PlaceLimitOrderCliParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let PlaceLimitOrderCliParams {
         lb_pair,
         is_ask_side,
-        bins,
+        mut bins,
         owner,
         limit_order_keypair_path,
     } = params;
+
+    bins.sort_by_key(|(id, _)| *id);
 
     let limit_order_keypair = Arc::new(
         read_keypair_file(&limit_order_keypair_path).expect("limit order keypair file not found"),
@@ -163,7 +165,7 @@ pub async fn execute_place_limit_order<C: Deref<Target = impl Signer> + Clone>(
     let signature = request_builder
         .instruction(place_limit_order_ix)
         .signer(limit_order_keypair)
-        .send_with_spinner_and_config(transaction_config)
+        .send_transaction(transaction_config)
         .await;
 
     println!("Place limit order. Signature: {signature:#?}");

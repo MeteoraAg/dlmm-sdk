@@ -6,8 +6,7 @@ use anchor_spl::{
         get_associated_token_address_with_program_id,
         spl_associated_token_account::instruction::create_associated_token_account_idempotent,
     },
-    token::spl_token::instruction::transfer_checked,
-    token_interface::{Mint, TokenAccount},
+    token_interface::{spl_token_2022::instruction::transfer_checked, Mint, TokenAccount},
 };
 
 use crate::*;
@@ -49,8 +48,7 @@ pub async fn execute_seed_liquidity_single_bin_by_operator<
 >(
     params: SeedLiquiditySingleBinByOperatorParameters,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
-    compute_unit_price: Option<Instruction>,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let SeedLiquiditySingleBinByOperatorParameters {
         lb_pair,
@@ -165,15 +163,13 @@ pub async fn execute_seed_liquidity_single_bin_by_operator<
 
     let mut instructions = vec![ComputeBudgetInstruction::set_compute_unit_limit(1_400_000)];
 
-    if let Some(priority_fee_ix) = compute_unit_price {
-        instructions.push(priority_fee_ix);
-    }
-
     // We only deposit to lower bin array
     let overflow_internal_bitmap_range =
         lb_pair_state.is_overflow_default_bin_array_bitmap(bin_array_index);
 
-    if overflow_internal_bitmap_range && bin_array_bitmap_extension_account.is_none() {
+    if !overflow_internal_bitmap_range {
+        bin_array_bitmap_extension = dlmm::ID;
+    } else if bin_array_bitmap_extension_account.is_none() {
         let accounts = dlmm::client::accounts::InitializeBinArrayBitmapExtension {
             lb_pair,
             bin_array_bitmap_extension,
@@ -192,8 +188,6 @@ pub async fn execute_seed_liquidity_single_bin_by_operator<
         };
 
         instructions.push(initialize_bitmap_extension_ix);
-    } else {
-        bin_array_bitmap_extension = dlmm::ID;
     }
 
     let account = dlmm::client::accounts::InitializeBinArray {
@@ -236,7 +230,7 @@ pub async fn execute_seed_liquidity_single_bin_by_operator<
             calculate_transfer_fee_included_amount(&token_mint_base_account.data, clock.epoch, 1)?
                 .amount;
 
-        instructions.push(transfer_checked(
+        let mut transfer_ix = transfer_checked(
             &token_x_owner,
             &operator_token_x,
             &lb_pair_state.token_x_mint,
@@ -245,7 +239,23 @@ pub async fn execute_seed_liquidity_single_bin_by_operator<
             &[],
             prove_amount,
             token_mint_base.decimals,
-        )?);
+        )?;
+
+        transfer_ix.accounts.extend(
+            fetch_transfer_hook_accounts(
+                &rpc_client,
+                lb_pair_state.token_x_mint,
+                TransferHookContext {
+                    source: operator_token_x,
+                    destination: owner_token_x,
+                    authority: operator,
+                    amount: prove_amount,
+                },
+            )
+            .await?,
+        );
+
+        instructions.push(transfer_ix);
     }
 
     let accounts = dlmm::client::accounts::InitializePositionByOperator {
@@ -347,9 +357,7 @@ pub async fn execute_seed_liquidity_single_bin_by_operator<
         .into_iter()
         .fold(builder, |builder, ix| builder.instruction(ix));
 
-    let signature = builder
-        .send_with_spinner_and_config(transaction_config)
-        .await;
+    let signature = builder.send_transaction(transaction_config).await;
 
     println!("{:#?}", signature);
 

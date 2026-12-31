@@ -3,6 +3,7 @@ use std::sync::Arc;
 use crate::*;
 use anchor_lang::AccountDeserialize;
 use anchor_spl::token_interface::Mint;
+use instructions::*;
 
 #[derive(Debug, Parser)]
 pub struct InitPermissionLbPairParameters {
@@ -18,14 +19,17 @@ pub struct InitPermissionLbPairParameters {
     pub base_keypair_path: String,
     /// Base fee bps
     pub base_fee_bps: u16,
-    /// Activation type
+    /// Activation type: 0 slot, 1 timestamp.
     pub activation_type: u8,
+    /// Token that fees are collected in: 0 input token only, 1 token Y only.
+    #[clap(long, default_value_t = 0, value_parser = value_parser!(u8).range(0..=1))]
+    pub collect_fee_mode: u8,
 }
 
 pub async fn execute_initialize_permission_lb_pair<C: Deref<Target = impl Signer> + Clone>(
     params: InitPermissionLbPairParameters,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
 ) -> Result<Pubkey> {
     let InitPermissionLbPairParameters {
         bin_step,
@@ -35,6 +39,7 @@ pub async fn execute_initialize_permission_lb_pair<C: Deref<Target = impl Signer
         base_keypair_path,
         base_fee_bps,
         activation_type,
+        collect_fee_mode,
     } = params;
 
     let base_keypair =
@@ -66,6 +71,7 @@ pub async fn execute_initialize_permission_lb_pair<C: Deref<Target = impl Signer
         derive_permission_lb_pair_pda(base_keypair.pubkey(), token_mint_x, token_mint_y, bin_step);
 
     if program.rpc().get_account_data(&lb_pair).await.is_ok() {
+        println!("LB pair {lb_pair} already exists");
         return Ok(lb_pair);
     }
 
@@ -97,7 +103,7 @@ pub async fn execute_initialize_permission_lb_pair<C: Deref<Target = impl Signer
     let accounts = dlmm::client::accounts::InitializePermissionLbPair {
         base: base_keypair.pubkey(),
         lb_pair,
-        bin_array_bitmap_extension: Some(dlmm::ID),
+        bin_array_bitmap_extension: Some(new_pair_bitmap_extension(lb_pair, computed_active_id)?),
         token_mint_x,
         token_mint_y,
         reserve_x,
@@ -128,7 +134,7 @@ pub async fn execute_initialize_permission_lb_pair<C: Deref<Target = impl Signer
             activation_type,
             padding0: 0,
             concrete_function_type: 0,
-            collect_fee_mode: 0,
+            collect_fee_mode,
         },
     }
     .data();
@@ -143,7 +149,7 @@ pub async fn execute_initialize_permission_lb_pair<C: Deref<Target = impl Signer
     let signature = request_builder
         .instruction(init_pair_ix)
         .signer(base_keypair)
-        .send_with_spinner_and_config(transaction_config)
+        .send_transaction(transaction_config)
         .await;
 
     println!("Initialize Permission LB pair {lb_pair}. Signature: {signature:#?}");

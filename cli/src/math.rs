@@ -50,15 +50,26 @@ pub fn compute_base_factor_from_fee_bps(bin_step: u16, fee_bps: u16) -> Result<(
     }
 }
 
-pub fn get_precise_id_from_price(bin_step: u16, price: &Decimal) -> Option<i32> {
+/// The bin id of `price` with its fraction. A price within rounding error of a
+/// whole id is that bin.
+fn get_fractional_id_from_price(bin_step: u16, price: &Decimal) -> Option<Decimal> {
     let bps = Decimal::from_u16(bin_step)?.checked_div(Decimal::from_u16(BASIS_POINT_MAX)?)?;
     let base = Decimal::ONE.checked_add(bps)?;
 
-    let id = price.log10().checked_div(base.log10())?.to_f64()?;
-    let trimmed_id = id as i32;
-    let trimmed_id_f64 = trimmed_id as f64;
+    let id = price.log10().checked_div(base.log10())?;
+    let whole_id = id.round();
 
-    if trimmed_id_f64 == id {
+    if (id - whole_id).abs() < Decimal::new(1, 9) {
+        Some(whole_id)
+    } else {
+        Some(id)
+    }
+}
+
+pub fn get_precise_id_from_price(bin_step: u16, price: &Decimal) -> Option<i32> {
+    let id = get_fractional_id_from_price(bin_step, price)?;
+
+    if id.fract().is_zero() {
         id.to_i32()
     } else {
         None
@@ -67,12 +78,10 @@ pub fn get_precise_id_from_price(bin_step: u16, price: &Decimal) -> Option<i32> 
 
 /// Calculate the bin id based on price. If the bin id is in between 2 bins, it will round up.
 pub fn get_id_from_price(bin_step: u16, price: &Decimal, rounding: Rounding) -> Option<i32> {
-    let bps = Decimal::from_u16(bin_step)?.checked_div(Decimal::from_u16(BASIS_POINT_MAX)?)?;
-    let base = Decimal::ONE.checked_add(bps)?;
-
+    let id = get_fractional_id_from_price(bin_step, price)?;
     let id = match rounding {
-        Rounding::Down => price.log10().checked_div(base.log10())?.floor(),
-        Rounding::Up => price.log10().checked_div(base.log10())?.ceil(),
+        Rounding::Down => id.floor(),
+        Rounding::Up => id.ceil(),
     };
 
     id.to_i32()
@@ -110,4 +119,70 @@ pub fn price_per_lamport_to_price_per_token(
     one_ui_base_token_amount
         .checked_mul(price_per_lamport)?
         .checked_div(one_ui_quote_token_amount)
+}
+
+pub fn fraction_to_bps(fraction: f64) -> u16 {
+    (fraction * f64::from(BASIS_POINT_MAX)).round() as u16
+}
+
+pub fn min_amount_out_with_slippage(amount_out: u64, slippage_bps: u16) -> u64 {
+    let bps = BASIS_POINT_MAX - slippage_bps;
+    (u128::from(amount_out) * u128::from(bps) / u128::from(BASIS_POINT_MAX)) as u64
+}
+
+pub fn max_amount_in_with_slippage(amount_in: u64, slippage_bps: u16) -> u64 {
+    let bps = u128::from(BASIS_POINT_MAX) + u128::from(slippage_bps);
+    let max_amount_in = u128::from(amount_in) * bps / u128::from(BASIS_POINT_MAX);
+    u64::try_from(max_amount_in).unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_price_on_a_bin_is_that_bin() {
+        for bin_step in [1, 10, 25, 100] {
+            let base = 1.0 + f64::from(bin_step) / f64::from(BASIS_POINT_MAX);
+            for bin_id in -3000..=300 {
+                let ui_price = base.powi(bin_id) * 1_000.0;
+                let price = price_per_token_to_per_lamport(ui_price, 9, 6).unwrap();
+
+                for rounding in [Rounding::Up, Rounding::Down] {
+                    let id = get_id_from_price(bin_step, &price, rounding);
+                    assert_eq!(id, Some(bin_id), "bin step {bin_step}");
+                }
+                assert_eq!(get_precise_id_from_price(bin_step, &price), Some(bin_id));
+            }
+        }
+    }
+
+    #[test]
+    fn a_price_between_two_bins_is_rounded() {
+        let price = Decimal::new(10005, 4);
+        assert_eq!(get_id_from_price(10, &price, Rounding::Down), Some(0));
+        assert_eq!(get_id_from_price(10, &price, Rounding::Up), Some(1));
+        assert_eq!(get_precise_id_from_price(10, &price), None);
+    }
+
+    #[test]
+    fn a_fraction_is_the_nearest_bps() {
+        assert_eq!(fraction_to_bps(0.57), 5700);
+        assert_eq!(fraction_to_bps(0.69), 6900);
+        assert_eq!(fraction_to_bps(1.0), 10_000);
+    }
+
+    #[test]
+    fn slippage_bounds_hold_for_large_amounts() {
+        let amount = 2_000_000_000_000_000;
+        assert_eq!(
+            min_amount_out_with_slippage(amount, 100),
+            1_980_000_000_000_000
+        );
+        assert_eq!(
+            max_amount_in_with_slippage(amount, 100),
+            2_020_000_000_000_000
+        );
+        assert_eq!(max_amount_in_with_slippage(u64::MAX, 100), u64::MAX);
+    }
 }

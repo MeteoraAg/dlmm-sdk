@@ -11,8 +11,7 @@ pub struct ClaimRewardParams {
 pub async fn execute_claim_reward<C: Deref<Target = impl Signer> + Clone>(
     params: ClaimRewardParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
-    compute_unit_price: Option<Instruction>,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let ClaimRewardParams {
         lb_pair,
@@ -44,8 +43,7 @@ pub async fn execute_claim_reward<C: Deref<Target = impl Signer> + Clone>(
         program,
         transaction_config,
         reward_mint,
-        program.payer(),
-        compute_unit_price.clone(),
+        position_state.owner,
     )
     .await?;
 
@@ -117,7 +115,7 @@ pub async fn execute_claim_reward<C: Deref<Target = impl Signer> + Clone>(
         let request_builder = program.request();
         let signature = request_builder
             .instruction(claim_reward_ix)
-            .send_with_spinner_and_config(transaction_config)
+            .send_transaction(transaction_config)
             .await;
 
         println!("Claim reward. Signature: {:#?}", signature);

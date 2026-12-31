@@ -13,7 +13,7 @@ pub struct UpdateRewardFunderParams {
 pub async fn execute_update_reward_funder<C: Deref<Target = impl Signer> + Clone>(
     params: UpdateRewardFunderParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let UpdateRewardFunderParams {
         lb_pair,
@@ -49,7 +49,7 @@ pub async fn execute_update_reward_funder<C: Deref<Target = impl Signer> + Clone
     let request_builder = program.request();
     let signature = request_builder
         .instruction(ix)
-        .send_with_spinner_and_config(transaction_config)
+        .send_transaction(transaction_config)
         .await;
 
     println!("Update reward funder. Signature: {:#?}", signature);

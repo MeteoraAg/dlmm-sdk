@@ -35,6 +35,9 @@ pub struct InitCustomizablePermissionlessLbPairParam {
     /// Pool activation point. None = Now
     #[clap(long)]
     pub activation_point: Option<u64>,
+    /// Token that fees are collected in: 0 input token only, 1 token Y only.
+    #[clap(long, default_value_t = 0, value_parser = value_parser!(u8).range(0..=1))]
+    pub collect_fee_mode: u8,
 }
 
 pub async fn execute_initialize_customizable_permissionless_lb_pair<
@@ -42,8 +45,7 @@ pub async fn execute_initialize_customizable_permissionless_lb_pair<
 >(
     params: InitCustomizablePermissionlessLbPairParam,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
-    compute_unit_price: Option<Instruction>,
+    transaction_config: TransactionConfig,
 ) -> Result<Pubkey> {
     let InitCustomizablePermissionlessLbPairParam {
         bin_step,
@@ -56,6 +58,7 @@ pub async fn execute_initialize_customizable_permissionless_lb_pair<
         has_alpha_vault,
         selective_rounding,
         creator_pool_on_off_control,
+        collect_fee_mode,
     } = params;
 
     let rpc_client = program.rpc();
@@ -88,6 +91,7 @@ pub async fn execute_initialize_customizable_permissionless_lb_pair<
     let lb_pair = derive_customizable_permissionless_lb_pair(token_mint_x, token_mint_y);
 
     if program.rpc().get_account_data(&lb_pair).await.is_ok() {
+        println!("LB pair {lb_pair} already exists");
         return Ok(lb_pair);
     }
 
@@ -97,27 +101,15 @@ pub async fn execute_initialize_customizable_permissionless_lb_pair<
 
     let event_authority = derive_event_authority_pda();
 
-    let user_token_x = get_or_create_ata(
-        program,
-        transaction_config,
-        token_mint_x,
-        program.payer(),
-        compute_unit_price.clone(),
-    )
-    .await?;
+    let user_token_x =
+        get_or_create_ata(program, transaction_config, token_mint_x, program.payer()).await?;
 
-    let user_token_y = get_or_create_ata(
-        program,
-        transaction_config,
-        token_mint_y,
-        program.payer(),
-        compute_unit_price.clone(),
-    )
-    .await?;
+    let user_token_y =
+        get_or_create_ata(program, transaction_config, token_mint_y, program.payer()).await?;
 
     let accounts = dlmm::client::accounts::InitializeCustomizablePermissionlessLbPair {
         lb_pair,
-        bin_array_bitmap_extension: Some(dlmm::ID),
+        bin_array_bitmap_extension: Some(new_pair_bitmap_extension(lb_pair, computed_active_id)?),
         reserve_x,
         reserve_y,
         token_mint_x,
@@ -136,8 +128,6 @@ pub async fn execute_initialize_customizable_permissionless_lb_pair<
     let (base_factor, base_fee_power_factor) =
         compute_base_factor_from_fee_bps(bin_step, base_fee_bps)?;
 
-    assert!(base_fee_power_factor == 0);
-
     let data = dlmm::client::args::InitializeCustomizablePermissionlessLbPair {
         params: CustomizableParams {
             active_id: computed_active_id,
@@ -149,7 +139,7 @@ pub async fn execute_initialize_customizable_permissionless_lb_pair<
             creator_pool_on_off_control,
             base_fee_power_factor,
             concrete_function_type: 0,
-            collect_fee_mode: 0,
+            collect_fee_mode,
             padding: [0u8; 60],
         },
     }
@@ -161,11 +151,14 @@ pub async fn execute_initialize_customizable_permissionless_lb_pair<
         data,
     };
 
-    let request_builder = program.request();
-    let signature = request_builder
-        .instruction(init_pair_ix)
-        .send_with_spinner_and_config(transaction_config)
-        .await;
+    let mut instructions = wrap_sol_proof(program.payer(), token_mint_x, user_token_x)?;
+    instructions.extend(wrap_sol_proof(program.payer(), token_mint_y, user_token_y)?);
+    instructions.push(init_pair_ix);
+
+    let request_builder = instructions
+        .into_iter()
+        .fold(program.request(), |builder, ix| builder.instruction(ix));
+    let signature = request_builder.send_transaction(transaction_config).await;
 
     println!("Initialize Customizable LB pair {lb_pair}. Signature: {signature:#?}");
 

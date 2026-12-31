@@ -10,7 +10,7 @@ pub struct CloseOperatorAccountParams {
 pub async fn execute_close_operator_account<C: Deref<Target = impl Signer> + Clone>(
     params: CloseOperatorAccountParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let CloseOperatorAccountParams { whitelisted_signer } = params;
 

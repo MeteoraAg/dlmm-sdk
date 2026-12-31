@@ -18,14 +18,14 @@ pub async fn send_or_print_instruction<C: Deref<Target = impl Signer> + Clone>(
     program: &Program<C>,
     instruction: Instruction,
     signer: Pubkey,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
     description: &str,
 ) -> Result<()> {
     if signer == program.payer() {
         let signature = program
             .request()
             .instruction(instruction)
-            .send_with_spinner_and_config(transaction_config)
+            .send_transaction(transaction_config)
             .await;
 
         println!("{description}. Signature: {signature:#?}");

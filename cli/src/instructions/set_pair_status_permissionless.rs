@@ -11,7 +11,7 @@ pub struct SetPairStatusPermissionlessParams {
 pub async fn execute_set_pair_status_permissionless<C: Deref<Target = impl Signer> + Clone>(
     params: SetPairStatusPermissionlessParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let SetPairStatusPermissionlessParams { lb_pair, enable } = params;
 
@@ -21,7 +21,7 @@ pub async fn execute_set_pair_status_permissionless<C: Deref<Target = impl Signe
     }
     .to_account_metas(None);
 
-    let status = if enable { 1 } else { 0 };
+    let status = if enable { 0 } else { 1 };
 
     let data = dlmm::client::args::SetPairStatusPermissionless { status }.data();
 
@@ -34,7 +34,7 @@ pub async fn execute_set_pair_status_permissionless<C: Deref<Target = impl Signe
     let request_builder = program.request();
     let signature = request_builder
         .instruction(set_pair_status_permissionless_ix)
-        .send_with_spinner_and_config(transaction_config)
+        .send_transaction(transaction_config)
         .await;
 
     println!(

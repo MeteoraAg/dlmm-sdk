@@ -13,7 +13,7 @@ pub struct SetPermissionlessOperationBitsParams {
 pub async fn execute_set_permissionless_operation_bits<C: Deref<Target = impl Signer> + Clone>(
     params: SetPermissionlessOperationBitsParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let SetPermissionlessOperationBitsParams { position, bits } = params;
 
@@ -38,7 +38,7 @@ pub async fn execute_set_permissionless_operation_bits<C: Deref<Target = impl Si
     let request_builder = program.request();
     let signature = request_builder
         .instruction(instruction)
-        .send_with_spinner_and_config(transaction_config)
+        .send_transaction(transaction_config)
         .await;
 
     println!("Set permissionless operation bits. Signature: {signature:#?}");

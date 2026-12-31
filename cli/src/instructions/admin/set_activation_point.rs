@@ -11,7 +11,7 @@ pub struct SetActivationPointParam {
 pub async fn execute_set_activation_point<C: Deref<Target = impl Signer> + Clone>(
     params: SetActivationPointParam,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let SetActivationPointParam {
         lb_pair,
@@ -35,7 +35,7 @@ pub async fn execute_set_activation_point<C: Deref<Target = impl Signer> + Clone
     let request_builder = program.request();
     let signature = request_builder
         .instruction(set_activation_point_ix)
-        .send_with_spinner_and_config(transaction_config)
+        .send_transaction(transaction_config)
         .await;
 
     println!("Set activation point. Signature: {:#?}", signature);

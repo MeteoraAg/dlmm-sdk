@@ -12,7 +12,7 @@ pub struct InitBinArrayParams {
 pub async fn execute_initialize_bin_array<C: Deref<Target = impl Signer> + Clone>(
     params: InitBinArrayParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
 ) -> Result<Pubkey> {
     let InitBinArrayParams {
         lb_pair,
@@ -40,10 +40,13 @@ pub async fn execute_initialize_bin_array<C: Deref<Target = impl Signer> + Clone
         data,
     };
 
+    let compute_budget_ix = ComputeBudgetInstruction::set_compute_unit_limit(350_000);
+
     let request_builder = program.request();
     let signature = request_builder
+        .instruction(compute_budget_ix)
         .instruction(init_bin_array_ix)
-        .send_with_spinner_and_config(transaction_config)
+        .send_transaction(transaction_config)
         .await;
 
     println!("Initialize Bin Array {bin_array}. Signature: {signature:#?}");

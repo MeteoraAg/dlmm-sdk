@@ -2,11 +2,12 @@ use std::collections::HashMap;
 use std::fmt::Write;
 
 use crate::*;
-use anchor_lang::prelude::Clock;
+use anchor_lang::{prelude::Clock, solana_program::system_instruction};
 use anchor_spl::associated_token::{
     get_associated_token_address_with_program_id,
     spl_associated_token_account::instruction::create_associated_token_account_idempotent,
 };
+use anchor_spl::token::spl_token;
 use num_integer::Integer;
 use solana_account::Account;
 use solana_rpc_client::nonblocking::rpc_client::RpcClient;
@@ -31,12 +32,40 @@ pub fn position_bin_range_chunks(lower_bin_id: i32, upper_bin_id: i32) -> Vec<(i
     chunked_bin_range
 }
 
+/// The bitmap extension account that a new pair needs for its first bin.
+pub fn new_pair_bitmap_extension(lb_pair: Pubkey, active_id: i32) -> Result<Pubkey> {
+    let index = BinArray::bin_id_to_bin_array_index(active_id)?;
+
+    Ok(
+        if (-BIN_ARRAY_BITMAP_SIZE..BIN_ARRAY_BITMAP_SIZE).contains(&index) {
+            dlmm::ID
+        } else {
+            derive_bin_array_bitmap_extension(lb_pair)
+        },
+    )
+}
+
+/// Wraps one lamport when `mint` is SOL, as proof that the owner holds it.
+pub fn wrap_sol_proof(
+    owner: Pubkey,
+    mint: Pubkey,
+    token_account: Pubkey,
+) -> Result<Vec<Instruction>> {
+    if mint != spl_token::native_mint::ID {
+        return Ok(vec![]);
+    }
+
+    Ok(vec![
+        system_instruction::transfer(&owner, &token_account, 1),
+        spl_token::instruction::sync_native(&spl_token::ID, &token_account)?,
+    ])
+}
+
 pub async fn get_or_create_ata<C: Deref<Target = impl Signer> + Clone>(
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
     token_mint: Pubkey,
     wallet_address: Pubkey,
-    compute_unit_price: Option<Instruction>,
 ) -> Result<Pubkey> {
     let rpc_client = program.rpc();
     let token_mint_owner = rpc_client.get_account(&token_mint).await?.owner;
@@ -49,25 +78,44 @@ pub async fn get_or_create_ata<C: Deref<Target = impl Signer> + Clone>(
     let user_ata_exists = rpc_client.get_account(&user_ata).await.is_ok();
 
     if !user_ata_exists {
-        let mut builder = program.request();
-
-        if let Some(compute_unit_price) = compute_unit_price {
-            builder = builder.instruction(compute_unit_price);
-        }
-
-        builder = builder.instruction(create_associated_token_account_idempotent(
-            &program.payer(),
-            &wallet_address,
-            &token_mint,
-            &token_mint_owner,
-        ));
-
-        builder
-            .send_with_spinner_and_config(transaction_config)
+        program
+            .request()
+            .instruction(create_associated_token_account_idempotent(
+                &program.payer(),
+                &wallet_address,
+                &token_mint,
+                &token_mint_owner,
+            ))
+            .send_transaction(transaction_config)
             .await?;
     }
 
     Ok(user_ata)
+}
+
+/// The wallet's token accounts for token X and token Y of the pair.
+pub async fn get_or_create_pair_atas<C: Deref<Target = impl Signer> + Clone>(
+    program: &Program<C>,
+    transaction_config: TransactionConfig,
+    lb_pair_state: &LbPair,
+    wallet: Pubkey,
+) -> Result<[Pubkey; 2]> {
+    Ok([
+        get_or_create_ata(
+            program,
+            transaction_config,
+            lb_pair_state.token_x_mint,
+            wallet,
+        )
+        .await?,
+        get_or_create_ata(
+            program,
+            transaction_config,
+            lb_pair_state.token_y_mint,
+            wallet,
+        )
+        .await?,
+    ])
 }
 
 pub struct SwapQuoteAccounts {

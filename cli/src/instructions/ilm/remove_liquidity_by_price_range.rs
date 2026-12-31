@@ -18,8 +18,7 @@ pub struct RemoveLiquidityByPriceRangeParameters {
 pub async fn execute_remove_liquidity_by_price_range<C: Deref<Target = impl Signer> + Clone>(
     params: RemoveLiquidityByPriceRangeParameters,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
-    compute_unit_price: Option<Instruction>,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let RemoveLiquidityByPriceRangeParameters {
         lb_pair,
@@ -71,24 +70,6 @@ pub async fn execute_remove_liquidity_by_price_range<C: Deref<Target = impl Sign
 
     assert!(min_active_id < max_active_id);
 
-    let user_token_x = get_or_create_ata(
-        program,
-        transaction_config,
-        lb_pair_state.token_x_mint,
-        program.payer(),
-        compute_unit_price.clone(),
-    )
-    .await?;
-
-    let user_token_y = get_or_create_ata(
-        program,
-        transaction_config,
-        lb_pair_state.token_y_mint,
-        program.payer(),
-        compute_unit_price.clone(),
-    )
-    .await?;
-
     let event_authority = derive_event_authority_pda();
 
     let bin_array_bitmap_extension = derive_bin_array_bitmap_extension(lb_pair);
@@ -113,6 +94,23 @@ pub async fn execute_remove_liquidity_by_price_range<C: Deref<Target = impl Sign
 
             let (dynamic_position, _) =
                 fetch_dynamic_position(&rpc_client, position, &lb_pair_state).await?;
+
+            let fee_recipient = if position_state.fee_owner == Pubkey::default() {
+                position_state.owner
+            } else {
+                position_state.fee_owner
+            };
+
+            let [user_token_x, user_token_y] = get_or_create_pair_atas(
+                program,
+                transaction_config,
+                &lb_pair_state,
+                position_state.owner,
+            )
+            .await?;
+            let [fee_token_x, fee_token_y] =
+                get_or_create_pair_atas(program, transaction_config, &lb_pair_state, fee_recipient)
+                    .await?;
 
             let mut instructions =
                 vec![ComputeBudgetInstruction::set_compute_unit_limit(1_400_000)];
@@ -190,8 +188,8 @@ pub async fn execute_remove_liquidity_by_price_range<C: Deref<Target = impl Sign
                 memo_program: anchor_spl::memo::ID,
                 event_authority,
                 program: dlmm::ID,
-                user_token_x,
-                user_token_y,
+                user_token_x: fee_token_x,
+                user_token_y: fee_token_y,
             }
             .to_account_metas(None);
 
@@ -201,13 +199,13 @@ pub async fn execute_remove_liquidity_by_price_range<C: Deref<Target = impl Sign
                 transfer_from_pool(
                     lb_pair,
                     lb_pair_state.reserve_x,
-                    user_token_x,
+                    fee_token_x,
                     dynamic_position.fee_x,
                 ),
                 transfer_from_pool(
                     lb_pair,
                     lb_pair_state.reserve_y,
-                    user_token_y,
+                    fee_token_y,
                     dynamic_position.fee_y,
                 ),
             )
@@ -238,7 +236,7 @@ pub async fn execute_remove_liquidity_by_price_range<C: Deref<Target = impl Sign
             let accounts = dlmm::client::accounts::ClosePosition2 {
                 position,
                 sender: program.payer(),
-                rent_receiver: program.payer(),
+                rent_receiver: position_state.owner,
                 event_authority,
                 program: dlmm::ID,
             }
@@ -254,10 +252,17 @@ pub async fn execute_remove_liquidity_by_price_range<C: Deref<Target = impl Sign
 
             instructions.push(close_position_ix);
 
+            let request_builder = instructions
+                .into_iter()
+                .fold(program.request(), |builder, ix| builder.instruction(ix));
+            let signature = request_builder.send_transaction(transaction_config).await;
+
             println!(
-                "Close position {}. Min bin id {}, Max bin id {}",
+                "Close position {}. Min bin id {}, Max bin id {}. Signature: {signature:#?}",
                 position, position_state.lower_bin_id, position_state.upper_bin_id
             );
+
+            signature?;
         }
     }
     Ok(())

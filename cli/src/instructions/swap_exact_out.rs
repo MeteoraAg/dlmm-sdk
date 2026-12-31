@@ -1,5 +1,5 @@
 use crate::*;
-use anchor_spl::associated_token::get_associated_token_address;
+use anchor_spl::associated_token::get_associated_token_address_with_program_id;
 use instructions::*;
 
 #[derive(Debug, Parser)]
@@ -11,17 +11,21 @@ pub struct SwapExactOutParams {
     /// Buy direction. true = buy token Y, false = buy token X.
     #[clap(long)]
     pub swap_for_y: bool,
+    /// Slippage tolerance in basis points.
+    #[clap(long, default_value_t = 100, value_parser = value_parser!(u16).range(0..=10_000))]
+    pub slippage_bps: u16,
 }
 
 pub async fn execute_swap_exact_out<C: Deref<Target = impl Signer> + Clone>(
     params: SwapExactOutParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let SwapExactOutParams {
         amount_out,
         lb_pair,
         swap_for_y,
+        slippage_bps,
     } = params;
 
     let rpc_client = program.rpc();
@@ -31,20 +35,24 @@ pub async fn execute_swap_exact_out<C: Deref<Target = impl Signer> + Clone>(
         })
         .await?;
 
-    let (user_token_in, user_token_out) = if swap_for_y {
-        (
-            get_associated_token_address(&program.payer(), &lb_pair_state.token_x_mint),
-            get_associated_token_address(&program.payer(), &lb_pair_state.token_y_mint),
-        )
-    } else {
-        (
-            get_associated_token_address(&program.payer(), &lb_pair_state.token_y_mint),
-            get_associated_token_address(&program.payer(), &lb_pair_state.token_x_mint),
-        )
-    };
-
     let bitmap_extension_key = derive_bin_array_bitmap_extension(lb_pair);
     let [token_x_program, token_y_program] = lb_pair_state.get_token_programs()?;
+
+    let token_x_account = get_associated_token_address_with_program_id(
+        &program.payer(),
+        &lb_pair_state.token_x_mint,
+        &token_x_program,
+    );
+    let token_y_account = get_associated_token_address_with_program_id(
+        &program.payer(),
+        &lb_pair_state.token_y_mint,
+        &token_y_program,
+    );
+    let (user_token_in, user_token_out) = if swap_for_y {
+        (token_x_account, token_y_account)
+    } else {
+        (token_y_account, token_x_account)
+    };
 
     let bitmap_extension = rpc_client
         .get_account_and_deserialize(&bitmap_extension_key, |account| {
@@ -132,8 +140,8 @@ pub async fn execute_swap_exact_out<C: Deref<Target = impl Signer> + Clone>(
             .map(|key| AccountMeta::new(key, false)),
     );
 
-    // 100 bps slippage
-    let max_in_amount = quote.included_transfer_fee_amount_in * 10100 / BASIS_POINT_MAX as u64;
+    let max_in_amount =
+        max_amount_in_with_slippage(quote.included_transfer_fee_amount_in, slippage_bps);
 
     let data = dlmm::client::args::SwapExactOut2 {
         out_amount: amount_out,
@@ -156,7 +164,7 @@ pub async fn execute_swap_exact_out<C: Deref<Target = impl Signer> + Clone>(
     let signature = request_builder
         .instruction(compute_budget_ix)
         .instruction(swap_ix)
-        .send_with_spinner_and_config(transaction_config)
+        .send_transaction(transaction_config)
         .await;
 
     println!("Swap. Signature: {:#?}", signature);

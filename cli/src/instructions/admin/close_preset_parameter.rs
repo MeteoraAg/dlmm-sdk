@@ -10,7 +10,7 @@ pub struct ClosePresetAccountParams {
 pub async fn execute_close_preset_parameter<C: Deref<Target = impl Signer> + Clone>(
     params: ClosePresetAccountParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
 ) -> Result<Pubkey> {
     let ClosePresetAccountParams { preset_parameter } = params;
 
@@ -60,7 +60,7 @@ pub async fn execute_close_preset_parameter<C: Deref<Target = impl Signer> + Clo
     let request_builder = program.request();
     let signature = request_builder
         .instruction(instruction)
-        .send_with_spinner_and_config(transaction_config)
+        .send_transaction(transaction_config)
         .await;
 
     println!(

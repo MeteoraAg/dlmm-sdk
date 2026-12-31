@@ -1,6 +1,7 @@
 use crate::*;
 use anchor_lang::AccountDeserialize;
 use anchor_spl::token_interface::Mint;
+use instructions::*;
 
 #[derive(Debug, Parser)]
 pub struct InitLbPairParams {
@@ -17,7 +18,7 @@ pub struct InitLbPairParams {
 pub async fn execute_initialize_lb_pair<C: Deref<Target = impl Signer> + Clone>(
     params: InitLbPairParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
 ) -> Result<Pubkey> {
     let InitLbPairParams {
         preset_parameter,
@@ -66,6 +67,7 @@ pub async fn execute_initialize_lb_pair<C: Deref<Target = impl Signer> + Clone>(
     );
 
     if program.rpc().get_account_data(&lb_pair).await.is_ok() {
+        println!("LB pair {lb_pair} already exists");
         return Ok(lb_pair);
     }
 
@@ -77,7 +79,7 @@ pub async fn execute_initialize_lb_pair<C: Deref<Target = impl Signer> + Clone>(
 
     let accounts = dlmm::client::accounts::InitializeLbPair {
         lb_pair,
-        bin_array_bitmap_extension: Some(dlmm::ID),
+        bin_array_bitmap_extension: Some(new_pair_bitmap_extension(lb_pair, computed_active_id)?),
         reserve_x,
         reserve_y,
         token_mint_x,
@@ -109,7 +111,7 @@ pub async fn execute_initialize_lb_pair<C: Deref<Target = impl Signer> + Clone>(
 
     let signature = request_builder
         .instruction(init_pair_ix)
-        .send_with_spinner_and_config(transaction_config)
+        .send_transaction(transaction_config)
         .await;
 
     println!("Initialize LB pair {lb_pair}. Signature: {signature:#?}");

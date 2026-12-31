@@ -12,7 +12,7 @@ pub struct WithdrawIneligibleRewardParams {
 pub async fn execute_withdraw_ineligible_reward<C: Deref<Target = impl Signer> + Clone>(
     params: WithdrawIneligibleRewardParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let WithdrawIneligibleRewardParams {
         lb_pair,
@@ -31,14 +31,8 @@ pub async fn execute_withdraw_ineligible_reward<C: Deref<Target = impl Signer> +
     let reward_mint = lb_pair_state.reward_infos[reward_index as usize].mint;
     let token_program = rpc_client.get_account(&reward_mint).await?.owner;
 
-    let funder_token_account = get_or_create_ata(
-        program,
-        transaction_config,
-        reward_mint,
-        program.payer(),
-        None,
-    )
-    .await?;
+    let funder_token_account =
+        get_or_create_ata(program, transaction_config, reward_mint, program.payer()).await?;
 
     let bin_array = derive_bin_array_pda(
         lb_pair,
@@ -85,7 +79,7 @@ pub async fn execute_withdraw_ineligible_reward<C: Deref<Target = impl Signer> +
     let request_builder = program.request();
     let signature = request_builder
         .instruction(instruction)
-        .send_with_spinner_and_config(transaction_config)
+        .send_transaction(transaction_config)
         .await;
 
     println!("Withdraw ineligible reward. Signature: {signature:#?}");

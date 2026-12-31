@@ -11,7 +11,7 @@ pub struct IncreaseOracleLengthParams {
 pub async fn execute_increase_oracle_length<C: Deref<Target = impl Signer> + Clone>(
     params: IncreaseOracleLengthParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let IncreaseOracleLengthParams {
         lb_pair,
@@ -41,7 +41,7 @@ pub async fn execute_increase_oracle_length<C: Deref<Target = impl Signer> + Clo
     let request_builder = program.request();
     let signature = request_builder
         .instruction(increase_length_ix)
-        .send_with_spinner_and_config(transaction_config)
+        .send_transaction(transaction_config)
         .await;
 
     println!("Increase oracle {oracle} length. Signature: {signature:#?}");

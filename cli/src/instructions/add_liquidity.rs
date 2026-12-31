@@ -11,11 +11,12 @@ pub struct AddLiquidityParams {
     pub amount_x: u64,
     /// Amount of token Y to be deposited.
     pub amount_y: u64,
-    /// Liquidity distribution to the bins. "<DELTA_ID,DIST_X,DIST_Y, DELTA_ID,DIST_X,DIST_Y, ...>" where
-    /// DELTA_ID = Number of bins surrounding the active bin. This decide which bin the token is going to deposit to. For example: if the current active id is 5555, delta_ids is 1, the user will be depositing to bin 5554, 5555, and 5556.
+    /// Liquidity distribution to the bins. "<BIN_ID,DIST_X,DIST_Y, BIN_ID,DIST_X,DIST_Y, ...>" where
+    /// BIN_ID = Id of the bin to deposit into.
     /// DIST_X = Percentage of amount_x to be deposited to the bins. Must not > 1.0
     /// DIST_Y = Percentage of amount_y to be deposited to the bins. Must not > 1.0
-    /// For example: --bin-liquidity-distribution "-1,0.0,0.25 0,0.75,0.75 1,0.25,0.0"
+    /// The DIST_X values must add up to 1.0, and so must the DIST_Y values.
+    /// For example: --bin-liquidity-distribution "5554,0.0,0.25 5555,0.75,0.75 5556,0.25,0.0"
     #[clap(long, value_parser = parse_bin_liquidity_distribution, value_delimiter = ' ', allow_hyphen_values = true)]
     pub bin_liquidity_distribution: Vec<(i32, f64, f64)>,
 }
@@ -23,8 +24,7 @@ pub struct AddLiquidityParams {
 pub async fn execute_add_liquidity<C: Deref<Target = impl Signer> + Clone>(
     params: AddLiquidityParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
-    compute_unit_price: Option<Instruction>,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let AddLiquidityParams {
         lb_pair,
@@ -51,8 +51,8 @@ pub async fn execute_add_liquidity<C: Deref<Target = impl Signer> + Clone>(
         .into_iter()
         .map(|(bin_id, dist_x, dist_y)| BinLiquidityDistribution {
             bin_id,
-            distribution_x: (dist_x * BASIS_POINT_MAX as f64) as u16,
-            distribution_y: (dist_y * BASIS_POINT_MAX as f64) as u16,
+            distribution_x: fraction_to_bps(dist_x),
+            distribution_y: fraction_to_bps(dist_y),
         })
         .collect::<Vec<_>>();
 
@@ -75,23 +75,9 @@ pub async fn execute_add_liquidity<C: Deref<Target = impl Signer> + Clone>(
     let bin_arrays_account_meta =
         position_state.get_bin_array_accounts_meta_coverage_by_chunk(min_bin_id, max_bin_id)?;
 
-    let user_token_x = get_or_create_ata(
-        program,
-        transaction_config,
-        lb_pair_state.token_x_mint,
-        program.payer(),
-        compute_unit_price.clone(),
-    )
-    .await?;
-
-    let user_token_y = get_or_create_ata(
-        program,
-        transaction_config,
-        lb_pair_state.token_y_mint,
-        program.payer(),
-        compute_unit_price.clone(),
-    )
-    .await?;
+    let [user_token_x, user_token_y] =
+        get_or_create_pair_atas(program, transaction_config, &lb_pair_state, program.payer())
+            .await?;
 
     let bin_array_bitmap_extension = derive_bin_array_bitmap_extension(lb_pair);
 
@@ -167,7 +153,7 @@ pub async fn execute_add_liquidity<C: Deref<Target = impl Signer> + Clone>(
     let signature = request_builder
         .instruction(compute_budget_ix)
         .instruction(add_liquidity_ix)
-        .send_with_spinner_and_config(transaction_config)
+        .send_transaction(transaction_config)
         .await;
 
     println!("Add Liquidity. Signature: {:#?}", signature);

@@ -21,7 +21,7 @@ Every command takes these options:
 
 - `--provider.cluster`: `mainnet` (default), `testnet`, `devnet`, `localnet` or an RPC URL.
 - `--provider.wallet`: path of the keypair that signs and pays. The default is `~/.config/solana/id.json`.
-- `--priority-fee`: compute unit price in micro-lamports. Only some commands apply it.
+- `--priority-fee`: compute unit price in micro-lamports. The default is 0.
 
 ```
 target/debug/cli --provider.cluster devnet --provider.wallet <KEYPAIR> show-pair <LB_PAIR>

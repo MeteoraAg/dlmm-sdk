@@ -19,7 +19,7 @@ pub struct UpdateDynamicFeeParams {
 pub async fn execute_update_dynamic_fee_parameters<C: Deref<Target = impl Signer> + Clone>(
     params: UpdateDynamicFeeParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let UpdateDynamicFeeParams {
         lb_pair,
@@ -62,7 +62,7 @@ pub async fn execute_update_dynamic_fee_parameters<C: Deref<Target = impl Signer
     let request_builder = program.request();
     let signature = request_builder
         .instruction(instruction)
-        .send_with_spinner_and_config(transaction_config)
+        .send_transaction(transaction_config)
         .await;
 
     println!("Update dynamic fee parameters. Signature: {signature:#?}");

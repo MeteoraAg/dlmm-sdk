@@ -11,17 +11,21 @@ pub struct SwapExactInParams {
     /// Buy direction. true = buy token Y, false = buy token X.
     #[clap(long)]
     pub swap_for_y: bool,
+    /// Slippage tolerance in basis points.
+    #[clap(long, default_value_t = 100, value_parser = value_parser!(u16).range(0..=10_000))]
+    pub slippage_bps: u16,
 }
 
 pub async fn execute_swap<C: Deref<Target = impl Signer> + Clone>(
     params: SwapExactInParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let SwapExactInParams {
         amount_in,
         lb_pair,
         swap_for_y,
+        slippage_bps,
     } = params;
 
     let rpc_client = program.rpc();
@@ -150,8 +154,8 @@ pub async fn execute_swap<C: Deref<Target = impl Signer> + Clone>(
             .map(|key| AccountMeta::new(key, false)),
     );
 
-    // 100 bps slippage
-    let min_amount_out = quote.excluded_transfer_fee_amount_out * 9900 / BASIS_POINT_MAX as u64;
+    let min_amount_out =
+        min_amount_out_with_slippage(quote.excluded_transfer_fee_amount_out, slippage_bps);
 
     let data = dlmm::client::args::Swap2 {
         amount_in,
@@ -174,7 +178,7 @@ pub async fn execute_swap<C: Deref<Target = impl Signer> + Clone>(
     let signature = request_builder
         .instruction(compute_budget_ix)
         .instruction(swap_ix)
-        .send_with_spinner_and_config(transaction_config)
+        .send_transaction(transaction_config)
         .await;
 
     println!("Swap. Signature: {:#?}", signature);

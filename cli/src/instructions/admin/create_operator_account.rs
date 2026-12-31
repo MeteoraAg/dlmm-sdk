@@ -32,7 +32,7 @@ pub struct CreateOperatorAccountParams {
 pub async fn execute_create_operator_account<C: Deref<Target = impl Signer> + Clone>(
     params: CreateOperatorAccountParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let CreateOperatorAccountParams {
         whitelisted_signer,

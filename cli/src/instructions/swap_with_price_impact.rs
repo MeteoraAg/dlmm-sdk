@@ -18,7 +18,7 @@ pub struct SwapWithPriceImpactParams {
 pub async fn execute_swap_with_price_impact<C: Deref<Target = impl Signer> + Clone>(
     params: SwapWithPriceImpactParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let SwapWithPriceImpactParams {
         amount_in,
@@ -179,7 +179,7 @@ pub async fn execute_swap_with_price_impact<C: Deref<Target = impl Signer> + Clo
     let signature = request_builder
         .instruction(compute_budget_ix)
         .instruction(swap_ix)
-        .send_with_spinner_and_config(transaction_config)
+        .send_transaction(transaction_config)
         .await;
 
     println!("Swap. Signature: {:#?}", signature);

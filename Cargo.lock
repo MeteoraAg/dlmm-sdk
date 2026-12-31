@@ -1321,6 +1321,7 @@ dependencies = [
  "solana-rpc-client",
  "solana-rpc-client-api",
  "solana-sdk-ids",
+ "solana-signature",
  "tokio",
 ]
 

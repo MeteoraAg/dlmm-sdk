@@ -181,8 +181,7 @@ pub struct SeedLiquidityByOperatorParameters {
 pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> + Clone>(
     params: SeedLiquidityByOperatorParameters,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
-    compute_unit_price: Option<Instruction>,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let SeedLiquidityByOperatorParameters {
         lb_pair,
@@ -447,7 +446,9 @@ pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> +
         .is_overflow_default_bin_array_bitmap(upper_bin_array_index)
         || lb_pair_state.is_overflow_default_bin_array_bitmap(lower_bin_array_index);
 
-    if overflow_internal_bitmap_range && bitmap_extension_account.is_none() {
+    if !overflow_internal_bitmap_range {
+        bitmap_extension = dlmm::ID;
+    } else if bitmap_extension_account.is_none() {
         let accounts = dlmm::client::accounts::InitializeBinArrayBitmapExtension {
             lb_pair,
             bin_array_bitmap_extension: bitmap_extension,
@@ -466,8 +467,6 @@ pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> +
         };
 
         token_account_and_bitmap_ext_and_token_prove_setup_ixs.push(init_bitmap_ext_ix);
-    } else {
-        bitmap_extension = dlmm::ID;
     }
 
     for i in 0..position_number {
@@ -556,10 +555,6 @@ pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> +
         }
 
         if !instructions.is_empty() {
-            if let Some(cu_price_ix) = compute_unit_price.clone() {
-                instructions.push(cu_price_ix);
-            }
-
             position_and_bin_array_setup_ixs
                 .push((instructions.clone(), position_account.is_none()));
         }
@@ -649,9 +644,6 @@ pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> +
                 };
 
                 if instructions.is_empty() {
-                    if let Some(cu_price_ix) = compute_unit_price.clone() {
-                        instructions.push(cu_price_ix);
-                    }
                     instructions.push(ComputeBudgetInstruction::set_compute_unit_limit(800_000));
                 }
 
@@ -734,10 +726,6 @@ pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> +
                 };
 
                 if instructions.is_empty() {
-                    if let Some(cu_price_ix) = compute_unit_price.clone() {
-                        instructions.push(cu_price_ix);
-                    }
-
                     instructions.push(ComputeBudgetInstruction::set_compute_unit_limit(800_000));
                 }
 
@@ -758,9 +746,7 @@ pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> +
             builder = builder.instruction(ix);
         }
 
-        let signature = builder
-            .send_with_spinner_and_config(transaction_config)
-            .await;
+        let signature = builder.send_transaction(transaction_config).await;
 
         println!("{:#?}", signature);
         signature?;
@@ -782,11 +768,7 @@ pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> +
                 builder = builder.instruction(ix);
             }
 
-            futures.push(async move {
-                builder
-                    .send_with_spinner_and_config(transaction_config)
-                    .await
-            });
+            futures.push(async move { builder.send_transaction(transaction_config).await });
         }
 
         let result = try_join_all(futures).await;
@@ -805,11 +787,7 @@ pub async fn execute_seed_liquidity_by_operator<C: Deref<Target = impl Signer> +
                 builder = builder.instruction(ix);
             }
 
-            futures.push(async move {
-                builder
-                    .send_with_spinner_and_config(transaction_config)
-                    .await
-            });
+            futures.push(async move { builder.send_transaction(transaction_config).await });
         }
 
         let result = try_join_all(futures).await;

@@ -17,8 +17,7 @@ pub struct RemoveLiquidityParams {
 pub async fn execute_remove_liquidity<C: Deref<Target = impl Signer> + Clone>(
     params: RemoveLiquidityParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
-    compute_unit_price: Option<Instruction>,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let RemoveLiquidityParams {
         lb_pair,
@@ -53,21 +52,11 @@ pub async fn execute_remove_liquidity<C: Deref<Target = impl Signer> + Clone>(
     let bin_arrays_account_meta =
         position_state.get_bin_array_accounts_meta_coverage_by_chunk(min_bin_id, max_bin_id)?;
 
-    let user_token_x = get_or_create_ata(
+    let [user_token_x, user_token_y] = get_or_create_pair_atas(
         program,
         transaction_config,
-        lb_pair_state.token_x_mint,
-        program.payer(),
-        compute_unit_price.clone(),
-    )
-    .await?;
-
-    let user_token_y = get_or_create_ata(
-        program,
-        transaction_config,
-        lb_pair_state.token_y_mint,
-        program.payer(),
-        compute_unit_price.clone(),
+        &lb_pair_state,
+        position_state.owner,
     )
     .await?;
 
@@ -86,7 +75,7 @@ pub async fn execute_remove_liquidity<C: Deref<Target = impl Signer> + Clone>(
         .into_iter()
         .map(|(bin_id, bps)| BinLiquidityReduction {
             bin_id,
-            bps_to_remove: (bps * BASIS_POINT_MAX as f64) as u16,
+            bps_to_remove: fraction_to_bps(bps),
         })
         .collect::<Vec<BinLiquidityReduction>>();
 
@@ -170,7 +159,7 @@ pub async fn execute_remove_liquidity<C: Deref<Target = impl Signer> + Clone>(
     let signature = request_builder
         .instruction(compute_budget_ix)
         .instruction(remove_liquidity_ix)
-        .send_with_spinner_and_config(transaction_config)
+        .send_transaction(transaction_config)
         .await;
 
     println!("Remove Liquidity. Signature: {:#?}", signature);

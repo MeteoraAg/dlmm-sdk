@@ -16,7 +16,7 @@ pub struct InitPositionParams {
 pub async fn execute_initialize_position<C: Deref<Target = impl Signer> + Clone>(
     params: InitPositionParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
 ) -> Result<Pubkey> {
     let InitPositionParams {
         lb_pair,
@@ -56,7 +56,7 @@ pub async fn execute_initialize_position<C: Deref<Target = impl Signer> + Clone>
     let signature = request_builder
         .instruction(init_position_ix)
         .signer(position_keypair.clone())
-        .send_with_spinner_and_config(transaction_config)
+        .send_transaction(transaction_config)
         .await;
 
     println!(

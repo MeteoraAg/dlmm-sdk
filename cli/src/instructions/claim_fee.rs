@@ -10,8 +10,7 @@ pub struct ClaimFeeParams {
 pub async fn execute_claim_fee<C: Deref<Target = impl Signer> + Clone>(
     params: ClaimFeeParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
-    compute_unit_price: Option<Instruction>,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let ClaimFeeParams { position } = params;
 
@@ -28,47 +27,14 @@ pub async fn execute_claim_fee<C: Deref<Target = impl Signer> + Clone>(
         })
         .await?;
 
-    let (user_token_x, user_token_y) = if position_state.fee_owner.eq(&Pubkey::default()) {
-        let user_token_x = get_or_create_ata(
-            program,
-            transaction_config,
-            lb_pair_state.token_x_mint,
-            program.payer(),
-            compute_unit_price.clone(),
-        )
-        .await?;
-
-        let user_token_y = get_or_create_ata(
-            program,
-            transaction_config,
-            lb_pair_state.token_y_mint,
-            program.payer(),
-            compute_unit_price.clone(),
-        )
-        .await?;
-
-        (user_token_x, user_token_y)
+    let recipient = if position_state.fee_owner == Pubkey::default() {
+        position_state.owner
     } else {
-        let user_token_x = get_or_create_ata(
-            program,
-            transaction_config,
-            lb_pair_state.token_x_mint,
-            position_state.fee_owner,
-            compute_unit_price.clone(),
-        )
-        .await?;
-
-        let user_token_y = get_or_create_ata(
-            program,
-            transaction_config,
-            lb_pair_state.token_y_mint,
-            position_state.fee_owner,
-            compute_unit_price.clone(),
-        )
-        .await?;
-
-        (user_token_x, user_token_y)
+        position_state.fee_owner
     };
+
+    let [user_token_x, user_token_y] =
+        get_or_create_pair_atas(program, transaction_config, &lb_pair_state, recipient).await?;
 
     let [token_program_x, token_program_y] = lb_pair_state.get_token_programs()?;
 
@@ -145,15 +111,10 @@ pub async fn execute_claim_fee<C: Deref<Target = impl Signer> + Clone>(
             data,
         };
 
-        let mut request_builder = program.request();
-
-        if let Some(compute_unit_price_ix) = compute_unit_price.clone() {
-            request_builder = request_builder.instruction(compute_unit_price_ix);
-        }
-
+        let request_builder = program.request();
         let signature = request_builder
             .instruction(claim_fee_ix)
-            .send_with_spinner_and_config(transaction_config)
+            .send_transaction(transaction_config)
             .await;
 
         println!("Claim fee. Signature: {:#?}", signature);

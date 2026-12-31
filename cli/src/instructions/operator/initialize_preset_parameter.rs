@@ -42,7 +42,7 @@ fn next_preset_index(indexes: impl Iterator<Item = u16>) -> Result<u16> {
 pub async fn execute_initialize_preset_parameter<C: Deref<Target = impl Signer> + Clone>(
     params: InitPresetParameters,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
 ) -> Result<Pubkey> {
     let InitPresetParameters {
         base_factor,
@@ -120,7 +120,7 @@ pub async fn execute_initialize_preset_parameter<C: Deref<Target = impl Signer> 
     let request_builder = program.request();
     let signature = request_builder
         .instruction(init_preset_param_ix)
-        .send_with_spinner_and_config(transaction_config)
+        .send_transaction(transaction_config)
         .await;
 
     println!(

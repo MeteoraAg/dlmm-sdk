@@ -10,7 +10,7 @@ pub struct CloseClaimFeeOperatorParams {
 pub async fn execute_close_claim_protocol_fee_operator<C: Deref<Target = impl Signer> + Clone>(
     params: CloseClaimFeeOperatorParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let CloseClaimFeeOperatorParams { operator } = params;
 

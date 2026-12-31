@@ -12,8 +12,7 @@ pub struct SyncPriceParams {
 pub async fn execute_sync_price<C: Deref<Target = impl Signer> + Clone>(
     params: SyncPriceParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
-    compute_unit_price: Option<Instruction>,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let SyncPriceParams { lb_pair, price } = params;
 
@@ -105,21 +104,10 @@ pub async fn execute_sync_price<C: Deref<Target = impl Signer> + Clone>(
         data: ix_data,
     };
 
-    let mut ixs = vec![];
-
-    if let Some(compute_unit_price_ix) = compute_unit_price {
-        ixs.push(compute_unit_price_ix);
-    }
-
-    ixs.push(ix);
-
-    let builder = program.request();
-    let builder = ixs
-        .into_iter()
-        .fold(builder, |builder, ix| builder.instruction(ix));
-
-    let signature = builder
-        .send_with_spinner_and_config(transaction_config)
+    let signature = program
+        .request()
+        .instruction(ix)
+        .send_transaction(transaction_config)
         .await;
     println!("{:#?}", signature);
 

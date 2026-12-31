@@ -13,20 +13,22 @@ pub struct CancelLimitOrderParams {
     #[clap(long)]
     pub limit_order: Pubkey,
     /// Bin IDs to cancel
-    #[clap(long, num_args = 1..)]
+    #[clap(long, num_args = 1.., allow_negative_numbers = true)]
     pub bins: Vec<i32>,
 }
 
 pub async fn execute_cancel_limit_order<C: Deref<Target = impl Signer> + Clone>(
     params: CancelLimitOrderParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let CancelLimitOrderParams {
         lb_pair,
         limit_order,
-        bins,
+        mut bins,
     } = params;
+
+    bins.sort_unstable();
 
     let rpc_client = program.rpc();
     let lb_pair_state: LbPair = rpc_client
@@ -138,7 +140,7 @@ pub async fn execute_cancel_limit_order<C: Deref<Target = impl Signer> + Clone>(
     let request_builder = program.request();
     let signature = request_builder
         .instruction(cancel_limit_order_ix)
-        .send_with_spinner_and_config(transaction_config)
+        .send_transaction(transaction_config)
         .await;
 
     println!("Cancel limit order. Signature: {signature:#?}");

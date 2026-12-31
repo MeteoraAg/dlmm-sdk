@@ -1,6 +1,5 @@
 use crate::*;
 use instructions::*;
-use rust_decimal::Decimal;
 
 #[derive(Debug, Parser)]
 pub struct InitBinArrayWithPriceRangeParams {
@@ -17,7 +16,7 @@ pub async fn execute_initialize_bin_array_with_price_range<
 >(
     params: InitBinArrayWithPriceRangeParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
 ) -> Result<Vec<Pubkey>> {
     let InitBinArrayWithPriceRangeParams {
         lb_pair,
@@ -32,16 +31,20 @@ pub async fn execute_initialize_bin_array_with_price_range<
         })
         .await?;
 
+    let [decimals_x, decimals_y] = fetch_pair_decimals(&rpc_client, &lb_pair_state).await?;
+
     let lower_bin_id = get_id_from_price(
         lb_pair_state.bin_step,
-        &Decimal::from_f64_retain(lower_price).context("lower price overflow")?,
+        &price_per_token_to_per_lamport(lower_price, decimals_x, decimals_y)
+            .context("lower price overflow")?,
         Rounding::Down,
     )
     .context("get_id_from_price overflow")?;
 
     let upper_bin_id = get_id_from_price(
         lb_pair_state.bin_step,
-        &Decimal::from_f64_retain(upper_price).context("upper price overflow")?,
+        &price_per_token_to_per_lamport(upper_price, decimals_x, decimals_y)
+            .context("upper price overflow")?,
         Rounding::Up,
     )
     .context("get_id_from_price overflow")?;

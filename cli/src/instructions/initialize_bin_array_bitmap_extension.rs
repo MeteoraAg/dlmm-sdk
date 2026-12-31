@@ -11,7 +11,7 @@ pub async fn execute_initialize_bin_array_bitmap_extension<
 >(
     params: InitBinArrayBitmapExtensionParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let InitBinArrayBitmapExtensionParams { lb_pair } = params;
 
@@ -37,7 +37,7 @@ pub async fn execute_initialize_bin_array_bitmap_extension<
     let request_builder = program.request();
     let signature = request_builder
         .instruction(instruction)
-        .send_with_spinner_and_config(transaction_config)
+        .send_transaction(transaction_config)
         .await;
 
     println!(

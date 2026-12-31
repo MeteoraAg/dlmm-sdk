@@ -11,7 +11,7 @@ pub struct UpdateBaseFeeParams {
 pub async fn execute_update_base_fee<C: Deref<Target = impl Signer> + Clone>(
     params: UpdateBaseFeeParams,
     program: &Program<C>,
-    transaction_config: RpcSendTransactionConfig,
+    transaction_config: TransactionConfig,
 ) -> Result<()> {
     let UpdateBaseFeeParams {
         lb_pair,
@@ -58,7 +58,7 @@ pub async fn execute_update_base_fee<C: Deref<Target = impl Signer> + Clone>(
     let request_builder = program.request();
     let signature = request_builder
         .instruction(ix)
-        .send_with_spinner_and_config(transaction_config)
+        .send_transaction(transaction_config)
         .await;
 
     println!("Update base fee. Signature: {:#?}", signature);

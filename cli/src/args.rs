@@ -14,7 +14,7 @@ pub struct ConfigOverride {
         default_value_t = String::from(shellexpand::tilde("~/.config/solana/id.json"))
     )]
     pub wallet: String,
-    /// Compute unit price in micro-lamports, which only some commands apply.
+    /// Compute unit price in micro-lamports.
     #[clap(global = true, long = "priority-fee", default_value_t = 0)]
     pub priority_fee: u64,
 }
@@ -57,7 +57,7 @@ pub fn parse_bin_liquidity_distribution(src: &str) -> Result<(i32, f64, f64), Er
 }
 
 pub fn parse_bin_limit_order(src: &str) -> Result<(i32, u64), Error> {
-    let mut parsed_str: Vec<&str> = src.split(',').collect();
+    let mut parsed_str: Vec<&str> = src.trim_start().split(',').collect();
 
     if parsed_str.len() != 2 {
         return Err(clap::error::Error::new(error::ErrorKind::InvalidValue));
@@ -74,6 +74,21 @@ pub fn parse_bin_limit_order(src: &str) -> Result<(i32, u64), Error> {
         .ok_or_else(|| clap::error::Error::new(error::ErrorKind::InvalidValue))?;
 
     Ok((bin_id, amount))
+}
+
+/// Keeps clap from reading a `place-limit-order` bin with a negative id as a flag.
+pub fn escape_negative_bins(args: impl Iterator<Item = String>) -> impl Iterator<Item = String> {
+    let mut is_place_limit_order = false;
+
+    args.map(move |arg| {
+        is_place_limit_order |= arg == "place-limit-order";
+
+        if is_place_limit_order && arg.starts_with('-') && parse_bin_limit_order(&arg).is_ok() {
+            format!(" {arg}")
+        } else {
+            arg
+        }
+    })
 }
 
 #[derive(Debug, Clone, ValueEnum)]
@@ -125,9 +140,9 @@ pub enum DLMMCommand {
     ShowPresetParameter(ShowPresetAccountParams),
     /// List the preset parameters with their bin steps and base fees.
     ListAllBinStep,
-    /// Create a customizable pool for an SPL Token pair.
+    /// Create a customizable pool for an SPL Token pair. The wallet needs a balance of both tokens (SOL is wrapped).
     InitializeCustomizablePermissionlessLbPair(InitCustomizablePermissionlessLbPairParam),
-    /// Create a customizable pool for a pair with SPL Token or Token 2022 mints.
+    /// Create a customizable pool for a pair with SPL Token or Token 2022 mints. The wallet needs a balance of both tokens (SOL is wrapped).
     InitializeCustomizablePermissionlessLbPair2(InitCustomizablePermissionlessLbPair2Param),
     /// Seed a price range with token X, given in whole tokens, following a curve.
     SeedLiquidityByOperator(SeedLiquidityByOperatorParameters),
@@ -180,7 +195,7 @@ pub enum AdminCommand {
     InitializePermissionPair(InitPermissionLbPairParameters),
     /// Set the status of a pool as an operator with the set-pair-status permission.
     SetPairStatus(SetPairStatusParams),
-    /// Withdraw from your positions in a price range and close them.
+    /// Withdraw from your positions in a price range and close them. Claim their rewards first.
     RemoveLiquidityByPriceRange(RemoveLiquidityByPriceRangeParameters),
     /// Create a preset parameter as an operator with the initialize-preset-parameter permission.
     InitializePresetParameter(InitPresetParameters),
@@ -202,4 +217,34 @@ pub enum AdminCommand {
     CloseOperatorAccount(CloseOperatorAccountParams),
     /// Close a token badge as an operator with the close-token-badge permission.
     CloseTokenBadge(CloseTokenBadgeParams),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Pubkey;
+
+    #[test]
+    fn limit_order_bins_may_be_negative() {
+        let lb_pair = Pubkey::default().to_string();
+        let args = [
+            "cli",
+            "place-limit-order",
+            "--lb-pair",
+            &lb_pair,
+            "--bins",
+            "-5,100",
+            "-10,200",
+            "--is-ask-side",
+            "--limit-order-keypair-path",
+            "order.json",
+        ];
+        let cli = Cli::try_parse_from(escape_negative_bins(args.map(String::from).into_iter()));
+
+        let DLMMCommand::PlaceLimitOrder(params) = cli.unwrap().command else {
+            panic!("wrong command");
+        };
+        assert_eq!(params.bins, vec![(-5, 100), (-10, 200)]);
+        assert!(params.is_ask_side);
+    }
 }
