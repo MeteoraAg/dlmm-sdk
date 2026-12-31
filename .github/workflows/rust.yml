@@ -29,7 +29,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master (2026-12-10)
         with:
-          toolchain: 1.85.0
+          toolchain: 1.97.1
           components: rustfmt, clippy
 
       - name: Rust cache

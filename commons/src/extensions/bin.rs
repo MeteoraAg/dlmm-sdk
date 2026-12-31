@@ -1,65 +1,27 @@
-use crate::*;
-use num_traits::FromPrimitive;
+use anchor_lang::prelude::*;
 
-pub trait BinExtension {
-    fn get_or_store_bin_price(&mut self, id: i32, bin_step: u16) -> Result<u128>;
-    fn is_empty(&self, is_x: bool) -> bool;
-    fn get_max_amount_out(&self, swap_for_y: bool) -> u64;
-    fn get_max_amount_in(&self, price: u128, swap_for_y: bool) -> Result<u64>;
-    fn calculate_out_amount(&self, liquidity_share: u128) -> Result<(u64, u64)>;
+use crate::{
+    dlmm::types::Bin, safe_mul_shr_cast, safe_shl_div_cast, LBError, LimitOrderStatus, Rounding,
+    SCALE_OFFSET,
+};
 
-    fn swap(
-        &mut self,
-        amount_in: u64,
-        price: u128,
-        swap_for_y: bool,
-        lb_pair: &LbPair,
-        host_fee_bps: Option<u16>,
-    ) -> Result<SwapResult>;
-
-    fn get_amount_out(
-        amount_in: u64,
-        price: u128,
-        swap_for_y: bool,
-        rounding: Rounding,
-    ) -> Result<u64>;
-    fn get_amount_in<T: FromPrimitive>(
-        amount_out: u64,
-        price: u128,
-        swap_for_y: bool,
-        rounding: Rounding,
-    ) -> Result<T>;
-
-    /// Returns (open_order_amount, processed_order_remaining_amount) for the matching limit order
-    /// side based on swap direction. Returns (0, 0) if limit orders don't match the swap direction.
-    fn get_limit_order_amounts_by_direction(&self, swap_for_y: bool) -> (u64, u64);
-
-    /// Returns the maximum amount out including both MM liquidity and limit order amounts.
-    fn get_max_amount_out_with_limit_orders(
-        &self,
-        swap_for_y: bool,
-        support_limit_order: bool,
-    ) -> u64;
-}
-
-impl BinExtension for Bin {
-    fn get_or_store_bin_price(&mut self, id: i32, bin_step: u16) -> Result<u128> {
-        if self.price == 0 {
-            self.price = get_price_from_id(id, bin_step)?;
+impl Bin {
+    /// Everything the bin can pay out in this direction.
+    pub fn get_max_amount_out(&self, swap_for_y: bool, support_limit_order: bool) -> Result<u64> {
+        let mm_amount = self.get_mm_amount_out(swap_for_y);
+        if !support_limit_order {
+            return Ok(mm_amount);
         }
 
-        Ok(self.price)
+        let (open, processed) = self.get_current_limit_order_amounts(swap_for_y)?;
+        let amount = open
+            .checked_add(processed)
+            .and_then(|limit_order| limit_order.checked_add(mm_amount))
+            .ok_or(LBError::MathOverflow)?;
+        Ok(amount)
     }
 
-    fn is_empty(&self, is_x: bool) -> bool {
-        if is_x {
-            self.amount_x == 0
-        } else {
-            self.amount_y == 0
-        }
-    }
-
-    fn get_max_amount_out(&self, swap_for_y: bool) -> u64 {
+    pub(crate) fn get_mm_amount_out(&self, swap_for_y: bool) -> u64 {
         if swap_for_y {
             self.amount_y
         } else {
@@ -67,17 +29,35 @@ impl BinExtension for Bin {
         }
     }
 
-    fn get_max_amount_in(&self, price: u128, swap_for_y: bool) -> Result<u64> {
+    /// The open and processed limit order amounts a swap in this direction
+    /// fills.
+    pub fn get_current_limit_order_amounts(&self, swap_for_y: bool) -> Result<(u64, u64)> {
+        let pending = self
+            .open_order_amount
+            .checked_add(self.processed_order_remaining_amount)
+            .ok_or(LBError::MathOverflow)?;
+        let is_ask = self.limit_order_ask_side == 1;
+
+        if pending == 0 || swap_for_y == is_ask {
+            return Ok((0, 0));
+        }
+        Ok((
+            self.open_order_amount,
+            self.processed_order_remaining_amount,
+        ))
+    }
+
+    pub fn get_amount_out(amount_in: u64, price: u128, swap_for_y: bool) -> Result<u64> {
         if swap_for_y {
-            safe_shl_div_cast(self.amount_y.into(), price, SCALE_OFFSET, Rounding::Up)
+            safe_mul_shr_cast(price, amount_in.into(), SCALE_OFFSET, Rounding::Down)
         } else {
-            safe_mul_shr_cast(self.amount_x.into(), price, SCALE_OFFSET, Rounding::Up)
+            safe_shl_div_cast(amount_in.into(), price, SCALE_OFFSET, Rounding::Down)
         }
     }
 
-    fn get_amount_in<T: FromPrimitive>(
-        amount_out: u64,
+    pub fn get_amount_in<T: TryFrom<u128>>(
         price: u128,
+        amount_out: u64,
         swap_for_y: bool,
         rounding: Rounding,
     ) -> Result<T> {
@@ -88,134 +68,26 @@ impl BinExtension for Bin {
         }
     }
 
-    fn get_amount_out(
-        amount_in: u64,
-        price: u128,
-        swap_for_y: bool,
-        rounding: Rounding,
-    ) -> Result<u64> {
-        if swap_for_y {
-            safe_mul_shr_cast(price, amount_in.into(), SCALE_OFFSET, rounding)
-        } else {
-            safe_shl_div_cast(amount_in.into(), price, SCALE_OFFSET, rounding)
-        }
-    }
-
-    fn calculate_out_amount(&self, liquidity_share: u128) -> Result<(u64, u64)> {
-        let out_amount_x = safe_mul_div_cast(
-            liquidity_share,
-            self.amount_x.into(),
-            self.liquidity_supply,
-            Rounding::Down,
-        )?;
-
-        let out_amount_y = safe_mul_div_cast(
-            liquidity_share,
-            self.amount_y.into(),
-            self.liquidity_supply,
-            Rounding::Down,
-        )?;
-        Ok((out_amount_x, out_amount_y))
-    }
-
-    fn get_limit_order_amounts_by_direction(&self, swap_for_y: bool) -> (u64, u64) {
-        let is_ask_side = self.limit_order_ask_side != 0;
-        // swap_for_y (selling X for Y) can fill bid side orders (!is_ask_side)
-        // !swap_for_y (selling Y for X) can fill ask side orders (is_ask_side)
-        if (swap_for_y && !is_ask_side) || (!swap_for_y && is_ask_side) {
-            (
-                self.open_order_amount,
-                self.processed_order_remaining_amount,
-            )
-        } else {
-            (0, 0)
-        }
-    }
-
-    fn get_max_amount_out_with_limit_orders(
-        &self,
-        swap_for_y: bool,
-        support_limit_order: bool,
-    ) -> u64 {
-        let mm_amount = self.get_max_amount_out(swap_for_y);
-        if !support_limit_order {
-            return mm_amount;
-        }
-        let (open_order, processed_remaining) =
-            self.get_limit_order_amounts_by_direction(swap_for_y);
-        mm_amount
-            .saturating_add(open_order)
-            .saturating_add(processed_remaining)
-    }
-
-    fn swap(
-        &mut self,
-        amount_in: u64,
-        price: u128,
-        swap_for_y: bool,
-        lb_pair: &LbPair,
-        host_fee_bps: Option<u16>,
-    ) -> Result<SwapResult> {
-        let max_amount_out = self.get_max_amount_out(swap_for_y);
-        let mut max_amount_in = self.get_max_amount_in(price, swap_for_y)?;
-
-        let max_fee = lb_pair.compute_fee(max_amount_in)?;
-        max_amount_in = max_amount_in.checked_add(max_fee).context("overflow")?;
-
-        let (amount_in_with_fees, amount_out, fee, protocol_fee) = if amount_in > max_amount_in {
-            (
-                max_amount_in,
-                max_amount_out,
-                max_fee,
-                lb_pair.compute_protocol_fee(max_fee)?,
-            )
-        } else {
-            let fee = lb_pair.compute_fee_from_amount(amount_in)?;
-            let amount_in_after_fee = amount_in.checked_sub(fee).context("overflow")?;
-            let amount_out =
-                Bin::get_amount_out(amount_in_after_fee, price, swap_for_y, Rounding::Down)?;
-            (
-                amount_in,
-                std::cmp::min(amount_out, max_amount_out),
-                fee,
-                lb_pair.compute_protocol_fee(fee)?,
-            )
+    /// Liquidity mining pairs keep their two accumulators in the fields limit
+    /// order pairs use for fulfilled amounts and fees.
+    pub fn get_reward_per_token_stored(&self, reward_index: usize) -> Result<u128> {
+        let (low, high) = match reward_index {
+            0 => (self.fulfilled_order_amount_x, self.fulfilled_order_amount_y),
+            1 => (self.limit_order_fee_ask_side, self.limit_order_fee_bid_side),
+            _ => return Err(LBError::InvalidRewardIndex.into()),
         };
+        Ok(u128::from(high) << 64 | u128::from(low))
+    }
 
-        let host_fee = match host_fee_bps {
-            Some(bps) => protocol_fee
-                .checked_mul(bps.into())
-                .context("overflow")?
-                .checked_div(BASIS_POINT_MAX as u64)
-                .context("overflow")?,
-            None => 0,
-        };
-
-        let protocol_fee_after_host_fee = protocol_fee.checked_sub(host_fee).context("overflow")?;
-
-        let amount_into_bin = amount_in_with_fees.checked_sub(fee).context("overflow")?;
-
-        if swap_for_y {
-            self.amount_x = self
-                .amount_x
-                .checked_add(amount_into_bin)
-                .context("overflow")?;
-            self.amount_y = self.amount_y.checked_sub(amount_out).context("overflow")?;
-        } else {
-            self.amount_y = self
-                .amount_y
-                .checked_add(amount_into_bin)
-                .context("overflow")?;
-            self.amount_x = self.amount_x.checked_sub(amount_out).context("overflow")?;
+    /// The state of a limit order placed when the bin's order age was `age`.
+    pub fn get_limit_order_status(&self, age: u32) -> Result<LimitOrderStatus> {
+        if age == self.order_age {
+            return Ok(LimitOrderStatus::NotFilled);
         }
-
-        Ok(SwapResult {
-            amount_in_with_fees,
-            amount_out,
-            fee,
-            protocol_fee_after_host_fee,
-            host_fee,
-            is_exact_out_amount: false,
-        })
+        match self.order_age.checked_sub(age) {
+            Some(1) => Ok(LimitOrderStatus::PartialFilled),
+            Some(_) => Ok(LimitOrderStatus::Fulfilled),
+            None => Err(LBError::UndeterminedError.into()),
+        }
     }
 }

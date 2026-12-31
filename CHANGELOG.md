@@ -14,16 +14,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The TypeScript package is at the root of the repository, in `src` and `tests`. `ts-client` is gone. The published package is the same.
 - The IDL is in `src/idl/dlmm.json`, with a copy for the Rust crate in `commons/idls`. `idls` is gone.
 - The program binaries and accounts the tests load are in `tests/fixtures`. `artifacts` and `keys` are gone.
+- **Breaking:** the Rust crate `commons` is `dlmm-commons` 0.4.0, on Anchor 1.2.1 and Solana 3 or 4, with Rust 1.97.1. `quote_exact_in` and `quote_exact_out` take a params struct and raw mint data, errors are the program's, and the PDA helpers return the address alone.
+- `cli` is out of the Cargo workspace until it moves to the new crate.
 
 ### Deprecated
 
 ### Removed
 
+- The RPC client extension and account filters of `commons`.
 - `python-client`, and the HTTP server in `ts-client` that it needs. It was never published to PyPI.
 - The `market_making` example. It could not send a transaction.
 - The scripts in `command_list` and the TypeScript examples in `ts-client/src/examples`. The commands are in the CLI's `--help`, and the TypeScript examples in the [docs](https://docs.meteora.ag/developer-guides/dlmm/typescript-sdk/examples).
 
 ### Fixed
+
+- `commons` quotes and helpers match the program: the pre-activation swap address, host fees, rewards of the active bin, every bin array of a position that spans more than two, transfer hook accounts of the real transfer, `MAX_RESIZE_LENGTH` and the bin id range.
 
 ### Security
 

@@ -1,246 +1,263 @@
-use crate::*;
-use anchor_client::solana_client::nonblocking::rpc_client::RpcClient;
-use anchor_client::solana_client::rpc_client::RpcClient as BlockingRpcClient;
-use anchor_spl::token_2022::spl_token_2022::extension;
-use anchor_spl::token_2022::spl_token_2022::extension::transfer_fee::*;
-use anchor_spl::{token::spl_token, token_2022::spl_token_2022::extension::*};
-use solana_sdk::account::Account;
-use solana_sdk::{instruction::AccountMeta, pubkey::Pubkey};
-use spl_transfer_hook_interface::offchain::add_extra_account_metas_for_execute;
+//! Token-2022 transfer fees, which quotes account for, and transfer hook
+//! accounts, which swaps and other transfers pass.
+use std::{
+    future::{ready, Future},
+    pin::pin,
+    task::{Context, Poll, Waker},
+};
 
-const ONE_IN_BASIS_POINTS: u128 = MAX_FEE_BASIS_POINTS as u128;
+use anchor_lang::{
+    prelude::*,
+    solana_program::{instruction::AccountMeta, pubkey::Pubkey},
+};
+use anchor_spl::token_2022::spl_token_2022::{
+    self,
+    extension::{
+        transfer_fee::{TransferFee, TransferFeeConfig, MAX_FEE_BASIS_POINTS},
+        transfer_hook, BaseStateWithExtensions, StateWithExtensions,
+    },
+};
+use spl_transfer_hook_interface::offchain::{
+    add_extra_account_metas_for_execute, AccountDataResult, AccountFetchError,
+};
 
-pub enum ActionType {
-    Liquidity,
-    Reward(usize),
-}
+use crate::LBError;
 
-pub async fn get_potential_token_2022_related_ix_data_and_accounts(
-    lb_pair: &LbPair,
-    rpc_client: RpcClient,
-    action_type: ActionType,
-) -> Result<Option<(Vec<RemainingAccountsSlice>, Vec<AccountMeta>)>> {
-    let potential_token_2022_mints = match action_type {
-        ActionType::Liquidity => {
-            vec![
-                (lb_pair.token_x_mint, AccountsType::TransferHookX),
-                (lb_pair.token_y_mint, AccountsType::TransferHookY),
-            ]
-        }
-        ActionType::Reward(idx) => {
-            vec![(
-                lb_pair.reward_infos[idx].mint,
-                AccountsType::TransferHookReward,
-            )]
-        }
-    };
-
-    let mut slices = vec![];
-    let mut accounts = vec![];
-
-    for (mint, accounts_type) in potential_token_2022_mints {
-        let extra_account_metas =
-            get_extra_account_metas_for_transfer_hook(mint, RpcClient::new(rpc_client.url()))
-                .await?;
-
-        if !extra_account_metas.is_empty() {
-            slices.push(RemainingAccountsSlice {
-                accounts_type,
-                length: extra_account_metas.len() as u8,
-            });
-
-            accounts.extend(extra_account_metas);
-        }
-    }
-
-    if !slices.is_empty() {
-        Ok(Some((slices, accounts)))
-    } else {
-        Ok(None)
-    }
-}
-
-pub async fn get_extra_account_metas_for_transfer_hook(
-    mint: Pubkey,
-    rpc_client: RpcClient,
-) -> Result<Vec<AccountMeta>> {
-    let mint_account = rpc_client.get_account(&mint).await?;
-    if mint_account.owner.eq(&spl_token::ID) {
-        return Ok(vec![]);
-    }
-
-    let mint_state =
-        StateWithExtensions::<anchor_spl::token_2022::spl_token_2022::state::Mint>::unpack(
-            mint_account.data.as_ref(),
-        )?;
-
-    if let Some(transfer_hook_program_id) = transfer_hook::get_program_id(&mint_state) {
-        let mut transfer_ix =
-            anchor_spl::token_2022::spl_token_2022::instruction::transfer_checked(
-                &mint_account.owner,
-                &Pubkey::default(),
-                &mint,
-                &Pubkey::default(),
-                &Pubkey::default(),
-                &[],
-                0,
-                mint_state.base.decimals,
-            )?;
-
-        let blocking_rpc_client = BlockingRpcClient::new(rpc_client.url());
-
-        let data_fetcher = |address: Pubkey| {
-            let account = blocking_rpc_client
-                .get_account(&address)
-                .map(|account| account.data);
-            async move {
-                std::result::Result::Ok::<Option<Vec<u8>>, Box<dyn std::error::Error + Send + Sync>>(
-                    account.ok(),
-                )
-            }
-        };
-
-        add_extra_account_metas_for_execute(
-            &mut transfer_ix,
-            &transfer_hook_program_id,
-            &Pubkey::default(),
-            &mint,
-            &Pubkey::default(),
-            &Pubkey::default(),
-            0,
-            data_fetcher,
-        )
-        .await
-        .map_err(|e| anyhow!(e))?;
-
-        // Skip 4, source, mint, destination, authority
-        let transfer_hook_required_accounts = transfer_ix.accounts[4..].to_vec();
-        return Ok(transfer_hook_required_accounts);
-    }
-
-    Ok(vec![])
-}
-
-pub fn get_epoch_transfer_fee(mint_account: &Account, epoch: u64) -> Result<Option<TransferFee>> {
-    if mint_account.owner == spl_token::ID {
-        return Ok(None);
-    }
-
-    let token_mint_data = mint_account.data.as_ref();
-    let token_mint_unpacked = StateWithExtensions::<
-        anchor_spl::token_2022::spl_token_2022::state::Mint,
-    >::unpack(token_mint_data)?;
-
-    if let std::result::Result::Ok(transfer_fee_config) =
-        token_mint_unpacked.get_extension::<extension::transfer_fee::TransferFeeConfig>()
-    {
-        return Ok(Some(*transfer_fee_config.get_epoch_fee(epoch)));
-    }
-
-    Ok(None)
-}
-
-#[derive(Debug)]
-pub struct TransferFeeExcludedAmount {
-    pub amount: u64,
-    pub transfer_fee: u64,
-}
-
-pub fn calculate_transfer_fee_excluded_amount(
-    mint_account: &Account,
-    transfer_fee_included_amount: u64,
-    epoch: u64,
-) -> Result<TransferFeeExcludedAmount> {
-    if let Some(epoch_transfer_fee) = get_epoch_transfer_fee(mint_account, epoch)? {
-        let transfer_fee = epoch_transfer_fee
-            .calculate_fee(transfer_fee_included_amount)
-            .context("MathOverflow")?;
-        let transfer_fee_excluded_amount = transfer_fee_included_amount
-            .checked_sub(transfer_fee)
-            .context("MathOverflow")?;
-
-        return Ok(TransferFeeExcludedAmount {
-            amount: transfer_fee_excluded_amount,
-            transfer_fee,
-        });
-    }
-
-    Ok(TransferFeeExcludedAmount {
-        amount: transfer_fee_included_amount,
-        transfer_fee: 0,
-    })
-}
-
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TransferFeeIncludedAmount {
     pub amount: u64,
     pub transfer_fee: u64,
 }
 
-pub fn calculate_transfer_fee_included_amount(
-    mint_account: &Account,
-    transfer_fee_excluded_amount: u64,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TransferFeeExcludedAmount {
+    pub amount: u64,
+    pub transfer_fee: u64,
+}
+
+/// The transfer fee active at `epoch`, if the mint has one. `mint_data` is the
+/// raw account data of an SPL Token or Token-2022 mint.
+pub fn get_epoch_transfer_fee(mint_data: &[u8], epoch: u64) -> Result<Option<TransferFee>> {
+    let mint = StateWithExtensions::<spl_token_2022::state::Mint>::unpack(mint_data)?;
+    Ok(mint
+        .get_extension::<TransferFeeConfig>()
+        .ok()
+        .map(|config| *config.get_epoch_fee(epoch)))
+}
+
+/// What arrives when `transfer_fee_included_amount` is sent.
+pub fn calculate_transfer_fee_excluded_amount(
+    mint_data: &[u8],
     epoch: u64,
-) -> Result<TransferFeeIncludedAmount> {
-    if transfer_fee_excluded_amount == 0 {
-        return Ok(TransferFeeIncludedAmount {
-            amount: 0,
-            transfer_fee: 0,
-        });
-    }
+    transfer_fee_included_amount: u64,
+) -> Result<TransferFeeExcludedAmount> {
+    let transfer_fee = match get_epoch_transfer_fee(mint_data, epoch)? {
+        Some(fee) => fee
+            .calculate_fee(transfer_fee_included_amount)
+            .ok_or(LBError::MathOverflow)?,
+        None => 0,
+    };
+    let amount = transfer_fee_included_amount
+        .checked_sub(transfer_fee)
+        .ok_or(LBError::MathOverflow)?;
 
-    if let Some(epoch_transfer_fee) = get_epoch_transfer_fee(mint_account, epoch)? {
-        let transfer_fee: u64 =
-            if u16::from(epoch_transfer_fee.transfer_fee_basis_points) == MAX_FEE_BASIS_POINTS {
-                u64::from(epoch_transfer_fee.maximum_fee)
-            } else {
-                calculate_inverse_fee(&epoch_transfer_fee, transfer_fee_excluded_amount)
-                    .context("MathOverflow")?
-            };
-
-        let transfer_fee_included_amount = transfer_fee_excluded_amount
-            .checked_add(transfer_fee)
-            .context("MathOverflow")?;
-
-        return Ok(TransferFeeIncludedAmount {
-            amount: transfer_fee_included_amount,
-            transfer_fee,
-        });
-    }
-
-    Ok(TransferFeeIncludedAmount {
-        amount: transfer_fee_excluded_amount,
-        transfer_fee: 0,
+    Ok(TransferFeeExcludedAmount {
+        amount,
+        transfer_fee,
     })
 }
 
-pub fn calculate_pre_fee_amount(transfer_fee: &TransferFee, post_fee_amount: u64) -> Option<u64> {
-    if post_fee_amount == 0 {
-        return Some(0);
-    }
-    let maximum_fee = u64::from(transfer_fee.maximum_fee);
-    let transfer_fee_basis_points = u16::from(transfer_fee.transfer_fee_basis_points) as u128;
-    if transfer_fee_basis_points == 0 {
-        Some(post_fee_amount)
-    } else if transfer_fee_basis_points == ONE_IN_BASIS_POINTS {
-        Some(maximum_fee.checked_add(post_fee_amount)?)
-    } else {
-        let numerator = (post_fee_amount as u128).checked_mul(ONE_IN_BASIS_POINTS)?;
-        let denominator = ONE_IN_BASIS_POINTS.checked_sub(transfer_fee_basis_points)?;
-        let raw_pre_fee_amount = numerator
-            .checked_add(denominator)?
-            .checked_sub(1)?
-            .checked_div(denominator)?;
+/// What has to be sent for `transfer_fee_excluded_amount` to arrive.
+pub fn calculate_transfer_fee_included_amount(
+    mint_data: &[u8],
+    epoch: u64,
+    transfer_fee_excluded_amount: u64,
+) -> Result<TransferFeeIncludedAmount> {
+    let fee = get_epoch_transfer_fee(mint_data, epoch)?;
+    let Some(fee) = fee.filter(|_| transfer_fee_excluded_amount > 0) else {
+        return Ok(TransferFeeIncludedAmount {
+            amount: transfer_fee_excluded_amount,
+            transfer_fee: 0,
+        });
+    };
 
-        if raw_pre_fee_amount.checked_sub(post_fee_amount as u128)? >= maximum_fee as u128 {
-            post_fee_amount.checked_add(maximum_fee)
-        } else {
-            u64::try_from(raw_pre_fee_amount).ok()
+    // The token program's inverse fee is 0 at a 100% rate.
+    let transfer_fee = if u16::from(fee.transfer_fee_basis_points) == MAX_FEE_BASIS_POINTS {
+        u64::from(fee.maximum_fee)
+    } else {
+        fee.calculate_inverse_fee(transfer_fee_excluded_amount)
+            .ok_or(LBError::MathOverflow)?
+    };
+    let amount = transfer_fee_excluded_amount
+        .checked_add(transfer_fee)
+        .ok_or(LBError::MathOverflow)?;
+    require!(
+        fee.calculate_fee(amount) == Some(transfer_fee),
+        LBError::MathOverflow
+    );
+
+    Ok(TransferFeeIncludedAmount {
+        amount,
+        transfer_fee,
+    })
+}
+
+/// The transfer a hook's accounts are resolved for.
+#[derive(Debug, Clone, Copy)]
+pub struct TransferHookContext {
+    pub source: Pubkey,
+    pub destination: Pubkey,
+    pub authority: Pubkey,
+    pub amount: u64,
+}
+
+/// The accounts a transfer of `mint` needs for its transfer hook; empty without
+/// one. `fetch_account_data` reads an account, and its errors are returned as
+/// is.
+pub fn get_extra_account_metas_for_transfer_hook(
+    mint: Pubkey,
+    mint_data: &[u8],
+    context: TransferHookContext,
+    fetch_account_data: impl Fn(Pubkey) -> AccountDataResult,
+) -> std::result::Result<Vec<AccountMeta>, AccountFetchError> {
+    let mint_state = StateWithExtensions::<spl_token_2022::state::Mint>::unpack(mint_data)?;
+    let Some(hook_program_id) = transfer_hook::get_program_id(&mint_state) else {
+        return Ok(vec![]);
+    };
+
+    let mut instruction = spl_token_2022::instruction::transfer_checked(
+        &spl_token_2022::ID,
+        &context.source,
+        &mint,
+        &context.destination,
+        &context.authority,
+        &[],
+        context.amount,
+        mint_state.base.decimals,
+    )?;
+
+    complete(add_extra_account_metas_for_execute(
+        &mut instruction,
+        &hook_program_id,
+        &context.source,
+        &mint,
+        &context.destination,
+        &context.authority,
+        context.amount,
+        |address| ready(fetch_account_data(address)),
+    ))?;
+
+    // The first four are source, mint, destination and authority.
+    Ok(instruction.accounts.split_off(4))
+}
+
+/// Runs a future that only ever waits on ready futures.
+fn complete<T>(future: impl Future<Output = T>) -> T {
+    let mut future = pin!(future);
+    let mut context = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
+            return output;
         }
     }
 }
 
-pub fn calculate_inverse_fee(transfer_fee: &TransferFee, post_fee_amount: u64) -> Option<u64> {
-    let pre_fee_amount = calculate_pre_fee_amount(transfer_fee, post_fee_amount)?;
-    transfer_fee.calculate_fee(pre_fee_amount)
+#[cfg(test)]
+mod tests {
+    use anchor_lang::solana_program::program_pack::Pack;
+    use anchor_spl::token_2022::spl_token_2022::{
+        extension::{
+            transfer_hook::TransferHook, BaseStateWithExtensionsMut, ExtensionType,
+            StateWithExtensionsMut,
+        },
+        state::Mint,
+    };
+    use spl_tlv_account_resolution::{
+        account::ExtraAccountMeta, seeds::Seed, state::ExtraAccountMetaList,
+    };
+    use spl_transfer_hook_interface::{
+        get_extra_account_metas_address, instruction::ExecuteInstruction,
+    };
+
+    use super::*;
+
+    /// A hook may derive its accounts from the transfer's source and
+    /// destination, so they must be the real ones.
+    #[test]
+    fn hook_accounts_follow_the_transfer() {
+        let [hook_program, mint, source, destination, authority] =
+            std::array::from_fn(|_| Pubkey::new_unique());
+
+        let space =
+            ExtensionType::try_calculate_account_len::<Mint>(&[ExtensionType::TransferHook])
+                .unwrap();
+        let mut mint_data = vec![0; space];
+        let mut mint_state =
+            StateWithExtensionsMut::<Mint>::unpack_uninitialized(&mut mint_data).unwrap();
+        mint_state.base = Mint {
+            is_initialized: true,
+            ..Mint::default()
+        };
+        mint_state.pack_base();
+        mint_state.init_account_type().unwrap();
+        mint_state
+            .init_extension::<TransferHook>(true)
+            .unwrap()
+            .program_id = Some(hook_program).try_into().unwrap();
+
+        let extra_metas = [ExtraAccountMeta::new_with_seeds(
+            &[Seed::AccountKey { index: 0 }, Seed::AccountKey { index: 2 }],
+            false,
+            true,
+        )
+        .unwrap()];
+        let mut validation = vec![0; ExtraAccountMetaList::size_of(extra_metas.len()).unwrap()];
+        ExtraAccountMetaList::init::<ExecuteInstruction>(&mut validation, &extra_metas).unwrap();
+
+        let metas = get_extra_account_metas_for_transfer_hook(
+            mint,
+            &mint_data,
+            TransferHookContext {
+                source,
+                destination,
+                authority,
+                amount: 100,
+            },
+            |_| Ok(Some(validation.clone())),
+        )
+        .unwrap();
+
+        let derived =
+            Pubkey::find_program_address(&[source.as_ref(), destination.as_ref()], &hook_program).0;
+        assert_eq!(metas[0], AccountMeta::new(derived, false));
+        assert_eq!(
+            metas[2].pubkey,
+            get_extra_account_metas_address(&mint, &hook_program)
+        );
+    }
+
+    #[test]
+    fn a_legacy_mint_needs_no_hook_accounts() {
+        let mut mint_data = vec![0; Mint::LEN];
+        Mint {
+            is_initialized: true,
+            ..Mint::default()
+        }
+        .pack_into_slice(&mut mint_data);
+
+        let context = TransferHookContext {
+            source: Pubkey::new_unique(),
+            destination: Pubkey::new_unique(),
+            authority: Pubkey::new_unique(),
+            amount: 1,
+        };
+        let metas = get_extra_account_metas_for_transfer_hook(
+            Pubkey::new_unique(),
+            &mint_data,
+            context,
+            |_| Ok(None),
+        )
+        .unwrap();
+        assert!(metas.is_empty());
+    }
 }

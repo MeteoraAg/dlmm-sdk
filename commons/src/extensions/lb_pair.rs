@@ -1,331 +1,289 @@
-use crate::*;
-use anchor_spl::token::spl_token;
-use anchor_spl::token_2022::spl_token_2022;
+use anchor_lang::{prelude::*, solana_program::pubkey::Pubkey};
+use anchor_spl::{token::spl_token, token_2022::spl_token_2022};
 use ruint::aliases::U1024;
-use solana_sdk::pubkey::Pubkey;
-use std::ops::Deref;
-use std::ops::Shl;
-use std::ops::Shr;
 
-pub trait LbPairExtension {
-    fn bitmap_range() -> (i32, i32);
-    fn get_bin_array_offset(bin_array_index: i32) -> usize;
+use crate::{
+    dlmm::accounts::{BinArray, BinArrayBitmapExtension, LbPair},
+    safe_mul_div_cast_from_u64_to_u64, FunctionType, LBError, PairStatus, PairType, Rounding,
+    TokenProgramFlags, BASIS_POINT_MAX, BIN_ARRAY_BITMAP_SIZE, FEE_DENOMINATOR, MAX_FEE_RATE,
+};
 
-    fn status(&self) -> Result<PairStatus>;
-    fn pair_type(&self) -> Result<PairType>;
-    fn activation_type(&self) -> Result<ActivationType>;
-    fn compute_fee(&self, amount: u64) -> Result<u64>;
-    fn get_total_fee(&self) -> Result<u128>;
-    fn get_base_fee(&self) -> Result<u128>;
-    fn get_variable_fee(&self) -> Result<u128>;
-    fn get_token_programs(&self) -> Result<[Pubkey; 2]>;
-    fn compute_variable_fee(&self, volatility_accumulator: u32) -> Result<u128>;
-    fn compute_protocol_fee(&self, fee_amount: u64) -> Result<u64>;
-    fn compute_fee_from_amount(&self, amount_with_fees: u64) -> Result<u64>;
-    fn is_overflow_default_bin_array_bitmap(&self, bin_array_index: i32) -> bool;
-    fn next_bin_array_index_with_liquidity_internal(
-        &self,
-        swap_for_y: bool,
-        start_array_index: i32,
-    ) -> Result<(i32, bool)>;
-
-    fn update_references(&mut self, current_timestamp: i64) -> Result<()>;
-    fn update_volatility_accumulator(&mut self) -> Result<()>;
-    fn advance_active_bin(&mut self, swap_for_y: bool) -> Result<()>;
-
-    /// Whether this pair supports limit orders based on its function_type and reward configuration.
-    fn is_support_limit_order(&self) -> bool;
-
-    /// Whether the fee is charged on the input token for the given swap direction.
-    fn fee_on_input(&self, swap_for_y: bool) -> bool;
-}
-
-impl LbPairExtension for LbPair {
-    fn status(&self) -> Result<PairStatus> {
-        Ok(self.status.try_into()?)
+impl LbPair {
+    pub fn status(&self) -> Result<PairStatus> {
+        Ok(PairStatus::try_from(self.status).map_err(|_| LBError::TypeCastFailed)?)
     }
 
-    fn get_token_programs(&self) -> Result<[Pubkey; 2]> {
-        let mut token_programs_id = [Pubkey::default(); 2];
+    pub fn pair_type(&self) -> Result<PairType> {
+        Ok(PairType::try_from(self.pair_type).map_err(|_| LBError::InvalidPoolType)?)
+    }
 
-        for (i, token_program_flag) in [
-            self.token_mint_x_program_flag,
-            self.token_mint_y_program_flag,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let flag: TokenProgramFlagWrapper = token_program_flag.try_into()?;
-            let token_program_id = match flag.deref() {
+    /// A pair supports either limit orders or liquidity mining, never both.
+    pub fn is_support_limit_order(&self) -> Result<bool> {
+        let function_type = FunctionType::try_from(self.parameters.function_type)
+            .map_err(|_| LBError::TypeCastFailed)?;
+
+        Ok(match function_type {
+            FunctionType::Undetermined => self
+                .reward_infos
+                .iter()
+                .all(|reward| reward.mint == Pubkey::default()),
+            FunctionType::LiquidityMining => false,
+            FunctionType::LimitOrder => true,
+        })
+    }
+
+    /// The token programs of mint X and mint Y.
+    pub fn get_token_programs(&self) -> Result<[Pubkey; 2]> {
+        let token_program = |flag| -> Result<Pubkey> {
+            let flag = TokenProgramFlags::try_from(flag).map_err(|_| LBError::TypeCastFailed)?;
+            Ok(match flag {
                 TokenProgramFlags::TokenProgram => spl_token::ID,
                 TokenProgramFlags::TokenProgram2022 => spl_token_2022::ID,
-            };
-            token_programs_id[i] = token_program_id;
-        }
+            })
+        };
 
-        Ok(token_programs_id)
+        Ok([
+            token_program(self.token_mint_x_program_flag)?,
+            token_program(self.token_mint_y_program_flag)?,
+        ])
     }
 
-    fn pair_type(&self) -> Result<PairType> {
-        Ok(self.pair_type.try_into()?)
+    pub fn swap_for_y(&self, out_token_mint: Pubkey) -> bool {
+        out_token_mint == self.token_y_mint
     }
 
-    fn activation_type(&self) -> Result<ActivationType> {
-        Ok(self.activation_type.try_into()?)
-    }
-
-    fn update_references(&mut self, current_timestamp: i64) -> Result<()> {
-        let v_params = &mut self.v_parameters;
-        let s_params = &self.parameters;
-
-        let elapsed = current_timestamp
-            .checked_sub(v_params.last_update_timestamp)
-            .context("overflow")?;
-
-        // Not high frequency trade
-        if elapsed >= s_params.filter_period as i64 {
-            // Update active id of last transaction
-            v_params.index_reference = self.active_id;
-            // filter period < t < decay_period. Decay time window.
-            if elapsed < s_params.decay_period as i64 {
-                let volatility_reference = v_params
-                    .volatility_accumulator
-                    .checked_mul(s_params.reduction_factor as u32)
-                    .context("overflow")?
-                    .checked_div(BASIS_POINT_MAX as u32)
-                    .context("overflow")?;
-
-                v_params.volatility_reference = volatility_reference;
-            }
-            // Out of decay time window
-            else {
-                v_params.volatility_reference = 0;
-            }
-        }
-
-        Ok(())
-    }
-
-    fn update_volatility_accumulator(&mut self) -> Result<()> {
-        let v_params = &mut self.v_parameters;
-        let s_params = &self.parameters;
-
-        let delta_id = i64::from(v_params.index_reference)
-            .checked_sub(self.active_id.into())
-            .context("overflow")?
-            .unsigned_abs();
-
-        let volatility_accumulator = u64::from(v_params.volatility_reference)
-            .checked_add(
-                delta_id
-                    .checked_mul(BASIS_POINT_MAX as u64)
-                    .context("overflow")?,
-            )
-            .context("overflow")?;
-
-        v_params.volatility_accumulator = std::cmp::min(
-            volatility_accumulator,
-            s_params.max_volatility_accumulator.into(),
-        )
-        .try_into()
-        .context("overflow")?;
-
-        Ok(())
-    }
-
-    fn get_base_fee(&self) -> Result<u128> {
-        Ok(u128::from(self.parameters.base_factor)
-            .checked_mul(self.bin_step.into())
-            .context("overflow")?
-            .checked_mul(10u128)
-            .context("overflow")?
-            .checked_mul(10u128.pow(self.parameters.base_fee_power_factor.into()))
-            .context("overflow")?)
-    }
-
-    fn get_variable_fee(&self) -> Result<u128> {
-        self.compute_variable_fee(self.v_parameters.volatility_accumulator)
-    }
-
-    fn compute_variable_fee(&self, volatility_accumulator: u32) -> Result<u128> {
-        if self.parameters.variable_fee_control > 0 {
-            let volatility_accumulator: u128 = volatility_accumulator.into();
-            let bin_step: u128 = self.bin_step.into();
-            let variable_fee_control: u128 = self.parameters.variable_fee_control.into();
-
-            let square_vfa_bin = volatility_accumulator
-                .checked_mul(bin_step)
-                .context("overflow")?
-                .checked_pow(2)
-                .context("overflow")?;
-
-            let v_fee = variable_fee_control
-                .checked_mul(square_vfa_bin)
-                .context("overflow")?;
-
-            let scaled_v_fee = v_fee
-                .checked_add(99_999_999_999)
-                .context("overflow")?
-                .checked_div(100_000_000_000)
-                .context("overflow")?;
-
-            return Ok(scaled_v_fee);
-        }
-
-        Ok(0)
-    }
-
-    fn get_total_fee(&self) -> Result<u128> {
-        let total_fee_rate = self
-            .get_base_fee()?
-            .checked_add(self.get_variable_fee()?)
-            .context("overflow")?;
-        let total_fee_rate_cap = std::cmp::min(total_fee_rate, MAX_FEE_RATE.into());
-        Ok(total_fee_rate_cap)
-    }
-
-    fn compute_fee(&self, amount: u64) -> Result<u64> {
-        let total_fee_rate = self.get_total_fee()?;
-        let denominator = u128::from(FEE_PRECISION)
-            .checked_sub(total_fee_rate)
-            .context("overflow")?;
-
-        // Ceil division
-        let fee = u128::from(amount)
-            .checked_mul(total_fee_rate)
-            .context("overflow")?
-            .checked_add(denominator)
-            .context("overflow")?
-            .checked_sub(1)
-            .context("overflow")?;
-
-        let scaled_down_fee = fee.checked_div(denominator).context("overflow")?;
-
-        Ok(scaled_down_fee.try_into().context("overflow")?)
-    }
-
-    fn advance_active_bin(&mut self, swap_for_y: bool) -> Result<()> {
+    pub fn advance_active_bin(&mut self, swap_for_y: bool) -> Result<()> {
         let next_active_bin_id = if swap_for_y {
             self.active_id.checked_sub(1)
         } else {
             self.active_id.checked_add(1)
         }
-        .context("overflow")?;
+        .ok_or(LBError::MathOverflow)?;
 
-        ensure!(
-            (MIN_BIN_ID..=MAX_BIN_ID).contains(&next_active_bin_id),
-            "Insufficient liquidity"
+        require!(
+            next_active_bin_id >= self.parameters.min_bin_id
+                && next_active_bin_id <= self.parameters.max_bin_id,
+            LBError::PairInsufficientLiquidity
         );
-
         self.active_id = next_active_bin_id;
 
         Ok(())
     }
 
-    fn compute_protocol_fee(&self, fee_amount: u64) -> Result<u64> {
-        let protocol_fee = u128::from(fee_amount)
-            .checked_mul(self.parameters.protocol_share.into())
-            .context("overflow")?
-            .checked_div(BASIS_POINT_MAX as u128)
-            .context("overflow")?;
-
-        Ok(protocol_fee.try_into().context("overflow")?)
+    /// In `FEE_DENOMINATOR` units, as are the other fee rates.
+    pub fn get_base_fee(&self) -> Result<u128> {
+        let fee = u128::from(self.parameters.base_factor)
+            .checked_mul(self.bin_step.into())
+            .and_then(|fee| fee.checked_mul(10))
+            .and_then(|fee| {
+                fee.checked_mul(10u128.pow(self.parameters.base_fee_power_factor.into()))
+            })
+            .ok_or(LBError::MathOverflow)?;
+        Ok(fee)
     }
 
-    fn compute_fee_from_amount(&self, amount_with_fees: u64) -> Result<u64> {
-        let total_fee_rate = self.get_total_fee()?;
-
-        let fee_amount = u128::from(amount_with_fees)
-            .checked_mul(total_fee_rate)
-            .context("overflow")?
-            .checked_add((FEE_PRECISION - 1).into())
-            .context("overflow")?;
-
-        let scaled_down_fee = fee_amount
-            .checked_div(FEE_PRECISION.into())
-            .context("overflow")?;
-
-        Ok(scaled_down_fee.try_into().context("overflow")?)
-    }
-
-    fn bitmap_range() -> (i32, i32) {
-        (-BIN_ARRAY_BITMAP_SIZE, BIN_ARRAY_BITMAP_SIZE - 1)
-    }
-
-    fn is_overflow_default_bin_array_bitmap(&self, bin_array_index: i32) -> bool {
-        let (min_bitmap_id, max_bitmap_id) = Self::bitmap_range();
-        bin_array_index > max_bitmap_id || bin_array_index < min_bitmap_id
-    }
-
-    fn get_bin_array_offset(bin_array_index: i32) -> usize {
-        (bin_array_index + BIN_ARRAY_BITMAP_SIZE) as usize
-    }
-
-    fn is_support_limit_order(&self) -> bool {
-        let Some(function_type) = FunctionType::try_from(self.parameters.function_type).ok() else {
-            return false;
-        };
-        match function_type {
-            FunctionType::LimitOrder => true,
-            FunctionType::LiquidityMining => false,
-            FunctionType::Undetermined => self
-                .reward_infos
-                .iter()
-                .all(|r| r.mint == Pubkey::default()),
+    pub fn get_variable_fee(&self) -> Result<u128> {
+        if self.parameters.variable_fee_control == 0 {
+            return Ok(0);
         }
+
+        let fee = u128::from(self.v_parameters.volatility_accumulator)
+            .checked_mul(self.bin_step.into())
+            .and_then(|va_bin| va_bin.checked_pow(2))
+            .and_then(|square| square.checked_mul(self.parameters.variable_fee_control.into()))
+            .and_then(|fee| fee.checked_add(99_999_999_999))
+            .ok_or(LBError::MathOverflow)?;
+        Ok(fee / 100_000_000_000)
     }
 
-    fn fee_on_input(&self, swap_for_y: bool) -> bool {
-        let Some(mode) = CollectFeeMode::try_from(self.parameters.collect_fee_mode).ok() else {
-            return true;
-        };
-        match mode {
-            CollectFeeMode::InputOnly => true,
-            CollectFeeMode::OnlyY => !swap_for_y,
+    pub fn get_total_fee(&self) -> Result<u128> {
+        let total_fee = self
+            .get_base_fee()?
+            .checked_add(self.get_variable_fee()?)
+            .ok_or(LBError::MathOverflow)?;
+        Ok(total_fee.min(MAX_FEE_RATE.into()))
+    }
+
+    pub fn get_total_trading_fee_numerator(&self) -> Result<u64> {
+        Ok(u64::try_from(self.get_total_fee()?).map_err(|_| LBError::TypeCastFailed)?)
+    }
+
+    /// The fee on top of an amount that does not include it.
+    pub fn compute_fee(&self, amount: u64) -> Result<u64> {
+        let total_fee = self.get_total_trading_fee_numerator()?;
+        let denominator = FEE_DENOMINATOR
+            .checked_sub(total_fee)
+            .ok_or(LBError::MathOverflow)?;
+        safe_mul_div_cast_from_u64_to_u64(amount, total_fee, denominator, Rounding::Up)
+    }
+
+    /// The fee inside an amount that includes it.
+    pub fn compute_fee_from_amount(&self, amount_with_fees: u64) -> Result<u64> {
+        safe_mul_div_cast_from_u64_to_u64(
+            amount_with_fees,
+            self.get_total_trading_fee_numerator()?,
+            FEE_DENOMINATOR,
+            Rounding::Up,
+        )
+    }
+
+    pub fn compute_protocol_fee(&self, fee_amount: u64) -> Result<u64> {
+        safe_mul_div_cast_from_u64_to_u64(
+            fee_amount,
+            self.parameters.protocol_share.into(),
+            BASIS_POINT_MAX.into(),
+            Rounding::Down,
+        )
+    }
+
+    /// Starts the volatility state of a swap made at `current_timestamp`.
+    pub fn update_references(&mut self, current_timestamp: i64) -> Result<()> {
+        let elapsed = current_timestamp
+            .checked_sub(self.v_parameters.last_update_timestamp)
+            .ok_or(LBError::MathOverflow)?;
+
+        if elapsed >= i64::from(self.parameters.filter_period) {
+            self.v_parameters.index_reference = self.active_id;
+
+            if elapsed < i64::from(self.parameters.decay_period) {
+                let volatility_reference = self
+                    .v_parameters
+                    .volatility_accumulator
+                    .checked_mul(self.parameters.reduction_factor.into())
+                    .ok_or(LBError::MathOverflow)?;
+                self.v_parameters.volatility_reference =
+                    volatility_reference / u32::from(BASIS_POINT_MAX);
+            } else {
+                self.v_parameters.volatility_reference = 0;
+            }
         }
+
+        Ok(())
     }
 
-    fn next_bin_array_index_with_liquidity_internal(
+    /// Sets the volatility of the active bin, before its liquidity is swapped.
+    pub fn update_volatility_accumulator(&mut self) -> Result<()> {
+        let delta_id = (i64::from(self.v_parameters.index_reference) - i64::from(self.active_id))
+            .unsigned_abs();
+        let volatility_accumulator = delta_id
+            .checked_mul(BASIS_POINT_MAX.into())
+            .and_then(|delta| delta.checked_add(self.v_parameters.volatility_reference.into()))
+            .ok_or(LBError::MathOverflow)?;
+
+        let max = self.parameters.max_volatility_accumulator;
+        self.v_parameters.volatility_accumulator = volatility_accumulator.min(max.into()) as u32;
+
+        Ok(())
+    }
+
+    /// Whether the bin array is tracked by the bitmap extension, not the pair.
+    pub fn is_overflow_default_bin_array_bitmap(&self, bin_array_index: i32) -> bool {
+        !(-BIN_ARRAY_BITMAP_SIZE..BIN_ARRAY_BITMAP_SIZE).contains(&bin_array_index)
+    }
+
+    fn get_next_bin_array_index_with_liquidity_internal(
         &self,
         swap_for_y: bool,
         start_array_index: i32,
-    ) -> Result<(i32, bool)> {
-        let bin_array_bitmap = U1024::from_limbs(self.bin_array_bitmap);
-        let array_offset: usize = Self::get_bin_array_offset(start_array_index);
-        let (min_bitmap_id, max_bitmap_id) = LbPair::bitmap_range();
-        if swap_for_y {
-            let bitmap_range: usize = max_bitmap_id
-                .checked_sub(min_bitmap_id)
-                .context("overflow")?
-                .try_into()
-                .context("overflow")?;
-            let offset_bit_map =
-                bin_array_bitmap.shl(bitmap_range.checked_sub(array_offset).context("overflow")?);
+    ) -> (i32, bool) {
+        let bitmap = U1024::from_limbs(self.bin_array_bitmap);
+        let offset = (start_array_index + BIN_ARRAY_BITMAP_SIZE) as usize;
 
-            if offset_bit_map.eq(&U1024::ZERO) {
-                Ok((min_bitmap_id.checked_sub(1).context("overflow")?, false))
+        if swap_for_y {
+            let shifted = bitmap << (U1024::BITS - 1 - offset);
+            if shifted == U1024::ZERO {
+                (-BIN_ARRAY_BITMAP_SIZE - 1, false)
             } else {
-                let next_bit = offset_bit_map.leading_zeros();
-                Ok((
-                    start_array_index
-                        .checked_sub(next_bit as i32)
-                        .context("overflow")?,
-                    true,
-                ))
+                (start_array_index - shifted.leading_zeros() as i32, true)
             }
         } else {
-            let offset_bit_map = bin_array_bitmap.shr(array_offset);
-            if offset_bit_map.eq(&U1024::ZERO) {
-                Ok((max_bitmap_id.checked_add(1).context("overflow")?, false))
+            let shifted = bitmap >> offset;
+            if shifted == U1024::ZERO {
+                (BIN_ARRAY_BITMAP_SIZE, false)
             } else {
-                let next_bit = offset_bit_map.trailing_zeros();
-                Ok((
-                    start_array_index
-                        .checked_add(next_bit as i32)
-                        .context("overflow")?,
-                    true,
-                ))
+                (start_array_index + shifted.trailing_zeros() as i32, true)
             }
         }
+    }
+
+    fn shift_active_bin(&mut self, swap_for_y: bool, bin_array_index: i32) -> Result<()> {
+        let (lower_bin_id, upper_bin_id) =
+            BinArray::get_bin_array_lower_upper_bin_id(bin_array_index)?;
+        self.active_id = if swap_for_y {
+            upper_bin_id
+        } else {
+            lower_bin_id
+        };
+        Ok(())
+    }
+
+    fn next_bin_array_index_with_liquidity_from_extension(
+        swap_for_y: bool,
+        bin_array_index: i32,
+        bitmap_extension: Option<&BinArrayBitmapExtension>,
+    ) -> Result<(i32, bool)> {
+        bitmap_extension
+            .ok_or(LBError::BitmapExtensionAccountIsNotProvided)?
+            .next_bin_array_index_with_liquidity(swap_for_y, bin_array_index)
+    }
+
+    fn next_bin_array_index_from_internal_to_extension(
+        &mut self,
+        swap_for_y: bool,
+        current_array_index: i32,
+        start_array_index: i32,
+        bitmap_extension: Option<&BinArrayBitmapExtension>,
+    ) -> Result<()> {
+        let (mut bin_array_index, is_non_zero) =
+            self.get_next_bin_array_index_with_liquidity_internal(swap_for_y, start_array_index);
+        if !is_non_zero {
+            (bin_array_index, _) = Self::next_bin_array_index_with_liquidity_from_extension(
+                swap_for_y,
+                bin_array_index,
+                bitmap_extension,
+            )?;
+        }
+        if current_array_index != bin_array_index {
+            self.shift_active_bin(swap_for_y, bin_array_index)?;
+        }
+        Ok(())
+    }
+
+    /// Moves `active_id` to the edge of the next bin array with liquidity, or
+    /// leaves it where it is when its own bin array has some.
+    pub fn next_bin_array_index_with_liquidity(
+        &mut self,
+        swap_for_y: bool,
+        bitmap_extension: Option<&BinArrayBitmapExtension>,
+    ) -> Result<()> {
+        let start_array_index = BinArray::bin_id_to_bin_array_index(self.active_id)?;
+
+        if !self.is_overflow_default_bin_array_bitmap(start_array_index) {
+            return self.next_bin_array_index_from_internal_to_extension(
+                swap_for_y,
+                start_array_index,
+                start_array_index,
+                bitmap_extension,
+            );
+        }
+
+        let (bin_array_index, is_non_zero) =
+            Self::next_bin_array_index_with_liquidity_from_extension(
+                swap_for_y,
+                start_array_index,
+                bitmap_extension,
+            )?;
+        if !is_non_zero {
+            return self.next_bin_array_index_from_internal_to_extension(
+                swap_for_y,
+                start_array_index,
+                bin_array_index,
+                bitmap_extension,
+            );
+        }
+        if start_array_index != bin_array_index {
+            self.shift_active_bin(swap_for_y, bin_array_index)?;
+        }
+        Ok(())
     }
 }
