@@ -35,8 +35,8 @@ import {
   derivePresetParameter2,
   deriveReserve,
 } from "../src/helpers";
-import { computeBaseFactorFromFeeBps } from "../src/helpers/math";
-import { wrapPosition } from "../src/helpers/positions";
+import { computeBaseFactorFromFeeBps } from "../src/math";
+import { wrapPosition } from "../src/helpers";
 import IDL from "../src/idl/dlmm.json";
 import { DLMM } from "../src/dlmm";
 import {

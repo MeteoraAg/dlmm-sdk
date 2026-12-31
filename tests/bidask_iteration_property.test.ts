@@ -1,7 +1,7 @@
 import Decimal from "decimal.js";
 import { MAX_BIN_ID_PER_BIN_STEP, U64_MAX } from "../src/constants";
-import { findBaseDeltaX } from "../src/helpers/rebalance/liquidity_strategy/bidAsk";
-import { getAmountInBinsAskSide } from "../src/helpers/rebalance/rebalancePosition";
+import { findBaseDeltaX } from "../src/math/liquidityStrategy/bidAsk";
+import { getAmountInBinsAskSide } from "../src/helpers";
 
 // Sample of on-chain preset bin steps (the program's PRESET_BIN_STEP; not exposed in the TS SDK).
 const BIN_STEPS = [1, 2, 4, 5, 8, 10, 15, 20, 25, 50, 60, 100];

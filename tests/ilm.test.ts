@@ -9,8 +9,8 @@ import {
   deriveCustomizablePermissionlessLbPair,
   deriveTokenBadge,
   getBinArrayLowerUpperBinId,
-  getPriceOfBinByBinId,
 } from "../src/helpers";
+import { getPriceOfBinByBinId } from "../src/math";
 import { DLMM } from "../src/dlmm";
 import { ActivationType } from "../src/types";
 import {

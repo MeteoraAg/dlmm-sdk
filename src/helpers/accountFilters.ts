@@ -1,12 +1,12 @@
 import {
-  getBase58Decoder,
-  getU16Encoder,
-  getU8Encoder,
   type Address,
   type Base58EncodedBytes,
+  getBase58Decoder,
   type GetProgramAccountsMemcmpFilter,
+  getU16Encoder,
+  getU8Encoder,
 } from "@solana/kit";
-import { getAccountDiscriminator } from ".";
+import { getAccountDiscriminator } from "./accounts";
 
 const base58Decoder = getBase58Decoder();
 

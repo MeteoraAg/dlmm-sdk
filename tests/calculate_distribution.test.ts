@@ -12,7 +12,7 @@ import {
   calculateSpotDistribution,
   toAmountsBothSideByStrategy,
   toWeightDistribution,
-} from "../src/helpers";
+} from "../src/math";
 import { Clock, ClockLayout, StrategyType } from "../src/types";
 import {
   createMint,

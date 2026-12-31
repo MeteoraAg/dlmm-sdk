@@ -1,17 +1,18 @@
 import {
+  type AccountMeta,
   AccountRole,
+  type Address,
   getAddressEncoder,
   getProgramDerivedAddress,
-  type AccountMeta,
-  type Address,
 } from "@solana/kit";
 import {
   BIN_ARRAY_BITMAP_SIZE,
-  DEFAULT_BIN_PER_POSITION,
   DEFAULT_ADDRESS,
+  DEFAULT_BIN_PER_POSITION,
   EXTENSION_BINARRAY_BITMAP_SIZE,
   MAX_BIN_ARRAY_SIZE,
 } from "../constants";
+import { getPositionCount } from "../math/binDistribution";
 import {
   Bin,
   BinArray,
@@ -23,9 +24,8 @@ import {
   RewardInfo,
 } from "../types";
 import { deriveBinArray } from "./derive";
-import { getPositionCount } from "./math";
-import { getBinArrayIndexesCoverage } from "./positions";
-import { TokenScale } from "./token_2022";
+import { getBinArrayIndexesCoverage } from "./position";
+import { TokenScale } from "./token2022";
 
 /** private */
 function internalBitmapRange() {

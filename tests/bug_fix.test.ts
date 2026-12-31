@@ -17,6 +17,7 @@ import {
 import Decimal from "decimal.js";
 import type { LiteSVM } from "litesvm";
 import { DLMM } from "../src/dlmm";
+import { binArraysToBeCreate, getBins } from "../src/services/bins";
 import {
   BIN_ARRAY_FEE,
   CollectFeeMode,
@@ -30,7 +31,6 @@ import {
 import {
   binIdToBinArrayIndex,
   calculatePositionSize,
-  calculateSpotDistribution,
   deriveBinArray,
   deriveBinArrayBitmapExtension,
   deriveCustomizablePermissionlessLbPair,
@@ -41,16 +41,19 @@ import {
   derivePresetParameterWithIndex,
   deriveTokenBadge,
   encodePositionPermissions,
-  fromWeightDistributionToAmount,
   getBinArrayLowerUpperBinId,
-  getPriceOfBinByBinId,
-  getQPriceFromId,
   getTokenDecimals,
-  toAmountsBothSideByStrategy,
   wrapPosition,
 } from "../src/helpers";
-import { getExtraAccountMetasForTransferHook } from "../src/helpers/token_2022";
-import { pow } from "../src/helpers/u64xu64_math";
+import {
+  calculateSpotDistribution,
+  fromWeightDistributionToAmount,
+  getPriceOfBinByBinId,
+  getQPriceFromId,
+  toAmountsBothSideByStrategy,
+} from "../src/math";
+import { getExtraAccountMetasForTransferHook } from "../src/helpers";
+import { pow } from "../src/math/u64x64";
 import {
   ActivationType,
   type BinLiquidity,
@@ -1022,7 +1025,8 @@ describe("Bug fixes", () => {
       if (!account.exists) throw new Error("bin array missing");
       const binArray = decodeBinArray(account).data;
 
-      const bins: BinLiquidity[] = await (dlmm as any).getBins(
+      const bins: BinLiquidity[] = await getBins(
+        dlmm,
         dlmm.pubkey,
         0,
         10,
@@ -1033,7 +1037,7 @@ describe("Bug fixes", () => {
       );
       expect(bins.some((bin) => bin.xAmount !== 0n)).toBe(true);
 
-      const missing = await (dlmm as any).binArraysToBeCreate(-1n, 1n);
+      const missing = await binArraysToBeCreate(dlmm, -1n, 1n);
       const expected = await Promise.all(
         [-1n, 1n].map(
           async (index) =>

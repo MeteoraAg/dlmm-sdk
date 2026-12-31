@@ -37,8 +37,9 @@ import {
 import {
   buildLiquidityStrategyParameters,
   getLiquidityStrategyParameterBuilder,
-} from "../src/helpers/rebalance";
+} from "../src/math";
 import { DLMM } from "../src/dlmm";
+import { quoteBinArrayAccountsRentalCost } from "../src/services/rebalance";
 import { LbPosition, StrategyType } from "../src/types";
 import {
   fetchMaybePresetParameter2,
@@ -1178,10 +1179,12 @@ describe("Rebalance", () => {
       deltaY: 0n,
     };
     const quoteBitmap = () =>
-      (dlmm as any).quoteBinArrayAccountsRentalCost(
+      quoteBinArrayAccountsRentalCost(
+        dlmm,
         [{ ...farDeposit, bitFlag: 0, favorXInActiveId: false }],
         [],
         activeId,
+        [],
       );
     expect((await quoteBitmap()).bitmapExtensionCost).toBe(
       BIN_ARRAY_BITMAP_FEE,

@@ -1,5 +1,5 @@
 import IDL from "./idl/dlmm.json";
-import { isLbClmmError } from "./generated/errors/lbClmm";
+import { isLbClmmError } from "./generated";
 
 type TransactionMessageLike = Parameters<typeof isLbClmmError>[1];
 

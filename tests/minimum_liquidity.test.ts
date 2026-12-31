@@ -10,8 +10,8 @@ import {
   type BinDepositState,
   deriveCustomizablePermissionlessLbPair,
   findBinsBelowMinimumLiquidity,
-  toAmountsBothSideByStrategy,
 } from "../src/helpers";
+import { toAmountsBothSideByStrategy } from "../src/math";
 import { type Clock, type LbPair, StrategyType } from "../src/types";
 import {
   createAndFundWallet,

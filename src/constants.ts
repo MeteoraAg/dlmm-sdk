@@ -1,6 +1,6 @@
+import Decimal from "decimal.js";
 import { address } from "@solana/kit";
 import IDL from "./idl/dlmm.json";
-import Decimal from "decimal.js";
 
 export const DEFAULT_ADDRESS = address("11111111111111111111111111111111");
 

@@ -51,11 +51,11 @@ import {
   deriveLbPairWithPresetParamWithIndexKey,
   derivePresetParameterWithIndex,
   deriveTokenBadge,
-  toAmountsBothSideByStrategy,
   wrapSOLInstruction,
   type Opt,
 } from "../src/helpers";
-import { calculateTransferFeeExcludedAmount } from "../src/helpers/token_2022";
+import { toAmountsBothSideByStrategy } from "../src/math";
+import { calculateTransferFeeExcludedAmount } from "../src/helpers";
 import {
   ActivationType,
   BinAndAmount,

@@ -12,14 +12,11 @@ import { SYSTEM_PROGRAM_ADDRESS } from "@solana-program/system";
 import type { LiteSVM } from "litesvm";
 import { LbPosition, PositionData } from "../src/types";
 import { DLMM } from "../src/dlmm";
-import { RebalancePosition } from "../src/helpers/rebalance";
+import { RebalancePosition } from "../src/helpers";
 import babar from "babar";
 import Decimal from "decimal.js";
-import {
-  deriveOperator,
-  getBinArrayLowerUpperBinId,
-  getPriceOfBinByBinId,
-} from "../src/helpers";
+import { deriveOperator, getBinArrayLowerUpperBinId } from "../src/helpers";
+import { getPriceOfBinByBinId } from "../src/math";
 import { binArrayLbPairFilter } from "../src/helpers/accountFilters";
 import {
   BIN_ARRAY_DISCRIMINATOR,

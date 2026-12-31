@@ -1,8 +1,8 @@
 import Decimal from "decimal.js";
-import { DynamicOracle, Observation } from "../src/helpers/oracle/wrapper";
+import { DynamicOracle, Observation } from "../src/helpers";
 import { DEFAULT_ADDRESS } from "../src/constants";
 import { ORACLE_DISCRIMINATOR, Oracle } from "../src/generated";
-import { getPriceOfBinByBinId } from "../src/helpers/weight";
+import { getPriceOfBinByBinId } from "../src/math";
 
 function obs(
   cumulative: number,

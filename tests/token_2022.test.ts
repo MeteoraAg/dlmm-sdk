@@ -13,7 +13,7 @@ import {
   calculateTransferFeeIncludedAmount,
   getExtraAccountMetasForTransferHook,
   getMultipleMintsExtraAccountMetasForTransferHook,
-} from "../src/helpers/token_2022";
+} from "../src/helpers";
 import {
   createExtraAccountMetaListAndCounter,
   createSvmRpc,

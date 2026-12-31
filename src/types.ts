@@ -1,23 +1,23 @@
+import Decimal from "decimal.js";
+import { type Mint } from "@solana-program/token-2022";
 import {
-  getI64Decoder,
-  getStructDecoder,
-  getU64Decoder,
-  address,
   type Account,
   type AccountMeta,
   type Address,
+  address,
+  type EncodedAccount,
   type GetAccountInfoApi,
+  getI64Decoder,
   type GetMinimumBalanceForRentExemptionApi,
   type GetMultipleAccountsApi,
   type GetProgramAccountsApi,
-  type EncodedAccount,
+  getStructDecoder,
+  getU64Decoder,
   type Instruction,
   type Rpc,
   type TransactionSigner,
 } from "@solana/kit";
-import type { Mint } from "@solana-program/token-2022";
 import {
-  StrategyType as GeneratedStrategyType,
   type AddLiquidityParamsArgs,
   type Bin,
   type BinArray,
@@ -48,18 +48,18 @@ import {
   type ResizeSide as GeneratedResizeSide,
   type RewardInfo,
   type StrategyParameters as GeneratedStrategyParameters,
+  StrategyType as GeneratedStrategyType,
   type UserRewardInfo,
 } from "./generated";
+import { decodeRewardPerTokenStored } from "./helpers/binArray";
+import { isSupportLimitOrder } from "./helpers/lbPair";
+import { ParsedLimitOrder } from "./helpers/limitOrder";
 import {
-  decodeRewardPerTokenStored,
-  getPriceOfBinByBinId,
-  isSupportLimitOrder,
-  TokenScale,
-} from "./helpers";
-import Decimal from "decimal.js";
-import { RebalancePosition, SimulateRebalanceResp } from "./helpers/rebalance";
-import { FunctionType } from "./constants";
-import { ParsedLimitOrder } from "./helpers/limitOrders";
+  RebalancePosition,
+  SimulateRebalanceResp,
+} from "./helpers/rebalancePosition";
+import { TokenScale } from "./helpers/token2022";
+import { getPriceOfBinByBinId } from "./math/price";
 
 export type DlmmRpc = Rpc<
   GetAccountInfoApi &

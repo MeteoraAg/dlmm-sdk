@@ -1,17 +1,19 @@
 import babar from "babar";
 import { SCALE_OFFSET } from "../src/constants";
-import { getQPriceFromId } from "../src/helpers/math";
+import { getQPriceFromId } from "../src/math";
 import {
   AmountIntoBin,
+  RebalancePosition,
+  toAmountIntoBins,
+} from "../src/helpers";
+import {
   buildLiquidityStrategyParameters,
   getAutoFillAmountByRebalancedPosition,
   getLiquidityStrategyParameterBuilder,
-  RebalancePosition,
   suggestBalancedXParametersFromY,
   suggestBalancedYParametersFromX,
-  toAmountIntoBins,
-} from "../src/helpers/rebalance";
-import { BalancedStrategyBuilder } from "../src/helpers/rebalance/strategy/balanced";
+} from "../src/math";
+import { BalancedStrategyBuilder } from "../src/helpers/rebalanceStrategy";
 import { PositionData, StrategyType } from "../src/types";
 import { assertionWithTolerance } from "./helper";
 

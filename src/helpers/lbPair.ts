@@ -1,17 +1,17 @@
 import {
-  address,
-  containsBytes,
-  fetchEncodedAccount,
-  type Address,
-} from "@solana/kit";
-import {
   TOKEN_2022_PROGRAM_ADDRESS,
   TOKEN_PROGRAM_ADDRESS,
 } from "@solana-program/token-2022";
+import {
+  address,
+  type Address,
+  containsBytes,
+  fetchEncodedAccount,
+} from "@solana/kit";
 import { CollectFeeMode, DEFAULT_ADDRESS, FunctionType } from "../constants";
 import { decodeLbPair, LB_PAIR_DISCRIMINATOR } from "../generated";
-import type { Cluster } from ".";
 import { DlmmRpc, LbPair } from "../types";
+import { type Cluster } from "./utils";
 
 /**
  * It fetches the pool account from the AMM program, and returns the mint addresses for the two tokens

@@ -6,14 +6,13 @@ import {
 import Decimal from "decimal.js";
 import { DLMM } from "../src/dlmm";
 import { DLMMError } from "../src/errors";
-import { ProgramStrategyType } from "../src/index";
+import { ProgramStrategyType } from "../src";
 import { LB_CLMM_PROGRAM_ADDRESS } from "../src/generated/programs/lbClmm";
 import {
   getBinArraysRequiredByPositionRange2,
   deriveBinArray,
-  getPriceOfBinByBinId,
-  getQPriceFromId,
 } from "../src/helpers";
+import { getPriceOfBinByBinId, getQPriceFromId } from "../src/math";
 
 describe("getBinArraysRequiredByPositionRange2", () => {
   const pair = address("So11111111111111111111111111111111111111112");

@@ -1,5 +1,7 @@
 import {
+  type AccountMeta,
   AccountRole,
+  type Address,
   getAddressEncoder,
   getI32Encoder,
   getI64Encoder,
@@ -7,10 +9,7 @@ import {
   getU16Encoder,
   getU32Encoder,
   getU64Encoder,
-  type AccountMeta,
-  type Address,
 } from "@solana/kit";
-import { DLMM } from "../dlmm";
 import { ILM_BASE } from "../constants";
 
 const addressEncoder = getAddressEncoder();
