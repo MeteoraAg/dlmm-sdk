@@ -297,26 +297,14 @@ export class BidAskStrategyParameterBuilder implements LiquidityStrategyParamete
     maxDeltaId: number,
     amountXInQuoteValue: bigint,
   ): BidAskParameters & { amountY: bigint } {
-    // set y0 = -delta_y * m2
-    // sum(amounts) = -delta_y * m2 * (m1-m2+1) + delta_y * (m1 * (m1+1)/2 - m2 * (m2-1)/2)
-    // A = -m2 * (m1-m2+1) + (m1 * (m1+1)/2 - m2 * (m2-1)/2)
-    // delta_y = sum(amounts) / A
-
-    // Total quote = sum(amounts) = x0 * (p(m1)+..+p(m2)) + delta_x * (m1 * p(m1) + ... + m2 * p(m2))
-    // delta_y = sum(amounts) / A
-
-    // extra sub 1 to ensure no zero amount
-    const m1 = -minDeltaId - 1;
-    const m2 = -maxDeltaId;
-
-    const a1 = -m2 * (m1 - m2 + 1);
-    const a2 = (m1 * (m1 + 1)) / 2;
-    const a3 = (m2 * (m2 - 1)) / 2;
-
-    const a = a1 + (a2 - a3);
-
-    const deltaY = amountXInQuoteValue / BigInt(a);
-    const y0 = -deltaY * BigInt(m2) + deltaY; // add the subtracted deltaY back to y0
+    // Bid bins are active_id - m, m = m2..m1, n = m1 - m2 + 1
+    // set y0 = (1 - m2) * delta_y so the amount of bin m is delta_y * (m - m2 + 1)
+    // Total quote = delta_y * (1 + 2 + ... + n) = delta_y * n * (n + 1) / 2
+    // delta_y = total_quote / (n * (n + 1) / 2)
+    const binCount = maxDeltaId - minDeltaId + 1;
+    const deltaY =
+      amountXInQuoteValue / BigInt((binCount * (binCount + 1)) / 2);
+    const y0 = BigInt(1 + maxDeltaId) * deltaY;
 
     const amountY = toAmountIntoBins(
       activeId,

@@ -91,8 +91,12 @@ export interface TokenReserve {
   mint: Account<Mint>;
   amount: bigint;
   owner: Address;
+  /** Accounts that depend on the transfer are placeholders. `getTransferHookAccounts` resolves them. */
   transferHookAccountMetas: AccountMeta[];
 }
+
+/** Which way a token moves between the pool and the user. */
+export type TransferDirection = "toPool" | "fromPool" | "both";
 
 export type AccountName =
   | "binArray"
@@ -274,6 +278,7 @@ export interface TInitializePositionAndAddLiquidityParams {
   totalYAmount: bigint;
   xYAmountDistribution: BinAndAmount[];
   user: TransactionSigner;
+  /** The percentage the active bin may move by. 0 allows no movement. The default is 3 bins. */
   slippage?: number;
 }
 
@@ -283,6 +288,7 @@ export interface TInitializePositionAndAddLiquidityParamsByStrategy {
   totalYAmount: bigint;
   strategy: StrategyParameters;
   user: TransactionSigner;
+  /** The percentage the active bin may move by. 0 allows no movement. The default is 3 bins. */
   slippage?: number;
 }
 
@@ -318,6 +324,7 @@ export interface TInitializeMultiplePositionAndAddLiquidityParamsByStrategy {
   totalYAmount: bigint;
   strategy: StrategyParameters;
   user: TransactionSigner;
+  /** The percentage the active bin may move by. 0 allows no movement. The default is 3 bins. */
   slippage?: number;
   customKeyPairGenerator?: () => Promise<TransactionSigner>;
 }

@@ -375,18 +375,13 @@ fn swap_exact_out_quote_at_bin(
         fee_on_input,
     )?;
 
-    // Delta between quoted output and requested output goes to protocol (rounding)
-    if result.amount_out > out_amount {
-        let delta = result
-            .amount_out
-            .checked_sub(out_amount)
+    // Output left over by rounding is a protocol fee, or stays in the pair when fees are on input
+    if !fee_on_input {
+        let delta = result.amount_out.saturating_sub(out_amount);
+        result.protocol_fee = result
+            .protocol_fee
+            .checked_add(delta)
             .context("MathOverflow")?;
-        if delta > 1 {
-            result.protocol_fee = result
-                .protocol_fee
-                .checked_add(delta)
-                .context("MathOverflow")?;
-        }
     }
 
     result.amount_out = out_amount;

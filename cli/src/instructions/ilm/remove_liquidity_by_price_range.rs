@@ -95,8 +95,9 @@ pub async fn execute_remove_liquidity_by_price_range<C: Deref<Target = impl Sign
     let bin_array_bitmap_extension = rpc_client
         .get_account(&bin_array_bitmap_extension)
         .await
-        .map(|_| bin_array_bitmap_extension)
         .ok()
+        .filter(|account| account.owner == dlmm::ID)
+        .map(|_| bin_array_bitmap_extension)
         .or(Some(dlmm::ID));
 
     let width = DEFAULT_BIN_PER_POSITION as i32;

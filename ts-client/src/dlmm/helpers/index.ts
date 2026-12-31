@@ -13,7 +13,10 @@ import {
   type ReadonlyUint8Array,
   type TransactionSigner,
 } from "@solana/kit";
-import { getTransferSolInstruction } from "@solana-program/system";
+import {
+  getTransferSolInstruction,
+  SYSTEM_PROGRAM_ADDRESS,
+} from "@solana-program/system";
 import {
   fetchToken,
   findAssociatedTokenPda,
@@ -56,7 +59,6 @@ import {
 } from "../../generated";
 import {
   AccountName,
-  ActionType,
   ChunkCallback,
   DlmmRpc,
   GetOrCreateATAResponse,
@@ -191,10 +193,12 @@ export const getOrCreateATAInstruction = async (
     tokenProgram: programId,
   });
 
-  const account = await fetchEncodedAccount(rpc, toAccount);
-
-  if (account.exists && account.programAddress === programId) {
-    return { ataPubKey: toAccount, ix: undefined };
+  // A wrapped SOL account can be closed by an earlier instruction of the same transaction
+  if (tokenMint !== NATIVE_MINT) {
+    const account = await fetchEncodedAccount(rpc, toAccount);
+    if (account.exists && account.programAddress === programId) {
+      return { ataPubKey: toAccount, ix: undefined };
+    }
   }
 
   const ix = getCreateAssociatedTokenIdempotentInstruction({
@@ -254,7 +258,12 @@ export async function chunkedGetMultipleAccountInfos(
     )
   ).flat();
 
-  return accountInfos;
+  // An account the System Program owns is not initialized
+  return accountInfos.map((account): MaybeEncodedAccount =>
+    account.exists && account.programAddress === SYSTEM_PROGRAM_ADDRESS
+      ? { address: account.address, exists: false }
+      : account,
+  );
 }
 
 export async function fetchBinArrayExistence(
@@ -450,21 +459,21 @@ export function capSlippagePercentage(slippage: number) {
 /**
  * Given a slippage percentage and a bin step, calculate the maximum number of bins
  * that the user is willing to allow the active bin to drift from the target price.
- * If the slippage percentage is 0 or null, return the maxActiveBinSlippage instead.
+ * 0 allows no drift.
  *
- * @param slippagePercentage The slippage percentage in basis points.
+ * @param slippagePercentage The slippage percentage.
  * @param binStep The bin step of the pair.
- * @param maxActiveBinSlippage The maximum number of bins that the active bin can drift.
+ * @param maxActiveBinSlippage The number of bins to return when there is no slippage percentage.
  * @returns The maximum number of bins that the user is willing to allow the active bin to drift.
  */
 export function getAndCapMaxActiveBinSlippage(
-  slippagePercentage: number,
+  slippagePercentage: number | null | undefined,
   binStep: number,
   maxActiveBinSlippage: number,
 ) {
-  return slippagePercentage
-    ? Math.ceil(slippagePercentage / (binStep / 100))
-    : maxActiveBinSlippage;
+  return slippagePercentage == null
+    ? maxActiveBinSlippage
+    : Math.ceil(slippagePercentage / (binStep / 100));
 }
 
 /**
@@ -595,9 +604,10 @@ export async function chunkDepositWithRebalanceEndpoint(
   // When isParallel = false, instructions must be executed sequentially
   isParallel: boolean,
   skipSolWrappingOperation: boolean = false,
+  singleChunkShrinkMode: ShrinkMode = ShrinkMode.NoShrinkRight,
 ) {
   const { slices, accounts: transferHookAccounts } =
-    dlmm.getPotentialToken2022IxDataAndAccounts(ActionType.Liquidity);
+    await dlmm.getTransferHookAccounts(owner.address, "toPool", "toPool");
 
   const [[userTokenX], [userTokenY]] = await Promise.all([
     findAssociatedTokenPda({
@@ -813,9 +823,11 @@ export async function chunkDepositWithRebalanceEndpoint(
     let shrinkMode: ShrinkMode;
 
     if (isParallel) {
-      if (i == 0) {
+      if (chunkedBinRange.length === 1) {
+        shrinkMode = singleChunkShrinkMode;
+      } else if (i == 0) {
         shrinkMode = ShrinkMode.NoShrinkRight;
-      } else if (i == chunkBinRange.length - 1) {
+      } else if (i == chunkedBinRange.length - 1) {
         shrinkMode = ShrinkMode.NoShrinkLeft;
       } else {
         shrinkMode = ShrinkMode.NoShrinkBoth;
@@ -912,11 +924,7 @@ export async function chunkDepositWithRebalanceEndpoint(
 
     addLiquidityIxs.push(rebalanceIxWithRemainingAccounts);
 
-    if (
-      dlmm.tokenX.publicKey === NATIVE_MINT &&
-      totalXAmount !== 0n &&
-      !skipSolWrappingOperation
-    ) {
+    if (dlmm.tokenX.publicKey === NATIVE_MINT && !skipSolWrappingOperation) {
       addLiquidityIxs.push(
         getCloseAccountInstruction(
           { account: userTokenX, destination: owner.address, owner },
@@ -925,11 +933,7 @@ export async function chunkDepositWithRebalanceEndpoint(
       );
     }
 
-    if (
-      dlmm.tokenY.publicKey === NATIVE_MINT &&
-      totalYAmount !== 0n &&
-      !skipSolWrappingOperation
-    ) {
+    if (dlmm.tokenY.publicKey === NATIVE_MINT && !skipSolWrappingOperation) {
       addLiquidityIxs.push(
         getCloseAccountInstruction(
           { account: userTokenY, destination: owner.address, owner },

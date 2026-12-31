@@ -22,7 +22,7 @@ function buildGaussianFromBins(activeBin: number, binIds: number[]) {
 
   // Define the Gaussian distribution. The mean will be active bin when active bin is within the bin ids. Else, use left or right most bin id as the mean.
   let mean = 0;
-  const isAroundActiveBin = binIds.find((bid) => bid == activeBin);
+  const isAroundActiveBin = binIds.includes(activeBin);
   // The liquidity will be distributed surrounding active bin
   if (isAroundActiveBin) {
     mean = activeBin;

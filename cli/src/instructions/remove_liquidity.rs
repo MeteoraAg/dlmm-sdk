@@ -75,8 +75,9 @@ pub async fn execute_remove_liquidity<C: Deref<Target = impl Signer> + Clone>(
     let bin_array_bitmap_extension = rpc_client
         .get_account(&bin_array_bitmap_extension)
         .await
-        .map(|_| bin_array_bitmap_extension)
         .ok()
+        .filter(|account| account.owner == dlmm::ID)
+        .map(|_| bin_array_bitmap_extension)
         .or(Some(dlmm::ID));
 
     let (event_authority, _bump) = derive_event_authority_pda();

@@ -77,11 +77,13 @@ pub async fn execute_initialize_lb_pair2<C: Deref<Target = impl Signer> + Clone>
 
     let token_badge_x = accounts[0]
         .as_ref()
+        .filter(|account| account.owner == dlmm::ID)
         .map(|_| token_badge_x)
         .or(Some(dlmm::ID));
 
     let token_badge_y = accounts[1]
         .as_ref()
+        .filter(|account| account.owner == dlmm::ID)
         .map(|_| token_badge_y)
         .or(Some(dlmm::ID));
 

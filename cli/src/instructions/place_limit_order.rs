@@ -69,6 +69,7 @@ pub async fn execute_place_limit_order<C: Deref<Target = impl Signer> + Clone>(
         .get_account(&bitmap_extension_key)
         .await
         .ok()
+        .filter(|account| account.owner == dlmm::ID)
         .map(|_| bitmap_extension_key)
         .or(Some(dlmm::ID));
 

@@ -204,12 +204,13 @@ import {
   wrappingSubU128,
 } from "./helpers/math";
 import {
+  chunkBinIds,
   chunkBinRange,
   getBinArrayAccountMetasCoverage,
   getBinArrayIndexesCoverage,
   getExtendedPositionBinCount,
   getPositionExpandRentExemption,
-  getPositionLowerUpperBinIdWithLiquidity,
+  getPositionBinsWithLiquidity,
   IPosition,
   isPositionNoFee,
   isPositionNoReward,
@@ -219,6 +220,8 @@ import {
   calculateTransferFeeExcludedAmount,
   calculateTransferFeeIncludedAmount,
   getExtraAccountMetasForTransferHook,
+  resolveTransferHook,
+  TokenTransfer,
   getMultipleMintsExtraAccountMetasForTransferHook,
   TokenScale,
 } from "./helpers/token_2022";
@@ -289,6 +292,7 @@ import {
   TInitializePositionAndAddLiquidityParams,
   TInitializePositionAndAddLiquidityParamsByStrategy,
   TokenReserve,
+  TransferDirection,
   TQuoteCreatePositionParams,
   vParameters,
 } from "./types";
@@ -399,8 +403,8 @@ export class DLMM {
    * @param binStep The bin step of the LB pair.
    * @param baseFactor The base factor of the LB pair.
    * @param baseFeePowerFactor The base fee power factor of the LB pair. It allow small bin step to have bigger fee rate.
-   * @param concreteFunctionType The concrete function type of the LB pair. Default to limit order if not provided.
-   * @param collectFeeMode The collect fee mode of the LB pair. Default to input only if not provided.
+   * @param concreteFunctionType The concrete function type of the LB pair. If not provided, a pair created from an indexed preset parameter has to be limit order and any other pair can be of any type.
+   * @param collectFeeMode The collect fee mode of the LB pair. If not provided, a pair created from an indexed preset parameter has to be input only and any other pair can have any mode.
    * @param opt Optional parameters.
    * @returns The public key of the LB pair if it exists, or null.
    */
@@ -416,6 +420,12 @@ export class DLMM {
     opt?: Opt,
   ): Promise<Address | null> {
     const programAddress = getProgramAddress(opt);
+    const matchesRequest = (lbPair: LbPair) =>
+      lbPair.parameters.baseFeePowerFactor === baseFeePowerFactor &&
+      (concreteFunctionType !== ConcreteFunctionType.LimitOrder ||
+        isSupportLimitOrder(lbPair)) &&
+      (collectFeeMode === undefined ||
+        lbPair.parameters.collectFeeMode === collectFeeMode);
 
     const [lbPair2Key] = await deriveLbPair2(
       tokenX,
@@ -424,11 +434,11 @@ export class DLMM {
       baseFactor,
       programAddress,
     );
-    const account2 = await fetchMaybeLbPair(rpc, lbPair2Key);
-    if (
-      account2.exists &&
-      account2.data.parameters.baseFeePowerFactor == baseFeePowerFactor
-    ) {
+    const [lbPair2Account] = await chunkedGetMultipleAccountInfos(rpc, [
+      lbPair2Key,
+    ]);
+    const account2 = decodeLbPair(lbPair2Account);
+    if (account2.exists && matchesRequest(account2.data)) {
       return lbPair2Key;
     }
 
@@ -439,11 +449,14 @@ export class DLMM {
       programAddress,
     );
 
-    const account = await fetchMaybeLbPair(rpc, lbPairKey);
+    const [lbPairAccount] = await chunkedGetMultipleAccountInfos(rpc, [
+      lbPairKey,
+    ]);
+    const account = decodeLbPair(lbPairAccount);
     if (
       account.exists &&
       account.data.parameters.baseFactor === baseFactor &&
-      account.data.parameters.baseFeePowerFactor === baseFeePowerFactor
+      matchesRequest(account.data)
     ) {
       return lbPairKey;
     }
@@ -767,19 +780,22 @@ export class DLMM {
       }
     }
 
-    const reservePublicKeys = Array.from(lbPairArraysMap.values())
+    // One entry per item of dlmmList, which can list a pair more than once
+    const lbPairs = dlmmList.map((lbPair) => lbPairArraysMap.get(lbPair));
+
+    const reservePublicKeys = lbPairs
       .map(({ reserveX, reserveY }) => [reserveX, reserveY])
       .flat();
 
-    const tokenMintPublicKeys = Array.from(lbPairArraysMap.values())
+    const tokenMintPublicKeys = lbPairs
       .map(({ tokenXMint, tokenYMint }) => [tokenXMint, tokenYMint])
       .flat();
 
-    const rewardVaultPublicKeys = Array.from(lbPairArraysMap.values())
+    const rewardVaultPublicKeys = lbPairs
       .map(({ rewardInfos }) => rewardInfos.map(({ vault }) => vault))
       .flat();
 
-    const rewardMintPublicKeys = Array.from(lbPairArraysMap.values())
+    const rewardMintPublicKeys = lbPairs
       .map(({ rewardInfos }) => rewardInfos.map(({ mint }) => mint))
       .flat();
 
@@ -1704,7 +1720,7 @@ export class DLMM {
       tokenYAccount,
       tokenBadgeXAccount,
       tokenBadgeYAccount,
-    ] = await fetchEncodedAccounts(rpc, [
+    ] = await chunkedGetMultipleAccountInfos(rpc, [
       tokenX,
       tokenY,
       tokenBadgeX,
@@ -2147,7 +2163,7 @@ export class DLMM {
       tokenYAccount,
       tokenBadgeXAccount,
       tokenBadgeYAccount,
-    ] = await fetchEncodedAccounts(rpc, [
+    ] = await chunkedGetMultipleAccountInfos(rpc, [
       tokenX,
       tokenY,
       tokenBadgeX,
@@ -3206,17 +3222,12 @@ export class DLMM {
       );
     }
 
-    for (let i = 1; i < binCount; i++) {
-      const prevBinId = bins[i - 1].id;
-      const currentBinId = bins[i].id;
-
-      if (currentBinId <= prevBinId) {
-        throw new Error(`Bin IDs must be in increasing order`);
-      }
+    if (new Set(bins.map(({ id }) => id)).size !== binCount) {
+      throw new Error("Bin IDs must be unique");
     }
 
     const resolvedBinIds = bins.map((bin) =>
-      relativeBin == null ? bin.id : bin.id + this.lbPair.activeId,
+      relativeBin == null ? bin.id : bin.id + relativeBin.activeId,
     );
 
     const { binArrayBitmapExtension, binArrayAccountMetas } =
@@ -3593,7 +3604,7 @@ export class DLMM {
       });
       initializeAtaIxs.push(
         getCreateAssociatedTokenIdempotentInstruction({
-          payer: owner,
+          payer,
           ata: ownerAtaX,
           owner: owner.address,
           mint: this.tokenX.publicKey,
@@ -3610,7 +3621,7 @@ export class DLMM {
       });
       initializeAtaIxs.push(
         getCreateAssociatedTokenIdempotentInstruction({
-          payer: owner,
+          payer,
           ata: ownerAtaY,
           owner: owner.address,
           mint: this.tokenY.publicKey,
@@ -3678,7 +3689,8 @@ export class DLMM {
 
   /**
    * Adds liquidity to an existing position using a specified strategy, allowing for chunkable transactions.
-   * If adding liquidity to bin out of position range, it will automatically expand. The limitation is 70 bins.
+   * If adding liquidity to bin out of position range, it will automatically expand.
+   * The transactions have to land in the returned order when the deposit reaches bins outside the position.
    *
    * @param {TAddLiquidityParamsByStrategy} params - The parameters required for adding liquidity.
    * @param {TransactionSigner} params.positionPubKey - The position to which liquidity is being added.
@@ -3720,10 +3732,38 @@ export class DLMM {
       getLiquidityStrategyParameterBuilder(strategy.strategyType),
     );
 
+    const [positionAccount] = await chunkedGetMultipleAccountInfos(this.rpc, [
+      positionPubKey,
+    ]);
+    const position = positionAccount.exists
+      ? wrapPosition(positionPubKey, positionAccount)
+      : null;
+    const heldBinIds: number[] = [];
+    if (position) {
+      const feeInfos = position.feeInfos();
+      const rewardInfos = position.rewardInfos();
+      position.liquidityShares().forEach((share, index) => {
+        const { feeXPending, feeYPending } = feeInfos[index];
+        const amounts = [
+          share,
+          feeXPending,
+          feeYPending,
+          ...rewardInfos[index].rewardPendings,
+        ];
+        if (amounts.some((amount) => amount > 0n)) {
+          heldBinIds.push(position.lowerBinId() + index);
+        }
+      });
+    }
+    const keepsBins = heldBinIds.length > 0;
+    // An empty position moves to the deposit, so it drops the bins on the side it comes from
+    const movesDown =
+      position !== null && !keepsBins && maxBinId < position.lowerBinId();
+
     const chunkedAddLiquidityIx = await chunkDepositWithRebalanceEndpoint(
       this,
       strategy,
-      slippage,
+      slippage ?? 0,
       maxActiveBinSlippage,
       positionPubKey,
       minBinId,
@@ -3733,7 +3773,58 @@ export class DLMM {
       user,
       true,
       this.opt?.skipSolWrappingOperation,
+      movesDown ? ShrinkMode.NoShrinkLeft : ShrinkMode.NoShrinkRight,
     );
+
+    if (position) {
+      // Each chunk below the position continues from the one above it
+      const chunksBelow = chunkBinRange(minBinId, maxBinId).filter(
+        ({ lowerBinId }) => lowerBinId < position.lowerBinId(),
+      ).length;
+      chunkedAddLiquidityIx.unshift(
+        ...chunkedAddLiquidityIx.splice(0, chunksBelow).reverse(),
+      );
+
+      if (keepsBins) {
+        const gapAbove = minBinId - position.upperBinId() - 1;
+        const gapBelow = position.lowerBinId() - maxBinId - 1;
+        // The deposit can only add MAX_RESIZE_LENGTH bins, and needs the bin array of each one
+        const growPositionIxs = await this.increasePositionLengthIxs(
+          positionPubKey,
+          gapAbove > 0 ? ResizeSide.Upper : ResizeSide.Lower,
+          Math.max(gapAbove, gapBelow, 0),
+          user,
+          user,
+          false,
+        );
+        chunkedAddLiquidityIx[0].unshift(...growPositionIxs.flat());
+      }
+
+      const extendsBelow = minBinId < position.lowerBinId();
+      const emptyBins = extendsBelow
+        ? position.upperBinId() -
+          Math.max(maxBinId, heldBinIds.at(-1) ?? maxBinId)
+        : Math.min(minBinId, heldBinIds[0] ?? minBinId) - position.lowerBinId();
+      const excessBins =
+        getBinCount(
+          Math.min(minBinId, position.lowerBinId()),
+          Math.max(maxBinId, position.upperBinId()),
+        ) - Number(POSITION_MAX_LENGTH);
+      const binsToRemove = Math.min(emptyBins, excessBins);
+      // The position cannot pass POSITION_MAX_LENGTH, so empty bins on the other side are removed before it grows
+      if ((keepsBins || (extendsBelow && !movesDown)) && binsToRemove > 0) {
+        const shrinkPositionTxs = await this.decreasePositionLength(
+          positionPubKey,
+          extendsBelow ? ResizeSide.Upper : ResizeSide.Lower,
+          binsToRemove,
+          user,
+          false,
+        );
+        chunkedAddLiquidityIx.unshift(
+          shrinkPositionTxs.flatMap(({ instructions }) => instructions),
+        );
+      }
+    }
 
     return chunkedAddLiquidityIx.map((ixs) => {
       return { instructions: ixs };
@@ -3762,9 +3853,11 @@ export class DLMM {
   }: TInitializePositionAndAddLiquidityParamsByStrategy) {
     const { maxBinId, minBinId } = strategy;
 
-    const maxActiveBinSlippage = slippage
-      ? Math.ceil(slippage / (this.lbPair.binStep / 100))
-      : MAX_ACTIVE_BIN_SLIPPAGE;
+    const maxActiveBinSlippage = getAndCapMaxActiveBinSlippage(
+      slippage,
+      this.lbPair.binStep,
+      MAX_ACTIVE_BIN_SLIPPAGE,
+    );
 
     const [eventAuthority] = await deriveEventAuthority(this.programAddress);
 
@@ -3895,7 +3988,7 @@ export class DLMM {
     };
 
     const { slices, accounts: transferHookAccounts } =
-      this.getPotentialToken2022IxDataAndAccounts(ActionType.Liquidity);
+      await this.getTransferHookAccounts(user.address, "toPool", "toPool");
 
     const addLiquidityIx = getAddLiquidityByStrategy2Instruction(
       {
@@ -3948,9 +4041,11 @@ export class DLMM {
     const { lowerBinId, upperBinId, binIds } =
       this.processXYAmountDistribution(xYAmountDistribution);
 
-    const maxActiveBinSlippage = slippage
-      ? Math.ceil(slippage / (this.lbPair.binStep / 100))
-      : MAX_ACTIVE_BIN_SLIPPAGE;
+    const maxActiveBinSlippage = getAndCapMaxActiveBinSlippage(
+      slippage,
+      this.lbPair.binStep,
+      MAX_ACTIVE_BIN_SLIPPAGE,
+    );
 
     if (upperBinId >= lowerBinId + Number(DEFAULT_BIN_PER_POSITION)) {
       throw new Error(
@@ -4123,7 +4218,7 @@ export class DLMM {
       binArrayLower,
       binArrayUpper,
       lbPair: this.pubkey,
-      binArrayBitmapExtension: null,
+      binArrayBitmapExtension,
       sender: user,
       position: positionPubKey.address,
       reserve:
@@ -4197,9 +4292,11 @@ export class DLMM {
   }> {
     const { maxBinId, minBinId } = strategy;
 
-    const maxActiveBinSlippage = slippage
-      ? Math.ceil(slippage / (this.lbPair.binStep / 100))
-      : MAX_ACTIVE_BIN_SLIPPAGE;
+    const maxActiveBinSlippage = getAndCapMaxActiveBinSlippage(
+      slippage,
+      this.lbPair.binStep,
+      MAX_ACTIVE_BIN_SLIPPAGE,
+    );
 
     const [eventAuthority] = await deriveEventAuthority(this.programAddress);
 
@@ -4314,7 +4411,7 @@ export class DLMM {
     };
 
     const { slices, accounts: transferHookAccounts } =
-      this.getPotentialToken2022IxDataAndAccounts(ActionType.Liquidity);
+      await this.getTransferHookAccounts(user.address, "toPool", "toPool");
 
     const addLiquidityIx = getAddLiquidityByStrategy2Instruction(
       {
@@ -4364,9 +4461,11 @@ export class DLMM {
     }: TAddLiquidityParams,
     binPerChunk?: number,
   ): Promise<{ instructions: Instruction[] }[]> {
-    const maxActiveBinSlippage = slippage
-      ? Math.ceil(slippage / (this.lbPair.binStep / 100))
-      : MAX_ACTIVE_BIN_SLIPPAGE;
+    const maxActiveBinSlippage = getAndCapMaxActiveBinSlippage(
+      slippage,
+      this.lbPair.binStep,
+      MAX_ACTIVE_BIN_SLIPPAGE,
+    );
 
     const positionAccountInfo = await fetchEncodedAccount(
       this.rpc,
@@ -4422,6 +4521,9 @@ export class DLMM {
     const fromBinId = Math.min(...binIds);
     const toBinId = Math.max(...binIds);
 
+    const { slices, accounts: transferHookAccounts } =
+      await this.getTransferHookAccounts(user.address, "toPool", "toPool");
+
     const chunkedBinRange = chunkBinRange(fromBinId, toBinId, binPerChunk);
     const groupedInstructions: Instruction[][] = [];
     const remainingXYAmountDistribution = [...xYAmountDistribution];
@@ -4449,9 +4551,6 @@ export class DLMM {
             )
           )[0]
         : null;
-
-      const { slices, accounts: transferHookAccounts } =
-        this.getPotentialToken2022IxDataAndAccounts(ActionType.Liquidity);
 
       const binCount = upperBinId - lowerBinId + 1;
       const chunkedXYAmountDistribution = remainingXYAmountDistribution.splice(
@@ -4496,16 +4595,45 @@ export class DLMM {
         });
       }
 
-      const chunkedBinLiquidityDistribution = chunkedQuoteDistribution.map(
-        ({ binId, yValue }) => {
+      const { activeId } = this.lbPair;
+      const isOneSideDeposit =
+        totalChunkedXAmount === 0n || totalChunkedYAmount === 0n;
+
+      // By weight, the program deposits one token over the active bin only when that bin holds no other token
+      let skipActiveBin = false;
+      if (
+        isOneSideDeposit &&
+        lowerBinId <= activeId &&
+        activeId <= upperBinId
+      ) {
+        const [{ xAmount, yAmount }] = await this.getBins(
+          this.pubkey,
+          activeId,
+          activeId,
+          this.tokenX.mint.data.decimals,
+          this.tokenY.mint.data.decimals,
+        );
+        const [deposited, other] =
+          totalChunkedYAmount === 0n ? [xAmount, yAmount] : [yAmount, xAmount];
+        skipActiveBin = deposited === 0n || other > 0n;
+      }
+
+      const chunkedBinLiquidityDistribution = chunkedQuoteDistribution
+        .filter(
+          ({ binId, yValue }) =>
+            yValue > 0n && !(skipActiveBin && binId === activeId),
+        )
+        .map(({ binId, yValue }) => {
           // Max weight = 65535
           const weight = (yValue * 65_535n) / totalYValue;
           return {
             binId,
             weight: Number(weight),
           };
-        },
-      );
+        })
+        .filter(({ weight }) => weight > 0);
+
+      if (chunkedBinLiquidityDistribution.length === 0) continue;
 
       const preInstructions: Array<Instruction> = [
         createUserTokenXIx,
@@ -4531,8 +4659,6 @@ export class DLMM {
         );
 
         preInstructions.push(...wrapSOLIx);
-        const closeWrappedSOLIx = await unwrapSOLInstruction(user);
-        closeWrappedSOLIx && postInstructions.push(closeWrappedSOLIx);
       }
 
       if (
@@ -4547,6 +4673,12 @@ export class DLMM {
         );
 
         preInstructions.push(...wrapSOLIx);
+      }
+
+      if (
+        [this.tokenX.publicKey, this.tokenY.publicKey].includes(NATIVE_MINT) &&
+        !this.opt?.skipSolWrappingOperation
+      ) {
         const closeWrappedSOLIx = await unwrapSOLInstruction(user);
         closeWrappedSOLIx && postInstructions.push(closeWrappedSOLIx);
       }
@@ -4596,6 +4728,10 @@ export class DLMM {
       groupedInstructions.push(instruction);
     }
 
+    if (groupedInstructions.length === 0) {
+      throw new Error("No liquidity to add");
+    }
+
     return groupedInstructions.map((ixs) => {
       return { instructions: ixs };
     });
@@ -4624,9 +4760,11 @@ export class DLMM {
   }: TAddLiquidityParams): Promise<
     { instructions: Instruction[] } | { instructions: Instruction[] }[]
   > {
-    const maxActiveBinSlippage = slippage
-      ? Math.ceil(slippage / (this.lbPair.binStep / 100))
-      : MAX_ACTIVE_BIN_SLIPPAGE;
+    const maxActiveBinSlippage = getAndCapMaxActiveBinSlippage(
+      slippage,
+      this.lbPair.binStep,
+      MAX_ACTIVE_BIN_SLIPPAGE,
+    );
 
     const positionAccountInfo = await fetchEncodedAccount(
       this.rpc,
@@ -4797,7 +4935,7 @@ export class DLMM {
       binArrayLower,
       binArrayUpper,
       lbPair: this.pubkey,
-      binArrayBitmapExtension: null,
+      binArrayBitmapExtension,
       sender: user,
       position: positionPubKey,
       reserve:
@@ -4921,16 +5059,22 @@ export class DLMM {
       ? binIdsWithLiquidityOrFees
       : binIdsWithLiquidity;
 
-    const lowerActiveBinId = activeBins[0].binId;
-    const upperActiveBinId = activeBins[activeBins.length - 1].binId;
+    const [eventAuthority] = await deriveEventAuthority(this.programAddress);
 
-    // Avoid to attempt to load uninitialized bin array on the program
-    if (fromBinId < lowerActiveBinId) {
-      fromBinId = lowerActiveBinId;
-    }
+    const closePositionIx = getClosePositionIfEmptyInstruction(
+      {
+        rentReceiver: owner, // Must be position owner
+        position,
+        sender: user,
+        eventAuthority,
+        program: this.programAddress,
+      },
+      { programAddress: this.programAddress },
+    );
 
-    if (toBinId > upperActiveBinId) {
-      toBinId = upperActiveBinId;
+    // The bin arrays of a position that never had liquidity may not exist
+    if (activeBins.length === 0) {
+      return [{ instructions: [closePositionIx] }];
     }
 
     const walletToReceiveFee = feeOwner === DEFAULT_ADDRESS ? owner : feeOwner;
@@ -4993,9 +5137,20 @@ export class DLMM {
         tokenProgram: this.tokenY.owner,
       });
 
-    const [eventAuthority] = await deriveEventAuthority(this.programAddress);
+    const [
+      { slices, accounts: transferHookAccounts },
+      { slices: feeSlices, accounts: feeTransferHookAccounts },
+    ] = await Promise.all([
+      this.getTransferHookAccounts(owner, "fromPool", "fromPool"),
+      this.getTransferHookAccounts(walletToReceiveFee, "fromPool", "fromPool"),
+    ]);
 
-    const chunkedBinRange = chunkBinRange(fromBinId, toBinId);
+    // Avoid to attempt to load uninitialized bin array on the program
+    const chunkedBinRange = chunkBinIds(
+      activeBins
+        .map(({ binId }) => binId)
+        .filter((binId) => binId >= fromBinId && binId <= toBinId),
+    );
     const groupedInstructions: Instruction[][] = [];
 
     for (const { lowerBinId, upperBinId } of chunkedBinRange) {
@@ -5005,9 +5160,6 @@ export class DLMM {
         this.pubkey,
         this.programAddress,
       );
-
-      const { slices, accounts: transferHookAccounts } =
-        this.getPotentialToken2022IxDataAndAccounts(ActionType.Liquidity);
 
       const preInstructions: Array<Instruction> = [];
       const postInstructions: Array<Instruction> = [];
@@ -5032,7 +5184,7 @@ export class DLMM {
             minBinId: lowerBinId,
             maxBinId: upperBinId,
             remainingAccountsInfo: {
-              slices,
+              slices: feeSlices,
             },
           },
           { programAddress: this.programAddress },
@@ -5044,7 +5196,7 @@ export class DLMM {
           ...claimSwapFeeIx,
           accounts: [
             ...claimSwapFeeIx.accounts,
-            ...transferHookAccounts,
+            ...feeTransferHookAccounts,
             ...binArrayAccountsMeta,
           ],
         });
@@ -5071,7 +5223,7 @@ export class DLMM {
           preInstructions.push(createUserRewardAccountIx);
 
           const { slices, accounts: transferHookAccounts } =
-            this.getPotentialToken2022IxDataAndAccounts(ActionType.Reward, i);
+            await this.getRewardTransferHookAccounts(i, owner);
 
           const claimRewardIx = getClaimReward2Instruction(
             {
@@ -5105,17 +5257,6 @@ export class DLMM {
           });
         }
 
-        const closePositionIx = getClosePositionIfEmptyInstruction(
-          {
-            rentReceiver: owner, // Must be position owner
-            position,
-            sender: user,
-            eventAuthority,
-            program: this.programAddress,
-          },
-          { programAddress: this.programAddress },
-        );
-
         postInstructions.push(closePositionIx);
       }
 
@@ -5132,8 +5273,15 @@ export class DLMM {
       preInstructions.push(createUserTokenXIx);
       preInstructions.push(createUserTokenYIx);
 
-      const binArrayBitmapExtension = this.binArrayBitmapExtension
-        ? this.binArrayBitmapExtension.publicKey
+      const binArrayBitmapExtension = [lowerBinId, upperBinId].some((binId) =>
+        isOverflowDefaultBinArrayBitmap(binIdToBinArrayIndex(binId)),
+      )
+        ? (
+            await deriveBinArrayBitmapExtension(
+              this.pubkey,
+              this.programAddress,
+            )
+          )[0]
         : null;
 
       const instructions = [...preInstructions];
@@ -5301,7 +5449,7 @@ export class DLMM {
       currentTimestamp,
     );
 
-    let startBinId = activeId;
+    let startBinId: number | null = null;
     let binArraysForSwap = new Map();
     let actualInAmount: bigint = 0n;
     let feeAmount: bigint = 0n;
@@ -5360,6 +5508,7 @@ export class DLMM {
             actualInAmount = actualInAmount + amountIn;
             feeAmount = feeAmount + fee;
             protocolFeeAmount = protocolFeeAmount + protocolFee;
+            startBinId ??= activeId;
           }
         }
       }
@@ -5373,7 +5522,10 @@ export class DLMM {
       }
     }
 
-    const startPrice = getPriceOfBinByBinId(startBinId, this.lbPair.binStep);
+    const startPrice = getPriceOfBinByBinId(
+      startBinId ?? activeId,
+      this.lbPair.binStep,
+    );
     const endPrice = getPriceOfBinByBinId(activeId, this.lbPair.binStep);
 
     const priceImpact = startPrice
@@ -5768,7 +5920,11 @@ export class DLMM {
     }
 
     const { slices, accounts: transferHookAccounts } =
-      this.getPotentialToken2022IxDataAndAccounts(ActionType.Liquidity);
+      await this.getTransferHookAccounts(
+        user.address,
+        inToken === this.tokenX.publicKey ? "toPool" : "fromPool",
+        inToken === this.tokenX.publicKey ? "fromPool" : "toPool",
+      );
 
     const binArrays: AccountMeta[] = binArraysPubkey.map((pubkey) => {
       return {
@@ -5894,7 +6050,11 @@ export class DLMM {
     });
 
     const { slices, accounts: transferHookAccounts } =
-      this.getPotentialToken2022IxDataAndAccounts(ActionType.Liquidity);
+      await this.getTransferHookAccounts(
+        user.address,
+        inToken === this.tokenX.publicKey ? "toPool" : "fromPool",
+        inToken === this.tokenX.publicKey ? "fromPool" : "toPool",
+      );
 
     const swapIx = getSwapWithPriceImpact2Instruction(
       {
@@ -6012,7 +6172,11 @@ export class DLMM {
     });
 
     const { slices, accounts: transferHookAccounts } =
-      this.getPotentialToken2022IxDataAndAccounts(ActionType.Liquidity);
+      await this.getTransferHookAccounts(
+        user.address,
+        inToken === this.tokenX.publicKey ? "toPool" : "fromPool",
+        inToken === this.tokenX.publicKey ? "fromPool" : "toPool",
+      );
 
     const swapIx = getSwap2Instruction(
       {
@@ -6167,6 +6331,7 @@ export class DLMM {
 
   /**
    * The function `claimSwapFee` is used to claim swap fees for a specific position owned by a specific owner.
+   * A wide position takes several claims. A Token 2022 mint with a transfer fee charges it on each one, so when the fee has a maximum, several claims can cost more than one.
    * @param
    *    - `owner`: The public key of the owner of the position.
    *    - `position`: The public key of the position account.
@@ -6196,6 +6361,7 @@ export class DLMM {
 
   /**
    * The `claimAllSwapFee` function to claim swap fees for multiple positions owned by a specific owner.
+   * Each position takes at least one claim, and a wide one takes several. A Token 2022 mint with a transfer fee charges it on each one, so when the fee has a maximum, several claims can cost more than one.
    * @param
    *    - `owner`: The public key of the owner of the positions.
    *    - `positions`: An array of objects of type `PositionData` that represents the positions to claim swap fees from.
@@ -6453,9 +6619,9 @@ export class DLMM {
     let appendedInitBinArrayBitmap = false;
 
     if (shouldSeedPositionOwner) {
-      const positionOwnerTokenX = await fetchEncodedAccount(
+      const [positionOwnerTokenX] = await chunkedGetMultipleAccountInfos(
         this.rpc,
-        ownerTokenX,
+        [ownerTokenX],
       );
 
       let requireTokenProve = false;
@@ -6503,25 +6669,36 @@ export class DLMM {
           },
           { programAddress: this.tokenX.owner },
         );
+        const proveTransferHookAccounts = await resolveTransferHook(
+          this.rpc,
+          this.tokenX.mint,
+          {
+            source: seederTokenX,
+            destination: ownerTokenX,
+            authority: operator.address,
+            recipient: owner,
+          },
+        );
         sendPositionOwnerTokenProveIxs.push({
           ...transferIx,
-          accounts: [
-            ...transferIx.accounts,
-            ...this.tokenX.transferHookAccountMetas,
-          ],
+          accounts: [...transferIx.accounts, ...proveTransferHookAccounts],
         });
       }
     }
 
+    const transferHookAccountMetas = await this.resolveTransferHook(
+      this.tokenX,
+      "toPool",
+      operator.address,
+    );
     const slices: RemainingAccountsInfoSlice[] = [
       {
         accountsType: {
           __kind: "TransferHookX",
         },
-        length: this.tokenX.transferHookAccountMetas.length,
+        length: transferHookAccountMetas.length,
       },
     ];
-    const transferHookAccountMetas = this.tokenX.transferHookAccountMetas;
 
     for (let i = 0; i < positionCount; i++) {
       const lowerBinId = minBinId + Number(DEFAULT_BIN_PER_POSITION) * i;
@@ -6705,6 +6882,16 @@ export class DLMM {
 
         // Last position
         if (i + 1 >= positionCount && finalLoss !== 0n) {
+          const { ix: createSeederTokenYIx } = await getOrCreateATAInstruction(
+            this.rpc,
+            this.tokenY.publicKey,
+            operator.address,
+            this.tokenY.owner,
+            payer,
+          );
+          createSeederTokenYIx &&
+            initializeBinArraysAndPositionIxs.push([createSeederTokenYIx]);
+
           const finalLossIncludesTransferFee =
             calculateTransferFeeIncludedAmount(
               finalLoss,
@@ -6712,6 +6899,12 @@ export class DLMM {
               this.clock.epoch,
             ).amount;
 
+          const { slices, accounts: transferHookAccounts } =
+            await this.getTransferHookAccounts(
+              operator.address,
+              "toPool",
+              "toPool",
+            );
           const addLiquidityIx = getAddLiquidity2Instruction(
             {
               position: positionPda,
@@ -6752,7 +6945,7 @@ export class DLMM {
             ...addLiquidityIx,
             accounts: [
               ...addLiquidityIx.accounts,
-              ...transferHookAccountMetas,
+              ...transferHookAccounts,
               ...(await getBinArrayAccountMetasCoverage(
                 cappedUpperBinId,
                 cappedUpperBinId,
@@ -6921,9 +7114,19 @@ export class DLMM {
     });
 
     if (shouldSeedPositionOwner) {
-      const positionOwnerTokenXAccount = await fetchEncodedAccount(
+      const proveTransferHookAccounts = await resolveTransferHook(
         this.rpc,
-        positionOwnerTokenX,
+        this.tokenX.mint,
+        {
+          source: operatorTokenX,
+          destination: positionOwnerTokenX,
+          authority: operator.address,
+          recipient: positionOwner,
+        },
+      );
+      const [positionOwnerTokenXAccount] = await chunkedGetMultipleAccountInfos(
+        this.rpc,
+        [positionOwnerTokenX],
       );
 
       const proveAmount = calculateTransferFeeIncludedAmount(
@@ -6950,10 +7153,7 @@ export class DLMM {
           );
           preInstructions.push({
             ...transferIx,
-            accounts: [
-              ...transferIx.accounts,
-              ...this.tokenX.transferHookAccountMetas,
-            ],
+            accounts: [...transferIx.accounts, ...proveTransferHookAccounts],
           });
         }
       } else {
@@ -6981,10 +7181,7 @@ export class DLMM {
         );
         preInstructions.push({
           ...transferIx,
-          accounts: [
-            ...transferIx.accounts,
-            ...this.tokenX.transferHookAccountMetas,
-          ],
+          accounts: [...transferIx.accounts, ...proveTransferHookAccounts],
         });
 
         tokenOwnerProveAssociatedTokenAccountLamports =
@@ -7036,15 +7233,8 @@ export class DLMM {
       totalPositionLamports = totalPositionLamports + POSITION_FEE_BN;
     }
 
-    const slices: RemainingAccountsInfoSlice[] = [
-      {
-        accountsType: {
-          __kind: "TransferHookX",
-        },
-        length: this.tokenX.transferHookAccountMetas.length,
-      },
-    ];
-    const transferHookAccountMetas = this.tokenX.transferHookAccountMetas;
+    const { slices, accounts: transferHookAccounts } =
+      await this.getTransferHookAccounts(operator.address, "toPool", "toPool");
 
     const binLiquidityDist: BinLiquidityDistribution = {
       binId,
@@ -7092,7 +7282,7 @@ export class DLMM {
       ...addLiquidityIx,
       accounts: [
         ...addLiquidityIx.accounts,
-        ...transferHookAccountMetas,
+        ...transferHookAccounts,
         {
           address: binArrayKey,
           role: AccountRole.WRITABLE,
@@ -7134,7 +7324,9 @@ export class DLMM {
         this.programAddress,
       );
 
-      const binArrayAccount = await fetchEncodedAccount(this.rpc, binArray);
+      const [binArrayAccount] = await chunkedGetMultipleAccountInfos(this.rpc, [
+        binArray,
+      ]);
 
       if (!binArrayAccount.exists) {
         const initBinArrayIx = getInitializeBinArrayInstruction(
@@ -7574,7 +7766,7 @@ export class DLMM {
    * @param length The amount of length to decrease.
    * @param owner The owner of the position.
    * @param allowParallelExecution If true, the instructions will be grouped to allow parallel execution. Otherwise, the instructions will be executed sequentially.
-   * @returns An array of instructions if allowParallelExecution is true. Otherwise, an empty array.
+   * @returns One transaction per resize step, or an empty array when there is nothing to remove.
    */
   public async decreasePositionLength(
     position: Address,
@@ -7636,11 +7828,9 @@ export class DLMM {
       ]);
     }
 
-    if (groupedIxs.length > 0) {
-      return groupedIxs.map((ixs) => {
-        return { instructions: ixs };
-      });
-    }
+    return groupedIxs.map((ixs) => {
+      return { instructions: ixs };
+    });
   }
 
   /**
@@ -7684,11 +7874,9 @@ export class DLMM {
       allowParallelExecution,
     );
 
-    if (groupedIxs.length > 0) {
-      return groupedIxs.map((ixs) => {
-        return { instructions: ixs };
-      });
-    }
+    return groupedIxs.map((ixs) => {
+      return { instructions: ixs };
+    });
   }
 
   public async simulateRebalancePositionWithBalancedStrategy(
@@ -7750,6 +7938,7 @@ export class DLMM {
       simulationResult.depositParams,
       simulationResult.withdrawParams,
       rebalancePosition.lbPair.activeId,
+      rebalancePosition.expandedBinRanges,
     );
 
     return {
@@ -7763,6 +7952,7 @@ export class DLMM {
     deposits: RebalanceAddLiquidityParam[],
     withdraws: RebalanceRemoveLiquidityParam[],
     activeId: number,
+    expandedBinRanges: [number, number][],
   ): Promise<{
     binArrayExistence: Set<string>;
     binArrayCount: number;
@@ -7777,6 +7967,7 @@ export class DLMM {
         0,
         this.pubkey,
         this.programAddress,
+        expandedBinRanges,
       );
 
     const binArrayPublicKeys = await Promise.all(
@@ -7874,6 +8065,7 @@ export class DLMM {
       simulationResult.depositParams,
       simulationResult.withdrawParams,
       rebalancePosition.lbPair.activeId,
+      rebalancePosition.expandedBinRanges,
     );
 
     return {
@@ -7889,6 +8081,7 @@ export class DLMM {
    * @param rebalancePositionResponse The result of `simulateRebalancePosition`.
    * @param maxActiveBinSlippage The maximum slippage allowed for active bin selection. The existing bin arrays within that many bins of the deposit and withdraw ranges are passed as well, which adds accounts to the transaction.
    * @param owner The owner of the position.
+   * @param rentPayer The payer of every account the rebalance creates and of the position rent. Defaults to the owner.
    * @param slippage The slippage tolerance percentage for rebalncing.
    *
    * @returns An object containing the instructions to initialize new bin arrays and the instruction to rebalance the position.
@@ -7901,36 +8094,69 @@ export class DLMM {
     slippage: number = 100,
   ) {
     const { rebalancePosition, simulationResult } = rebalancePositionResponse;
+    const funder = rentPayer ?? owner;
 
-    const { lbPair, shouldClaimFee, shouldClaimReward, address } =
-      rebalancePosition;
+    const {
+      lbPair,
+      shouldClaimFee,
+      shouldClaimReward,
+      address,
+      expandedBinRanges,
+    } = rebalancePosition;
     const { depositParams, withdrawParams } = simulationResult;
 
     const activeId = lbPair.activeId;
 
     const { slices, accounts: transferHookAccounts } =
-      this.getPotentialToken2022IxDataAndAccounts(ActionType.Liquidity);
+      await this.getTransferHookAccounts(owner.address, "both", "both");
 
     const [eventAuthority] = await deriveEventAuthority(this.programAddress);
 
     const preInstructions: Instruction[] = [];
+
+    // The rebalance can only add MAX_RESIZE_LENGTH bins to the size of the position
+    const width = getBinCount(
+      rebalancePosition.lowerBinId,
+      rebalancePosition.upperBinId,
+    );
+    const requiredWidth =
+      Math.min(width + maxActiveBinSlippage, Number(POSITION_MAX_LENGTH)) -
+      Number(MAX_RESIZE_LENGTH);
+    if (
+      requiredWidth >
+      Math.max(rebalancePosition.initialWidth, Number(DEFAULT_BIN_PER_POSITION))
+    ) {
+      const growPositionIxs = await this.increasePositionLengthIxs(
+        address,
+        ResizeSide.Upper,
+        requiredWidth - rebalancePosition.initialWidth,
+        funder,
+        owner,
+        false,
+      );
+      preInstructions.push(...growPositionIxs.flat());
+    }
+
     const harvestRewardRemainingAccountMetas: AccountMeta[] = [];
 
     if (shouldClaimReward) {
       for (const [idx, reward] of this.lbPair.rewardInfos.entries()) {
         if (reward.mint !== DEFAULT_ADDRESS) {
           const rewardTokenInfo = this.rewards[idx];
+          const rewardTransferHookAccounts = await this.resolveTransferHook(
+            rewardTokenInfo,
+            "fromPool",
+            owner.address,
+          );
           slices.push({
             accountsType: {
               __kind: "TransferHookMultiReward",
               fields: [idx],
             },
-            length: rewardTokenInfo.transferHookAccountMetas.length,
+            length: rewardTransferHookAccounts.length,
           });
 
-          transferHookAccounts.push(
-            ...rewardTokenInfo.transferHookAccountMetas,
-          );
+          transferHookAccounts.push(...rewardTransferHookAccounts);
 
           const [userTokenRewardAddress] = await findAssociatedTokenPda({
             mint: reward.mint,
@@ -7940,7 +8166,7 @@ export class DLMM {
 
           preInstructions.push(
             getCreateAssociatedTokenIdempotentInstruction({
-              payer: owner,
+              payer: funder,
               ata: userTokenRewardAddress,
               owner: owner.address,
               mint: reward.mint,
@@ -7988,6 +8214,7 @@ export class DLMM {
         0,
         this.pubkey,
         this.programAddress,
+        expandedBinRanges,
       );
 
     const {
@@ -8000,6 +8227,7 @@ export class DLMM {
       maxActiveBinSlippage,
       this.pubkey,
       this.programAddress,
+      expandedBinRanges,
     );
 
     const requiredBinArrayIndexes = new Set(binArrayIndexes);
@@ -8020,7 +8248,7 @@ export class DLMM {
           getInitializeBinArrayInstruction(
             {
               binArray: address,
-              funder: owner,
+              funder,
               lbPair: this.pubkey,
               index,
             },
@@ -8031,14 +8259,16 @@ export class DLMM {
     }
 
     if (binArrayBitmap !== null) {
-      const bitmapAccount = await fetchEncodedAccount(this.rpc, binArrayBitmap);
+      const [bitmapAccount] = await chunkedGetMultipleAccountInfos(this.rpc, [
+        binArrayBitmap,
+      ]);
 
       if (!bitmapAccount.exists) {
         const initBitmapExtensionIx =
           getInitializeBinArrayBitmapExtensionInstruction(
             {
               binArrayBitmapExtension: binArrayBitmap,
-              funder: owner,
+              funder,
               lbPair: this.pubkey,
             },
             { programAddress: this.programAddress },
@@ -8062,14 +8292,14 @@ export class DLMM {
         this.tokenX.publicKey,
         owner.address,
         this.tokenX.owner,
-        owner,
+        funder,
       ),
       getOrCreateATAInstruction(
         this.rpc,
         this.tokenY.publicKey,
         owner.address,
         this.tokenY.owner,
-        owner,
+        funder,
       ),
     ]);
     createUserTokenXIx && preInstructions.push(createUserTokenXIx);
@@ -8192,7 +8422,7 @@ export class DLMM {
         tokenXProgram: this.tokenX.owner,
         tokenYProgram: this.tokenY.owner,
         memoProgram: MEMO_PROGRAM_ID,
-        rentPayer: rentPayer ?? owner,
+        rentPayer: funder,
         eventAuthority,
         program: this.programAddress,
         params: {
@@ -8282,6 +8512,7 @@ export class DLMM {
 
   /**
    * Enables permissionless fee claiming for a position.
+   * Anyone can then claim its fees to the owner, as often as they like and for part of the range. A Token 2022 mint with a transfer fee charges it on each claim, so when the fee has a maximum, many small claims cost the owner more than one.
    * @param
    *    - `position`: The address of the position account.
    *    - `owner`: The signer of the position owner.
@@ -8433,41 +8664,22 @@ export class DLMM {
       preInstructions.push(initializeBitmapExtensionIx);
     }
 
-    const [reserve, tokenMint, tokenProgram, slices, transferHookAccounts]: [
-      Address,
-      Address,
-      Address,
-      RemainingAccountsInfoSlice[],
-      AccountMeta[],
-    ] = isAskSide
-      ? [
-          this.lbPair.reserveX,
-          this.tokenX.mint.address,
-          this.tokenX.owner,
-          [
-            {
-              accountsType: {
-                __kind: "TransferHookX",
-              },
-              length: this.tokenX.transferHookAccountMetas.length,
-            },
-          ],
-          this.tokenX.transferHookAccountMetas,
-        ]
-      : [
-          this.lbPair.reserveY,
-          this.tokenY.mint.address,
-          this.tokenY.owner,
-          [
-            {
-              accountsType: {
-                __kind: "TransferHookY",
-              },
-              length: this.tokenY.transferHookAccountMetas.length,
-            },
-          ],
-          this.tokenY.transferHookAccountMetas,
-        ];
+    const depositToken = isAskSide ? this.tokenX : this.tokenY;
+    const tokenMint = depositToken.publicKey;
+    const tokenProgram = depositToken.owner;
+    const transferHookAccounts = await this.resolveTransferHook(
+      depositToken,
+      "toPool",
+      sender.address,
+    );
+    const slices: RemainingAccountsInfoSlice[] = [
+      {
+        accountsType: {
+          __kind: isAskSide ? "TransferHookX" : "TransferHookY",
+        },
+        length: transferHookAccounts.length,
+      },
+    ];
 
     const [userTokenAddress] = await findAssociatedTokenPda({
       mint: tokenMint,
@@ -8507,7 +8719,7 @@ export class DLMM {
       {
         lbPair: this.pubkey,
         binArrayBitmapExtension,
-        reserve,
+        reserve: depositToken.reserve,
         tokenMint,
         tokenProgram,
         limitOrder,
@@ -8519,6 +8731,8 @@ export class DLMM {
         program: this.programAddress,
         params: {
           ...params,
+          // The program takes the bins in ascending order
+          bins: [...params.bins].sort((a, b) => a.id - b.id),
           relativeBin: params.relativeBin ?? null,
           padding: new Uint8Array(16),
         },
@@ -8568,7 +8782,7 @@ export class DLMM {
     const sortedBinIds = [...binIds].sort((a, b) => a - b);
 
     const { slices, accounts: transferHookAccounts } =
-      this.getPotentialToken2022IxDataAndAccounts(ActionType.Liquidity);
+      await this.getTransferHookAccounts(owner.address, "fromPool", "fromPool");
 
     const { binArrayAccountMetas, binArrayBitmapExtension } =
       await getBinArrayInfoForNonContiguousBinIds(
@@ -9339,13 +9553,34 @@ export class DLMM {
   ): Promise<Instruction[]> {
     const ixs: Instruction[] = [];
 
+    if (binArrayIndexes.some(isOverflowDefaultBinArrayBitmap)) {
+      const [binArrayBitmapExtension] = await deriveBinArrayBitmapExtension(
+        this.pubkey,
+        this.programAddress,
+      );
+      const [bitmapAccount] = await chunkedGetMultipleAccountInfos(this.rpc, [
+        binArrayBitmapExtension,
+      ]);
+
+      if (!bitmapAccount.exists) {
+        ixs.push(
+          getInitializeBinArrayBitmapExtensionInstruction(
+            { binArrayBitmapExtension, funder, lbPair: this.pubkey },
+            { programAddress: this.programAddress },
+          ),
+        );
+      }
+    }
+
     for (const idx of binArrayIndexes) {
       const [binArrayKey] = await deriveBinArray(
         this.pubkey,
         idx,
         this.programAddress,
       );
-      const binArrayAccount = await fetchEncodedAccount(this.rpc, binArrayKey);
+      const [binArrayAccount] = await chunkedGetMultipleAccountInfos(this.rpc, [
+        binArrayKey,
+      ]);
 
       if (!binArrayAccount.exists) {
         ixs.push(
@@ -9409,15 +9644,11 @@ export class DLMM {
     position: LbPosition;
   }): Promise<{ instructions: Instruction[] }[]> {
     // Avoid to attempt to load uninitialized bin array on the program
-    const maybeClaimableBinRange = getPositionLowerUpperBinIdWithLiquidity(
-      position.positionData,
+    const chunkedBinRange = chunkBinIds(
+      getPositionBinsWithLiquidity(position.positionData).map(
+        ({ binId }) => binId,
+      ),
     );
-
-    if (!maybeClaimableBinRange) return [];
-
-    const { lowerBinId, upperBinId } = maybeClaimableBinRange;
-
-    const chunkedBinRange = chunkBinRange(lowerBinId, upperBinId);
 
     const claimTransactions: { instructions: Instruction[] }[] = [];
 
@@ -9458,7 +9689,10 @@ export class DLMM {
         preInstructions.push(createUserTokenIx);
 
         const { slices, accounts: transferHookAccounts } =
-          this.getPotentialToken2022IxDataAndAccounts(ActionType.Reward, i);
+          await this.getRewardTransferHookAccounts(
+            i,
+            position.positionData.owner,
+          );
 
         const claimRewardIx = getClaimReward2Instruction(
           {
@@ -9509,15 +9743,11 @@ export class DLMM {
     position: LbPosition;
   }): Promise<{ instructions: Instruction[] }[]> {
     // Avoid to attempt to load uninitialized bin array on the program
-    const maybeClaimableBinRange = getPositionLowerUpperBinIdWithLiquidity(
-      position.positionData,
+    const chunkedBinRange = chunkBinIds(
+      getPositionBinsWithLiquidity(position.positionData).map(
+        ({ binId }) => binId,
+      ),
     );
-
-    if (!maybeClaimableBinRange) return [];
-
-    const { lowerBinId, upperBinId } = maybeClaimableBinRange;
-
-    const chunkedBinRange = chunkBinRange(lowerBinId, upperBinId);
 
     const claimFeeTxs: { instructions: Instruction[] }[] = [];
 
@@ -9583,7 +9813,11 @@ export class DLMM {
       }
 
       const { slices, accounts: transferHookAccounts } =
-        this.getPotentialToken2022IxDataAndAccounts(ActionType.Liquidity);
+        await this.getTransferHookAccounts(
+          walletToReceiveFee,
+          "fromPool",
+          "fromPool",
+        );
 
       const claimFeeIx = getClaimFee2Instruction(
         {
@@ -9629,6 +9863,100 @@ export class DLMM {
     return claimFeeTxs;
   }
 
+  /**
+   * The slices and accounts of the transfer hooks for moving token X and token Y between the pool and the associated
+   * token accounts of `owner`. An instruction that can move a token either way needs "both".
+   */
+  public async getTransferHookAccounts(
+    owner: Address,
+    directionX: TransferDirection,
+    directionY: TransferDirection,
+  ): Promise<{
+    slices: RemainingAccountsInfoSlice[];
+    accounts: AccountMeta[];
+  }> {
+    const [accountsX, accountsY] = await Promise.all([
+      this.resolveTransferHook(this.tokenX, directionX, owner),
+      this.resolveTransferHook(this.tokenY, directionY, owner),
+    ]);
+    return {
+      slices: [
+        {
+          accountsType: { __kind: "TransferHookX" },
+          length: accountsX.length,
+        },
+        {
+          accountsType: { __kind: "TransferHookY" },
+          length: accountsY.length,
+        },
+      ],
+      accounts: [...accountsX, ...accountsY],
+    };
+  }
+
+  private async getRewardTransferHookAccounts(
+    rewardIndex: number,
+    owner: Address,
+  ): Promise<{
+    slices: RemainingAccountsInfoSlice[];
+    accounts: AccountMeta[];
+  }> {
+    const accounts = await this.resolveTransferHook(
+      this.rewards[rewardIndex],
+      "fromPool",
+      owner,
+    );
+    return {
+      slices: [
+        {
+          accountsType: { __kind: "TransferHookReward" },
+          length: accounts.length,
+        },
+      ],
+      accounts,
+    };
+  }
+
+  private async resolveTransferHook(
+    token: TokenReserve,
+    direction: TransferDirection,
+    owner: Address,
+  ): Promise<AccountMeta[]> {
+    if (token.transferHookAccountMetas.length === 0) return [];
+
+    const [userToken] = await findAssociatedTokenPda({
+      mint: token.publicKey,
+      owner,
+      tokenProgram: token.owner,
+    });
+    const transfers: TokenTransfer[] = [];
+    if (direction !== "fromPool") {
+      transfers.push({
+        source: userToken,
+        destination: token.reserve,
+        authority: owner,
+      });
+    }
+    if (direction !== "toPool") {
+      transfers.push({
+        source: token.reserve,
+        destination: userToken,
+        authority: this.pubkey,
+        recipient: owner,
+      });
+    }
+    const accounts = await Promise.all(
+      transfers.map((transfer) =>
+        resolveTransferHook(this.rpc, token.mint, transfer),
+      ),
+    );
+    return accounts.flat();
+  }
+
+  /**
+   * @deprecated Use `getTransferHookAccounts`. The accounts returned here do not fit a transfer hook whose accounts
+   * depend on the transfer.
+   */
   public getPotentialToken2022IxDataAndAccounts(
     actionType: ActionType,
     rewardIndex?: number,

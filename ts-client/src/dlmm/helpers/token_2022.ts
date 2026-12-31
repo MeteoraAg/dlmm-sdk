@@ -1,5 +1,6 @@
 import {
   AccountRole,
+  fetchEncodedAccount,
   unwrapOption,
   type Account,
   type AccountMeta,
@@ -10,6 +11,7 @@ import {
 } from "@solana/kit";
 import {
   decodeMint,
+  findExtraAccountMetaListPda,
   resolveExtraAccountMetasForExecute,
   TOKEN_2022_PROGRAM_ADDRESS,
   TOKEN_PROGRAM_ADDRESS,
@@ -21,6 +23,14 @@ import { DEFAULT_ADDRESS } from "../constants";
 
 const MAX_FEE_BASIS_POINTS = 10_000;
 const ONE_IN_BASIS_POINTS = BigInt(MAX_FEE_BASIS_POINTS);
+
+export interface TokenTransfer {
+  source: Address;
+  destination: Address;
+  authority: Address;
+  /** The owner of `destination` when the transaction can create it. */
+  recipient?: Address;
+}
 
 function getTransferFeeConfig(mint: Account<Mint>) {
   return (
@@ -102,38 +112,47 @@ export async function getExtraAccountMetasForTransferHook(
     return [];
   }
 
-  const mintState = decodeMint(mintAccountInfo);
+  // The accounts that depend on the transfer are placeholders
+  return resolveTransferHook(rpc, decodeMint(mintAccountInfo), {
+    source: DEFAULT_ADDRESS,
+    destination: DEFAULT_ADDRESS,
+    authority: DEFAULT_ADDRESS,
+  });
+}
 
-  if (mintAccountInfo.programAddress === TOKEN_PROGRAM_ADDRESS) {
-    return [];
-  }
-
-  const transferHook = getTransferHook(mintState);
+export async function resolveTransferHook(
+  rpc: Rpc<GetAccountInfoApi>,
+  mint: Account<Mint>,
+  { source, destination, authority, recipient }: TokenTransfer
+): Promise<AccountMeta[]> {
+  const transferHook = getTransferHook(mint);
 
   if (!transferHook || transferHook.programId === DEFAULT_ADDRESS) {
     return [];
-  } else {
-    // We just need the metas, therefore we do not need source and destination key
-    const transferHookAccounts = await resolveExtraAccountMetasForExecute({
-      rpc,
-      transferHookProgramAddress: transferHook.programId,
-      source: DEFAULT_ADDRESS,
-      mint: mintAddress,
-      destination: DEFAULT_ADDRESS,
-      owner: DEFAULT_ADDRESS,
-      amount: 0n,
-    });
-
-    // Token 2022 program allow transfer hook program to be invoked without any accounts. https://github.com/solana-program/transfer-hook/blob/e00f3b5c591fd55b4aed6a1e9b1ccc502cb6da05/interface/src/onchain.rs#L37
-    if (transferHookAccounts.length == 0) {
-      transferHookAccounts.push({
-        address: transferHook.programId,
-        role: AccountRole.READONLY,
-      });
-    }
-
-    return transferHookAccounts;
   }
+
+  const [extraAccountMetaList] = await findExtraAccountMetaListPda(
+    { mint: mint.address },
+    { programAddress: transferHook.programId }
+  );
+  const listAccount = await fetchEncodedAccount(rpc, extraAccountMetaList);
+
+  // Token 2022 program allow transfer hook program to be invoked without any accounts. https://github.com/solana-program/transfer-hook/blob/e00f3b5c591fd55b4aed6a1e9b1ccc502cb6da05/interface/src/onchain.rs#L37
+  // The resolver throws for a list that is not initialized
+  if (!listAccount.exists || listAccount.data.length === 0) {
+    return [{ address: transferHook.programId, role: AccountRole.READONLY }];
+  }
+
+  return resolveExtraAccountMetasForExecute({
+    rpc,
+    transferHookProgramAddress: transferHook.programId,
+    source,
+    mint: mint.address,
+    destination,
+    owner: authority,
+    recipient,
+    amount: 0n,
+  });
 }
 
 function calculatePreFeeAmount(transferFee: TransferFee, postFeeAmount: bigint) {

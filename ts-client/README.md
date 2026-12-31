@@ -37,7 +37,7 @@ const USDC_USDT_POOL = address('ARwi1S4DaiTG5DX7S4M4ZsrXqpMD1MrTmbu9ue2tpmEq') /
 const dlmmPool = await DLMM.create(rpc, USDC_USDT_POOL);
 
 // If you need to create multiple, can consider using `createMultiple`
-const dlmmPool = await DLMM.createMultiple(rpc, [USDC_USDT_POOL, ...]);
+const dlmmPools = await DLMM.createMultiple(rpc, [USDC_USDT_POOL, ...]);
 
 ```
 
@@ -364,12 +364,12 @@ try {
 ```ts
 const swapAmount = BigInt(0.1 * 10 ** 9);
 // Swap quote
-const swapYtoX = true;
-const binArrays = await dlmmPool.getBinArrayForSwap(swapYtoX);
+const swapForY = true; // swap token X for token Y
+const binArrays = await dlmmPool.getBinArrayForSwap(swapForY);
 
 const swapQuote = await dlmmPool.swapQuote(
   swapAmount,
-  swapYtoX,
+  swapForY,
   1,
   binArrays,
 );
@@ -407,9 +407,8 @@ The builders take the accounts the IDL names. Remaining accounts, such as the bi
 | `create`                            | Given the DLMM address, create an instance to access the state and functions       | `Promise<DLMM>`                      |
 | `createMultiple`                    | Given a list of DLMM addresses, create instances to access the state and functions | `Promise<Array<DLMM>>`               |
 | `getAllPresetParameters`            | Get all the preset params (use to create DLMM pool)                                | `Promise<PresetParams>`              |
-| `createPermissionLbPair`            | Create DLMM Pool                                                                   | `Promise<Transcation>`               |
-| `getClaimableLMReward`              | Get Claimable LM reward for a position                                             | `Promise<LMRewards>`                 |
-| `getClaimableSwapFee`               | Get Claimable Swap Fee for a position                                              | `Promise<SwapFee>`                   |
+| `createLbPair2`                     | Create a DLMM pool from a preset parameter                                         | `Promise<{ instructions: Instruction[] }>` |
+| `createCustomizablePermissionlessLbPair2` | Create a DLMM pool with a custom fee, activation and creator control               | `Promise<{ instructions: Instruction[] }>` |
 | `getAllLbPairPositionsByUser`       | Get user's all positions for all DLMM pools                                        | `Promise<Map<string, PositionInfo>>` |
 | `getPositionsByUserAndTokenAddress` | Get user's positions across all DLMM pools that contain a given token mint         | `Promise<Map<string, PositionInfo>>` |
 | `getLimitOrdersByUserAndTokenAddress` | Get user's limit orders across all DLMM pools that contain a given token mint, grouped by LB pair | `Promise<Map<string, LimitOrderInfo>>` |
