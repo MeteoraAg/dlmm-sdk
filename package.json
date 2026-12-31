@@ -41,6 +41,7 @@
     "lint": "prettier --check .",
     "lint:fix": "prettier --write .",
     "test": "tsup && vitest run",
+    "prepack": "tsup",
     "pre-release": "npm publish --tag next",
     "release": "npm publish --access public"
   },
