@@ -4,7 +4,7 @@ import {
   Instruction,
   TransactionSigner,
 } from "@solana/kit";
-import { type DLMM } from "../dlmm";
+import type { DLMM } from "../dlmm";
 import { decodeLbPair, getIncreaseOracleLengthInstruction } from "../generated";
 import { deriveEventAuthority } from "../helpers/derive";
 import { IDynamicOracle, wrapOracle } from "../helpers/oracle";

@@ -84,10 +84,10 @@ function getVaultsAndMints({
 }
 
 /** Decodes the accounts of `getVaultsAndMints`, for one or more pairs. */
-async function decodeTokenReserves(
+async function decodePoolTokens(
   rpc: DlmmRpc,
   accounts: MaybeEncodedAccount[],
-): Promise<(TokenReserve | null)[]> {
+): Promise<Pick<PoolState, "tokenX" | "tokenY" | "rewards">[]> {
   const pairs = chunks(accounts, 2).map(([vault, mint]) => {
     assertAccountExists(vault);
     assertAccountExists(mint);
@@ -100,18 +100,25 @@ async function decodeTokenReserves(
     ),
   );
 
-  return pairs.map(({ vault, mint }) =>
-    mint.address === DEFAULT_ADDRESS
-      ? null
-      : {
-          publicKey: mint.address,
-          reserve: vault.address,
-          amount: decodeToken(vault).data.amount,
-          mint: decodeMint(mint),
-          owner: mint.programAddress,
-          transferHookAccountMetas: transferHooks.get(mint.address) ?? [],
-        },
-  );
+  const toReserve = ({
+    vault,
+    mint,
+  }: (typeof pairs)[number]): TokenReserve => ({
+    publicKey: mint.address,
+    reserve: vault.address,
+    amount: decodeToken(vault).data.amount,
+    mint: decodeMint(mint),
+    owner: mint.programAddress,
+    transferHookAccountMetas: transferHooks.get(mint.address) ?? [],
+  });
+
+  return chunks(pairs, 4).map(([tokenX, tokenY, ...rewards]) => ({
+    tokenX: toReserve(tokenX),
+    tokenY: toReserve(tokenY),
+    rewards: rewards.map((reward) =>
+      reward.mint.address === DEFAULT_ADDRESS ? null : toReserve(reward),
+    ),
+  }));
 }
 
 export async function fetchPoolStates(
@@ -138,28 +145,20 @@ export async function fetchPoolStates(
     .slice(1 + lbPairs.length)
     .map(decodeBitmapExtensionAccount);
 
-  const reserves = chunks(
-    await decodeTokenReserves(
+  const tokens = await decodePoolTokens(
+    rpc,
+    await chunkedGetMultipleAccountInfos(
       rpc,
-      await chunkedGetMultipleAccountInfos(
-        rpc,
-        lbPairStates.flatMap(getVaultsAndMints),
-      ),
+      lbPairStates.flatMap(getVaultsAndMints),
     ),
-    4,
   );
 
-  return lbPairStates.map((lbPair, i) => {
-    const [tokenX, tokenY, ...rewards] = reserves[i];
-    return {
-      lbPair,
-      binArrayBitmapExtension: extensionStates[i],
-      tokenX,
-      tokenY,
-      rewards,
-      clock,
-    };
-  });
+  return lbPairStates.map((lbPair, i) => ({
+    lbPair,
+    binArrayBitmapExtension: extensionStates[i],
+    ...tokens[i],
+    clock,
+  }));
 }
 
 /** Reads the state again in one request, since the vaults and mints of a pair do not change. */
@@ -175,17 +174,12 @@ export async function refetchPoolState(dlmm: DLMM): Promise<PoolState> {
       extension,
       ...getVaultsAndMints(dlmm.lbPair),
     ]);
-  const [tokenX, tokenY, ...rewards] = await decodeTokenReserves(
-    dlmm.rpc,
-    tokenAccounts,
-  );
+  const [tokens] = await decodePoolTokens(dlmm.rpc, tokenAccounts);
 
   return {
     lbPair: decodeLbPairAccount(lbPair),
     binArrayBitmapExtension: decodeBitmapExtensionAccount(extensionAccount),
-    tokenX,
-    tokenY,
-    rewards,
+    ...tokens,
     clock: decodeClockAccount(clock),
   };
 }

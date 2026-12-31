@@ -1,6 +1,6 @@
 import { findAssociatedTokenPda } from "@solana-program/token-2022";
 import { AccountMeta, Address } from "@solana/kit";
-import { type DLMM } from "../dlmm";
+import type { DLMM } from "../dlmm";
 import { resolveTransferHook, TokenTransfer } from "../helpers/token2022";
 import {
   ActionType,
@@ -8,6 +8,12 @@ import {
   TokenReserve,
   TransferDirection,
 } from "../types";
+
+function getReward(dlmm: DLMM, rewardIndex?: number): TokenReserve {
+  const reward = rewardIndex === undefined ? null : dlmm.rewards[rewardIndex];
+  if (!reward) throw new Error(`Reward ${rewardIndex} is not initialized`);
+  return reward;
+}
 
 export async function getTransferHookAccounts(
   dlmm: DLMM,
@@ -47,7 +53,7 @@ export async function getRewardTransferHookAccounts(
 }> {
   const accounts = await resolveTokenTransferHook(
     dlmm,
-    dlmm.rewards[rewardIndex],
+    getReward(dlmm, rewardIndex),
     "fromPool",
     owner,
   );
@@ -104,36 +110,34 @@ export function getPotentialToken2022IxDataAndAccounts(
   actionType: ActionType,
   rewardIndex?: number,
 ): { slices: RemainingAccountsInfoSlice[]; accounts: AccountMeta[] } {
-  if (actionType == ActionType.Liquidity) {
+  if (actionType === ActionType.Liquidity) {
+    const { tokenX, tokenY } = dlmm;
     return {
       slices: [
         {
-          accountsType: {
-            __kind: "TransferHookX",
-          },
-          length: dlmm.tokenX.transferHookAccountMetas.length,
+          accountsType: { __kind: "TransferHookX" },
+          length: tokenX.transferHookAccountMetas.length,
         },
         {
-          accountsType: {
-            __kind: "TransferHookY",
-          },
-          length: dlmm.tokenY.transferHookAccountMetas.length,
+          accountsType: { __kind: "TransferHookY" },
+          length: tokenY.transferHookAccountMetas.length,
         },
       ],
-      accounts: dlmm.tokenX.transferHookAccountMetas.concat(
-        dlmm.tokenY.transferHookAccountMetas,
-      ),
+      accounts: [
+        ...tokenX.transferHookAccountMetas,
+        ...tokenY.transferHookAccountMetas,
+      ],
     };
   }
+
+  const { transferHookAccountMetas } = getReward(dlmm, rewardIndex);
   return {
     slices: [
       {
-        accountsType: {
-          __kind: "TransferHookReward",
-        },
-        length: dlmm.rewards[rewardIndex].transferHookAccountMetas.length,
+        accountsType: { __kind: "TransferHookReward" },
+        length: transferHookAccountMetas.length,
       },
     ],
-    accounts: dlmm.rewards[rewardIndex].transferHookAccountMetas,
+    accounts: transferHookAccountMetas,
   };
 }

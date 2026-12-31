@@ -10,7 +10,7 @@ import {
   TransactionSigner,
 } from "@solana/kit";
 import { BIN_ARRAY_DEFAULT_VERSION, MAX_BIN_ARRAY_SIZE } from "../constants";
-import { type DLMM } from "../dlmm";
+import type { DLMM } from "../dlmm";
 import {
   BIN_ARRAY_DISCRIMINATOR,
   decodeBinArray,

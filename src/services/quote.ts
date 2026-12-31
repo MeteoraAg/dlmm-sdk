@@ -1,7 +1,7 @@
 import Decimal from "decimal.js";
 import { Address } from "@solana/kit";
 import { BASIS_POINT_MAX, MAX_EXTRA_BIN_ARRAYS } from "../constants";
-import { type DLMM } from "../dlmm";
+import type { DLMM } from "../dlmm";
 import { DlmmSdkError } from "../errors";
 import {
   findNextBinArrayWithLiquidity,

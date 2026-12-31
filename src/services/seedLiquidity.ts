@@ -8,7 +8,6 @@ import {
 import {
   AccountRole,
   Address,
-  address,
   Instruction,
   TransactionSigner,
 } from "@solana/kit";
@@ -22,7 +21,7 @@ import {
   TOKEN_ACCOUNT_FEE_BN,
   U64_MAX,
 } from "../constants";
-import { type DLMM } from "../dlmm";
+import type { DLMM } from "../dlmm";
 import {
   decodePositionV2,
   getAddLiquidity2Instruction,

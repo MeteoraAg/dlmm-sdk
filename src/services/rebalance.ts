@@ -6,7 +6,6 @@ import {
   AccountMeta,
   AccountRole,
   Address,
-  address,
   Instruction,
   TransactionSigner,
 } from "@solana/kit";
@@ -20,7 +19,7 @@ import {
   POSITION_MAX_LENGTH,
   U64_MAX,
 } from "../constants";
-import { type DLMM } from "../dlmm";
+import type { DLMM } from "../dlmm";
 import {
   getInitializeBinArrayBitmapExtensionInstruction,
   getInitializeBinArrayInstruction,

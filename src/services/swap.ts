@@ -1,13 +1,5 @@
-import {
-  AccountMeta,
-  AccountRole,
-  Address,
-  address,
-  Instruction,
-  TransactionSigner,
-} from "@solana/kit";
-import { NATIVE_MINT } from "../constants";
-import { type DLMM } from "../dlmm";
+import { Address, Instruction, TransactionSigner } from "@solana/kit";
+import type { DLMM } from "../dlmm";
 import {
   decodeBinArray,
   getGoToABinInstruction,
@@ -19,18 +11,11 @@ import {
 import { chunkedGetMultipleAccountInfos } from "../helpers/accounts";
 import {
   binIdToBinArrayIndex,
-  deriveBinArrayBitmapExtension,
   findNextBinArrayIndexWithLiquidity,
   getBinArrayLowerUpperBinId,
-  isOverflowDefaultBinArrayBitmap,
 } from "../helpers/binArray";
-import { deriveBinArray, deriveEventAuthority } from "../helpers/derive";
+import { deriveBinArray } from "../helpers/derive";
 import { isSupportLimitOrder } from "../helpers/lbPair";
-import {
-  getOrCreateATAInstruction,
-  unwrapSOLInstruction,
-  wrapSOLInstruction,
-} from "../helpers/token";
 import { getPricePerLamport } from "../math/price";
 import {
   BinArray,
@@ -39,343 +24,135 @@ import {
   SwapParams,
   SwapWithPriceImpactParams,
 } from "../types";
+import {
+  getBitmapExtension,
+  getEventAccounts,
+  getTokenAccounts,
+  prepareUserTokens,
+  toWritable,
+  withRemainingAccounts,
+} from "./common";
 
-export async function swapExactOut(
+async function prepareSwap(
   dlmm: DLMM,
   {
     inToken,
-    outToken,
-    outAmount,
-    maxInAmount,
     lbPair,
     user,
     binArraysPubkey,
-  }: SwapExactOutParams,
-): Promise<{ instructions: Instruction[] }> {
-  const [eventAuthority] = await deriveEventAuthority(dlmm.programAddress);
+  }: Pick<SwapParams, "inToken" | "lbPair" | "user" | "binArraysPubkey">,
+  maxInAmount: bigint,
+) {
+  const swapForY = inToken === dlmm.tokenX.publicKey;
+  const [tokenIn, tokenOut] = swapForY
+    ? [dlmm.tokenX, dlmm.tokenY]
+    : [dlmm.tokenY, dlmm.tokenX];
 
-  const preInstructions: Instruction[] = [];
-  const postInstructions: Array<Instruction> = [];
-
-  const [inTokenProgram, outTokenProgram] =
-    inToken === dlmm.lbPair.tokenXMint
-      ? [dlmm.tokenX.owner, dlmm.tokenY.owner]
-      : [dlmm.tokenY.owner, dlmm.tokenX.owner];
-
-  const [
-    { ataPubKey: userTokenIn, ix: createInTokenAccountIx },
-    { ataPubKey: userTokenOut, ix: createOutTokenAccountIx },
-  ] = await Promise.all([
-    getOrCreateATAInstruction(
-      dlmm.rpc,
-      inToken,
-      user.address,
-      inTokenProgram,
-      user,
-    ),
-    getOrCreateATAInstruction(
-      dlmm.rpc,
-      outToken,
-      user.address,
-      outTokenProgram,
-      user,
-    ),
+  const {
+    userTokens: [userTokenIn, userTokenOut],
+    preInstructions,
+    postInstructions,
+  } = await prepareUserTokens(dlmm, user, [
+    { token: tokenIn, wrapAmount: maxInAmount },
+    { token: tokenOut },
   ]);
-  createInTokenAccountIx && preInstructions.push(createInTokenAccountIx);
-  createOutTokenAccountIx && preInstructions.push(createOutTokenAccountIx);
-
-  if (inToken === NATIVE_MINT && !dlmm.opt?.skipSolWrappingOperation) {
-    const wrapSOLIx = wrapSOLInstruction(user, userTokenIn, maxInAmount);
-
-    preInstructions.push(...wrapSOLIx);
-
-    const closeWrappedSOLIx = await unwrapSOLInstruction(user);
-    closeWrappedSOLIx && postInstructions.push(closeWrappedSOLIx);
-  }
-
-  if (outToken === NATIVE_MINT && !dlmm.opt?.skipSolWrappingOperation) {
-    const closeWrappedSOLIx = await unwrapSOLInstruction(user);
-    closeWrappedSOLIx && postInstructions.push(closeWrappedSOLIx);
-  }
-
   const { slices, accounts: transferHookAccounts } =
     await dlmm.getTransferHookAccounts(
       user.address,
-      inToken === dlmm.tokenX.publicKey ? "toPool" : "fromPool",
-      inToken === dlmm.tokenX.publicKey ? "fromPool" : "toPool",
+      swapForY ? "toPool" : "fromPool",
+      swapForY ? "fromPool" : "toPool",
     );
 
-  const binArrays: AccountMeta[] = binArraysPubkey.map((pubkey) => {
-    return {
-      address: pubkey,
-      role: AccountRole.WRITABLE,
-    };
-  });
-
-  const swapIx = getSwapExactOut2Instruction(
-    {
+  return {
+    accounts: {
       lbPair,
-      reserveX: dlmm.lbPair.reserveX,
-      reserveY: dlmm.lbPair.reserveY,
-      tokenXMint: dlmm.lbPair.tokenXMint,
-      tokenYMint: dlmm.lbPair.tokenYMint,
-      tokenXProgram: dlmm.tokenX.owner,
-      tokenYProgram: dlmm.tokenY.owner,
+      ...getTokenAccounts(dlmm),
       user,
       userTokenIn,
       userTokenOut,
-      binArrayBitmapExtension: dlmm.binArrayBitmapExtension
-        ? dlmm.binArrayBitmapExtension.publicKey
-        : null,
+      binArrayBitmapExtension: dlmm.binArrayBitmapExtension?.publicKey,
       oracle: dlmm.lbPair.oracle,
-      hostFeeIn: null,
       memoProgram: MEMO_PROGRAM_ID,
-      eventAuthority,
-      program: dlmm.programAddress,
-      maxInAmount,
-      outAmount,
+      ...(await getEventAccounts(dlmm)),
       remainingAccountsInfo: { slices },
     },
-    { programAddress: dlmm.programAddress },
+    toInstructions: (swapInstruction: Instruction) => [
+      ...preInstructions,
+      withRemainingAccounts(swapInstruction, [
+        ...transferHookAccounts,
+        ...binArraysPubkey.map(toWritable),
+      ]),
+      ...postInstructions,
+    ],
+  };
+}
+
+export async function swapExactOut(
+  dlmm: DLMM,
+  params: SwapExactOutParams,
+): Promise<{ instructions: Instruction[] }> {
+  const { outAmount, maxInAmount } = params;
+  const { accounts, toInstructions } = await prepareSwap(
+    dlmm,
+    params,
+    maxInAmount,
   );
 
-  const instructions = [
-    ...preInstructions,
-    {
-      ...swapIx,
-      accounts: [...swapIx.accounts, ...transferHookAccounts, ...binArrays],
-    },
-    ...postInstructions,
-  ];
-
-  return { instructions };
+  return {
+    instructions: toInstructions(
+      getSwapExactOut2Instruction(
+        { ...accounts, maxInAmount, outAmount },
+        { programAddress: dlmm.programAddress },
+      ),
+    ),
+  };
 }
 
 export async function swapWithPriceImpact(
   dlmm: DLMM,
-  {
-    inToken,
-    outToken,
+  params: SwapWithPriceImpactParams,
+): Promise<{ instructions: Instruction[] }> {
+  const { inAmount, priceImpact } = params;
+  const { accounts, toInstructions } = await prepareSwap(
+    dlmm,
+    params,
     inAmount,
-    lbPair,
-    user,
-    priceImpact,
-    binArraysPubkey,
-  }: SwapWithPriceImpactParams,
-): Promise<{
-  instructions: Instruction[];
-}> {
-  const [eventAuthority] = await deriveEventAuthority(dlmm.programAddress);
-
-  const preInstructions: Instruction[] = [];
-  const postInstructions: Array<Instruction> = [];
-
-  const [inTokenProgram, outTokenProgram] =
-    inToken === dlmm.lbPair.tokenXMint
-      ? [dlmm.tokenX.owner, dlmm.tokenY.owner]
-      : [dlmm.tokenY.owner, dlmm.tokenX.owner];
-
-  const [
-    { ataPubKey: userTokenIn, ix: createInTokenAccountIx },
-    { ataPubKey: userTokenOut, ix: createOutTokenAccountIx },
-  ] = await Promise.all([
-    getOrCreateATAInstruction(
-      dlmm.rpc,
-      inToken,
-      user.address,
-      inTokenProgram,
-      user,
-    ),
-    getOrCreateATAInstruction(
-      dlmm.rpc,
-      outToken,
-      user.address,
-      outTokenProgram,
-      user,
-    ),
-  ]);
-  createInTokenAccountIx && preInstructions.push(createInTokenAccountIx);
-  createOutTokenAccountIx && preInstructions.push(createOutTokenAccountIx);
-
-  if (inToken === NATIVE_MINT && !dlmm.opt?.skipSolWrappingOperation) {
-    const wrapSOLIx = wrapSOLInstruction(user, userTokenIn, inAmount);
-
-    preInstructions.push(...wrapSOLIx);
-
-    const closeWrappedSOLIx = await unwrapSOLInstruction(user);
-    closeWrappedSOLIx && postInstructions.push(closeWrappedSOLIx);
-  }
-
-  if (outToken === NATIVE_MINT && !dlmm.opt?.skipSolWrappingOperation) {
-    const closeWrappedSOLIx = await unwrapSOLInstruction(user);
-    closeWrappedSOLIx && postInstructions.push(closeWrappedSOLIx);
-  }
-
-  // TODO: needs some refinement in case binArray not yet initialized
-  const binArrays: AccountMeta[] = binArraysPubkey.map((pubkey) => {
-    return {
-      address: pubkey,
-      role: AccountRole.WRITABLE,
-    };
-  });
-
-  const { slices, accounts: transferHookAccounts } =
-    await dlmm.getTransferHookAccounts(
-      user.address,
-      inToken === dlmm.tokenX.publicKey ? "toPool" : "fromPool",
-      inToken === dlmm.tokenX.publicKey ? "fromPool" : "toPool",
-    );
-
-  const swapIx = getSwapWithPriceImpact2Instruction(
-    {
-      lbPair,
-      reserveX: dlmm.lbPair.reserveX,
-      reserveY: dlmm.lbPair.reserveY,
-      tokenXMint: dlmm.lbPair.tokenXMint,
-      tokenYMint: dlmm.lbPair.tokenYMint,
-      tokenXProgram: dlmm.tokenX.owner,
-      tokenYProgram: dlmm.tokenY.owner,
-      user,
-      userTokenIn,
-      userTokenOut,
-      binArrayBitmapExtension: dlmm.binArrayBitmapExtension
-        ? dlmm.binArrayBitmapExtension.publicKey
-        : null,
-      oracle: dlmm.lbPair.oracle,
-      hostFeeIn: null,
-      memoProgram: MEMO_PROGRAM_ID,
-      eventAuthority,
-      program: dlmm.programAddress,
-      amountIn: inAmount,
-      activeId: dlmm.lbPair.activeId,
-      maxPriceImpactBps: priceImpact,
-      remainingAccountsInfo: { slices },
-    },
-    { programAddress: dlmm.programAddress },
   );
 
-  const instructions = [
-    ...preInstructions,
-    {
-      ...swapIx,
-      accounts: [...swapIx.accounts, ...transferHookAccounts, ...binArrays],
-    },
-    ...postInstructions,
-  ];
-
-  return { instructions };
+  return {
+    instructions: toInstructions(
+      getSwapWithPriceImpact2Instruction(
+        {
+          ...accounts,
+          amountIn: inAmount,
+          activeId: dlmm.lbPair.activeId,
+          maxPriceImpactBps: priceImpact,
+        },
+        { programAddress: dlmm.programAddress },
+      ),
+    ),
+  };
 }
 
 export async function swap(
   dlmm: DLMM,
-  {
-    inToken,
-    outToken,
-    inAmount,
-    minOutAmount,
-    lbPair,
-    user,
-    binArraysPubkey,
-  }: SwapParams,
+  params: SwapParams,
 ): Promise<{ instructions: Instruction[] }> {
-  const [eventAuthority] = await deriveEventAuthority(dlmm.programAddress);
-
-  const preInstructions: Instruction[] = [];
-  const postInstructions: Array<Instruction> = [];
-
-  const [inTokenProgram, outTokenProgram] =
-    inToken === dlmm.lbPair.tokenXMint
-      ? [dlmm.tokenX.owner, dlmm.tokenY.owner]
-      : [dlmm.tokenY.owner, dlmm.tokenX.owner];
-
-  const [
-    { ataPubKey: userTokenIn, ix: createInTokenAccountIx },
-    { ataPubKey: userTokenOut, ix: createOutTokenAccountIx },
-  ] = await Promise.all([
-    getOrCreateATAInstruction(
-      dlmm.rpc,
-      inToken,
-      user.address,
-      inTokenProgram,
-      user,
-    ),
-    getOrCreateATAInstruction(
-      dlmm.rpc,
-      outToken,
-      user.address,
-      outTokenProgram,
-      user,
-    ),
-  ]);
-  createInTokenAccountIx && preInstructions.push(createInTokenAccountIx);
-  createOutTokenAccountIx && preInstructions.push(createOutTokenAccountIx);
-
-  if (inToken === NATIVE_MINT && !dlmm.opt?.skipSolWrappingOperation) {
-    const wrapSOLIx = wrapSOLInstruction(user, userTokenIn, inAmount);
-
-    preInstructions.push(...wrapSOLIx);
-
-    const closeWrappedSOLIx = await unwrapSOLInstruction(user);
-    closeWrappedSOLIx && postInstructions.push(closeWrappedSOLIx);
-  }
-
-  if (outToken === NATIVE_MINT && !dlmm.opt?.skipSolWrappingOperation) {
-    const closeWrappedSOLIx = await unwrapSOLInstruction(user);
-    closeWrappedSOLIx && postInstructions.push(closeWrappedSOLIx);
-  }
-
-  // TODO: needs some refinement in case binArray not yet initialized
-  const binArrays: AccountMeta[] = binArraysPubkey.map((pubkey) => {
-    return {
-      address: pubkey,
-      role: AccountRole.WRITABLE,
-    };
-  });
-
-  const { slices, accounts: transferHookAccounts } =
-    await dlmm.getTransferHookAccounts(
-      user.address,
-      inToken === dlmm.tokenX.publicKey ? "toPool" : "fromPool",
-      inToken === dlmm.tokenX.publicKey ? "fromPool" : "toPool",
-    );
-
-  const swapIx = getSwap2Instruction(
-    {
-      lbPair,
-      reserveX: dlmm.lbPair.reserveX,
-      reserveY: dlmm.lbPair.reserveY,
-      tokenXMint: dlmm.lbPair.tokenXMint,
-      tokenYMint: dlmm.lbPair.tokenYMint,
-      tokenXProgram: dlmm.tokenX.owner,
-      tokenYProgram: dlmm.tokenY.owner,
-      user,
-      userTokenIn,
-      userTokenOut,
-      binArrayBitmapExtension: dlmm.binArrayBitmapExtension
-        ? dlmm.binArrayBitmapExtension.publicKey
-        : null,
-      oracle: dlmm.lbPair.oracle,
-      hostFeeIn: null,
-      memoProgram: MEMO_PROGRAM_ID,
-      eventAuthority,
-      program: dlmm.programAddress,
-      amountIn: inAmount,
-      minAmountOut: minOutAmount,
-      remainingAccountsInfo: { slices },
-    },
-    { programAddress: dlmm.programAddress },
+  const { inAmount, minOutAmount } = params;
+  const { accounts, toInstructions } = await prepareSwap(
+    dlmm,
+    params,
+    inAmount,
   );
 
-  const instructions = [
-    ...preInstructions,
-    {
-      ...swapIx,
-      accounts: [...swapIx.accounts, ...transferHookAccounts, ...binArrays],
-    },
-    ...postInstructions,
-  ];
-
-  return { instructions };
+  return {
+    instructions: toInstructions(
+      getSwap2Instruction(
+        { ...accounts, amountIn: inAmount, minAmountOut: minOutAmount },
+        { programAddress: dlmm.programAddress },
+      ),
+    ),
+  };
 }
 
 export async function canSyncWithMarketPrice(
@@ -508,13 +285,11 @@ export async function syncWithMarketPrice(
   const fromBinArrayIndex = binIdToBinArrayIndex(activeBinId);
   const toBinArrayIndex = binIdToBinArrayIndex(marketPriceBinId);
 
-  const binArrayBitMapExtensionPubkey =
-    isOverflowDefaultBinArrayBitmap(fromBinArrayIndex) ||
-    isOverflowDefaultBinArrayBitmap(toBinArrayIndex)
-      ? (
-          await deriveBinArrayBitmapExtension(dlmm.pubkey, dlmm.programAddress)
-        )[0]
-      : null;
+  const binArrayBitMapExtensionPubkey = await getBitmapExtension(
+    dlmm,
+    activeBinId,
+    marketPriceBinId,
+  );
 
   const [fromBinArrayPubkey] = await deriveBinArray(
     dlmm.pubkey,
@@ -540,8 +315,6 @@ export async function syncWithMarketPrice(
   const accountExists = (address: Address) =>
     fetchedAccounts[accountsToFetch.indexOf(address)]?.exists === true;
 
-  const [eventAuthority] = await deriveEventAuthority(dlmm.programAddress);
-
   const preInstructions: Instruction[] = [];
   if (
     binArrayBitMapExtensionPubkey &&
@@ -565,13 +338,12 @@ export async function syncWithMarketPrice(
       binArrayBitmapExtension: binArrayBitMapExtensionPubkey,
       fromBinArray: accountExists(fromBinArrayPubkey)
         ? fromBinArrayPubkey
-        : null,
+        : undefined,
       toBinArray:
         toBinArrayIndex !== fromBinArrayIndex && accountExists(toBinArrayPubkey)
           ? toBinArrayPubkey
-          : null,
-      eventAuthority,
-      program: dlmm.programAddress,
+          : undefined,
+      ...(await getEventAccounts(dlmm)),
       binId: marketPriceBinId,
     },
     { programAddress: dlmm.programAddress },

@@ -25,7 +25,7 @@ import {
   POSITION_MAX_LENGTH,
   SCALE_OFFSET,
 } from "../constants";
-import { type DLMM } from "../dlmm";
+import type { DLMM } from "../dlmm";
 import {
   decodePositionV2,
   getAddLiquidityByStrategy2Instruction,
@@ -62,11 +62,7 @@ import {
   unwrapSOLInstruction,
   wrapSOLInstruction,
 } from "../helpers/token";
-import {
-  getBinCount,
-  getPositionCountByBinCount,
-  range,
-} from "../helpers/utils";
+import { getBinCount, getPositionCountByBinCount } from "../helpers/utils";
 import {
   buildLiquidityStrategyParameters,
   getLiquidityStrategyParameterBuilder,
@@ -75,7 +71,6 @@ import { getQPriceFromId } from "../math/price";
 import { toStrategyParameters } from "../math/strategy";
 import { toWeightDistribution } from "../math/weight";
 import {
-  Bin,
   BinAndAmount,
   InitializeMultiplePositionAndAddLiquidityByStrategyResponse,
   InitializeMultiplePositionAndAddLiquidityByStrategyResponse2,

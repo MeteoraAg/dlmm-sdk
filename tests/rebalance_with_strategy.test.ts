@@ -1,6 +1,5 @@
 import { randomInt } from "crypto";
 import {
-  assertAccountExists,
   generateKeyPairSigner,
   lamports,
   type Address,

@@ -30,7 +30,7 @@ import {
   POSITION_MAX_LENGTH,
   SCALE_OFFSET,
 } from "../constants";
-import { type DLMM } from "../dlmm";
+import type { DLMM } from "../dlmm";
 import {
   decodeBinArray,
   decodeLbPair,

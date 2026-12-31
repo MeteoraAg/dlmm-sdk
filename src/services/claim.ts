@@ -8,7 +8,7 @@ import {
   MAX_CLAIM_ALL_ALLOWED,
   NATIVE_MINT,
 } from "../constants";
-import { type DLMM } from "../dlmm";
+import type { DLMM } from "../dlmm";
 import {
   getClaimFee2Instruction,
   getClaimReward2Instruction,

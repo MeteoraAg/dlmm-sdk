@@ -28,7 +28,7 @@ import {
   MAX_BIN_PER_LIMIT_ORDER,
   NATIVE_MINT,
 } from "../constants";
-import { type DLMM } from "../dlmm";
+import type { DLMM } from "../dlmm";
 import {
   decodeBinArray,
   decodeLbPair,
@@ -62,7 +62,6 @@ import { unwrapSOLInstruction, wrapSOLInstruction } from "../helpers/token";
 import { getMultipleMintsExtraAccountMetasForTransferHook } from "../helpers/token2022";
 import { getProgramAddress, Opt } from "../helpers/utils";
 import {
-  Bin,
   BinArray,
   Clock,
   ClockLayout,

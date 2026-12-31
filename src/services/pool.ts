@@ -28,7 +28,7 @@ import {
   ConcreteFunctionType,
   NATIVE_MINT,
 } from "../constants";
-import { type DLMM } from "../dlmm";
+import type { DLMM } from "../dlmm";
 import {
   decodeBinArray,
   decodeLbPair,

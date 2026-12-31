@@ -1,10 +1,5 @@
 import { randomInt } from "crypto";
-import {
-  generateKeyPairSigner,
-  lamports,
-  type Address,
-  type KeyPairSigner,
-} from "@solana/kit";
+import { generateKeyPairSigner, lamports, type Address } from "@solana/kit";
 import { assertAccountExists } from "@solana/kit";
 import {
   getTransferSolInstructionDataDecoder,
@@ -40,7 +35,11 @@ import {
 } from "../src/math";
 import { DLMM } from "../src/dlmm";
 import { quoteBinArrayAccountsRentalCost } from "../src/services/rebalance";
-import { LbPosition, StrategyType } from "../src/types";
+import {
+  LbPosition,
+  REBALANCE_POSITION_PADDING,
+  StrategyType,
+} from "../src/types";
 import {
   fetchMaybePresetParameter2,
   getInitializeBinArrayBitmapExtensionInstruction,
@@ -1181,7 +1180,14 @@ describe("Rebalance", () => {
     const quoteBitmap = () =>
       quoteBinArrayAccountsRentalCost(
         dlmm,
-        [{ ...farDeposit, bitFlag: 0, favorXInActiveId: false }],
+        [
+          {
+            ...farDeposit,
+            bitFlag: 0,
+            favorXInActiveId: false,
+            padding: REBALANCE_POSITION_PADDING,
+          },
+        ],
         [],
         activeId,
         [],
